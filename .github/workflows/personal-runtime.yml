@@ -23,7 +23,7 @@ jobs:
     env:
       VP_REMOTE_CACHE: off
       APP_VERSION: 0.1.13-dsh
-      DO_NOT_TRACK: '1'
+      DO_NOT_TRACK: "1"
       NODE_OPTIONS: --max-old-space-size=6144
     steps:
       # Public source checkout without recursively inspecting upstream research gitlinks.
