@@ -11,8 +11,10 @@ jobs:
         include:
           - os: ubuntu-24.04
             label: linux-x64
+            platform: linux
           - os: windows-2025
             label: win32-x64
+            platform: win
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     env:
@@ -23,15 +25,34 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/.repos/
       - uses: ./.github/actions/setup-ci-deps
         with:
           install-args: --filter=t3... --filter=@t3tools/scripts...
       - name: Check local plugin and DSH provider
         run: vp test run packages/plugin-host/src/host.test.ts apps/server/src/plugins/http.test.ts
+      - name: Build server and web client
+        run: vp run --filter t3 build
       - name: Build customized executable
         run: vp run --filter t3 build:exe
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build resource monitor
+        shell: bash
+        run: |
+          cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml
+          mkdir -p apps/server/dist/resource-monitor/${{ matrix.label }}
+          cp native/resource-monitor/target/release/t3-resource-monitor${{ matrix.platform == 'win' && '.exe' || '' }} apps/server/dist/resource-monitor/${{ matrix.label }}/
+      - name: Install runtime packager dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y patchelf
+      - name: Assemble standalone runtime
+        shell: bash
+        run: node scripts/build-cli-archive.ts --platform ${{ matrix.platform }} --arch x64 --version 0.1.13-dsh --output-dir build
       - uses: actions/upload-artifact@v4
         with:
           name: T3Code-custom-${{ matrix.label }}-${{ github.sha }}
-          path: apps/server/dist-exe/
+          path: build/*
           if-no-files-found: error
