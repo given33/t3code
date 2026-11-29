@@ -22,13 +22,17 @@ jobs:
       DO_NOT_TRACK: '1'
       NODE_OPTIONS: --max-old-space-size=6144
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /*
-            !/.repos/
+      # Public source checkout without recursively inspecting upstream research gitlinks.
+      - name: Checkout public source
+        shell: bash
+        run: |
+          git init
+          git config core.longpaths true
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git config core.sparseCheckout true
+          printf '/*\n!/.repos/\n' > .git/info/sparse-checkout
+          git fetch --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
       - uses: ./.github/actions/setup-ci-deps
         with:
           install-args: --filter=t3... --filter=@t3tools/scripts...
