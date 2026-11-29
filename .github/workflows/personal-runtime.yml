@@ -37,7 +37,9 @@ jobs:
         with:
           install-args: --filter=t3... --filter=@t3tools/scripts...
       - name: Check local plugin and DSH provider
-        run: vp test run packages/plugin-host/src/host.test.ts apps/server/src/plugins/http.test.ts
+        run: |
+          node --test packages/plugin-host/src/host.test.ts
+          vp test run --config apps/server/vite.config.ts apps/server/src/plugins/http.test.ts
       - name: Build server and web client
         run: vp run --filter t3 build
       - name: Build customized executable
