@@ -214,6 +214,10 @@ NodeTest.test(
       t,
       `export async function apply(ctx){ await ctx.issueLocalSession(); }`,
     );
+    // A pending Promise does not keep Node's Windows test worker alive; the registry watcher
+    // deliberately unrefs its poll timer so offline CLI commands can exit.
+    const keepAlive = setInterval(() => {}, 1000);
+    t.after(() => clearInterval(keepAlive));
     const started = Promise.withResolvers<void>(),
       stopped = Promise.withResolvers<void>();
     const live = new PluginHostManager({
