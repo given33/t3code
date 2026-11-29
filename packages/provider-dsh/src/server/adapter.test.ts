@@ -70,7 +70,7 @@ describe("DeepSeek ACP policy", () => {
         ...request,
         toolCall: { toolCallId: "edit", kind: "edit" },
       }),
-    ).toBe("allow");
+    ).toBe("ask"); // Upstream now requires known in-workspace paths before auto-accepting edits.
     expect(
       dshPermissionDisposition(edits, {
         ...request,

@@ -40,6 +40,11 @@ jobs:
       - uses: ./.github/actions/setup-ci-deps
         with:
           install-args: --filter=t3... --filter=@t3tools/scripts...
+      - name: Verify custom DSH provider
+        run: |
+          vp run --filter @t3tools/dsh-acp-bridge build
+          vp run --filter @t3tools/provider-dsh typecheck
+          (cd packages/provider-dsh && vp test run --config ../../vite.config.ts --dir .)
       - name: Check local plugin and DSH provider
         run: |
           node --test packages/plugin-host/src/host.test.ts
