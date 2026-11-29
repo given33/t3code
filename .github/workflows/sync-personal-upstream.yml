@@ -1,0 +1,39 @@
+name: Sync T3 stable safely
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+  issues: write
+jobs:
+  sync:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Prepare stable update candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git remote add upstream https://github.com/pingdotgg/t3code.git
+          tag=$(gh api repos/pingdotgg/t3code/releases/latest --jq .tag_name)
+          git fetch upstream "refs/tags/$tag:refs/tags/$tag"
+          if git merge-base --is-ancestor "$tag" HEAD; then exit 0; fi
+          if git merge --no-edit "$tag"; then
+            git push origin HEAD:refs/heads/update/stable-candidate
+            echo "Stable update candidate created. Build and verify it before merging into main." >> "$GITHUB_STEP_SUMMARY"
+          else
+            git merge --abort
+            title='T3 stable update needs conflict resolution'
+            count=$(gh issue list --state open --search "$title in:title" --json number --jq length)
+            if [ "$count" = 0 ]; then
+              gh issue create --title "$title" --body "Update $tag could not be merged automatically. Main and customizations were left unchanged."
+            fi
+            exit 1
+          fi
