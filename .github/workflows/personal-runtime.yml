@@ -1,0 +1,37 @@
+name: Personal T3 runtimes
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            label: linux-x64
+          - os: windows-2025
+            label: win32-x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      VP_REMOTE_CACHE: off
+      DO_NOT_TRACK: '1'
+      NODE_OPTIONS: --max-old-space-size=6144
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=t3... --filter=@t3tools/scripts...
+      - name: Check local plugin and DSH provider
+        run: vp test run packages/plugin-host/src/host.test.ts apps/server/src/plugins/http.test.ts
+      - name: Build customized executable
+        run: vp run --filter t3 build:exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: T3Code-custom-${{ matrix.label }}-${{ github.sha }}
+          path: apps/server/dist-exe/
+          if-no-files-found: error
