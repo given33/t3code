@@ -60,7 +60,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y patchelf
       - name: Assemble standalone runtime
         shell: bash
-        run: node scripts/build-cli-archive.ts --platform ${{ matrix.platform }} --arch x64 --version 0.1.13-dsh --output-dir build
+        run: vp exec node scripts/build-cli-archive.ts --platform ${{ matrix.platform }} --arch x64 --version 0.1.13-dsh --output-dir build
       - uses: actions/upload-artifact@v4
         with:
           name: T3Code-custom-${{ matrix.label }}-${{ github.sha }}
