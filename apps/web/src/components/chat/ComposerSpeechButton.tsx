@@ -134,6 +134,7 @@ export function ComposerSpeechButton(props: {
   return (
     <ShortcutTooltip label={label} shortcut={props.shortcutLabel}>
       <Button
+        data-chat-composer-speech="true"
         type="button"
         size={props.size === "compact" ? "icon-xs" : "icon-sm"}
         variant="ghost"

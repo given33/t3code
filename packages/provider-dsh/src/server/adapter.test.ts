@@ -164,7 +164,8 @@ it.layer(nodeLayer)("DeepSeek ACP adapter", (it) => {
           beta = '["beta","sample"]';
         yield* select("default");
         yield* select("beta/sample", "_t3/empty");
-        yield* select(beta, "low");
+        const invalid = yield* select(beta, "low").pipe(Effect.flip);
+        expect(invalid).toMatchObject({ errorMessage: expect.stringContaining("low") });
         yield* select("sample", "high");
         yield* select("default");
         expect((yield* f.log).find((e) => e.method === "session/new")?.mcpTypes).toEqual(["http"]);
@@ -180,11 +181,14 @@ it.layer(nodeLayer)("DeepSeek ACP adapter", (it) => {
             Effect.map((config) => config.filter((o) => o.id !== "reasoning_effort")),
           ),
         };
-        yield* applyDshModelSelection(
+        const unsupported = yield* applyDshModelSelection(
           withoutEffort,
           { instanceId, model: alpha, options: [{ id: "reasoning_effort", value: "high" }] },
           alpha,
-        );
+        ).pipe(Effect.flip);
+        expect(unsupported).toMatchObject({
+          errorMessage: expect.stringContaining("reasoning_effort"),
+        });
         expect((yield* f.log).filter((e) => e.configId)).toHaveLength(4);
       }),
   );

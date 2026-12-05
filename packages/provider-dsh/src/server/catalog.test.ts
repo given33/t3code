@@ -136,3 +136,41 @@ it("keeps default attached to its profile route across model switches and clears
     1, 1, 0, 0,
   ]);
 });
+
+it("retains discovered reasoning for local custom routes during a passive catalog refresh", () => {
+  const settings = decodeDshSettings({ customModels: ["pixel/deepseek-v4.1-flash"] });
+  const reasoning = {
+    id: "reasoning_effort",
+    type: "select",
+    category: "thought_level",
+    name: "Reasoning",
+    currentValue: "high",
+    options: ["off", "low", "medium", "high", "xhigh", "max"].map((value) => ({
+      value,
+      name: value,
+    })),
+  } as const;
+  const config: SessionConfigOption[] = [
+    {
+      id: "model",
+      name: "Model",
+      category: "model",
+      type: "select",
+      options: [choice(pixel)],
+      currentValue: pixel,
+    },
+    reasoning,
+  ];
+  const discovered = dshCatalog(settings, config);
+  const refreshed = dshCatalog(settings, [], discovered.models);
+  expect(refreshed.models.find((m) => m.slug === pixel)?.capabilities).toEqual(
+    discovered.models.find((m) => m.slug === pixel)?.capabilities,
+  );
+  expect(
+    refreshed.models.find((m) => m.slug === pixel)?.capabilities?.optionDescriptors?.[0],
+  ).toMatchObject({
+    id: "reasoning_effort",
+    role: "reasoning",
+    options: reasoning.options.map((o) => ({ id: o.value })),
+  });
+});

@@ -1,9 +1,13 @@
+import { mobileAgent } from "./chat/mobileAgentFixtures.test-fixtures";
+import "~/index.css";
 import { createMemoryHistory } from "@tanstack/react-router";
 import {
   ORCHESTRATION_V2_WS_METHODS,
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderThreadId,
+  RunId,
+  ThreadId,
   type OrchestrationV2GetTurnItemInput,
   type OrchestrationV2ProviderThread,
   OrchestrationV2TurnItem,
@@ -74,7 +78,21 @@ const provider = {
       name: displayName,
       subProvider: "pixel",
       isCustom: false,
-      capabilities: null,
+      capabilities: {
+        optionDescriptors: [
+          {
+            id: "reasoning_effort",
+            label: "Reasoning",
+            type: "select",
+            role: "reasoning",
+            currentValue: "high",
+            options: ["_t3/empty", "off", "low", "medium", "high", "xhigh", "max"].map((id) => ({
+              id,
+              label: id === "_t3/empty" ? "Provider default" : id,
+            })),
+          },
+        ],
+      },
     },
   ],
   subProviders: [{ name: "pixel" }],
@@ -123,6 +141,9 @@ const threads = {
   tools: dshThread("tools"),
   usage: dshThread("usage"),
   orchestration: dshThread("orchestration"),
+  reasoning: dshThread("reasoning"),
+  agents: dshThread("agents"),
+  child: { ...dshThread("child"), appSubagentOf: ThreadId.make("thread-dsh-reasoning") },
 };
 
 async function openThread(thread: ReturnType<typeof dshThread>) {
@@ -158,13 +179,13 @@ it("selects the pixel model by its DeepSeek Harness display name and sends the v
   await page.getByRole("button", { name: "Harness default", exact: true }).click();
   await expect.element(page.getByRole("option", { name: /^pixel\b/ })).toBeVisible();
   await page.getByRole("option", { name: /^pixel\b/ }).click();
-  const option = page.getByRole("option", { name: /deepseek-v4\.1-flash,? DeepSeek Harness/i });
+  const option = page.getByRole("option", {
+    name: /deepseek-v4\.1-flash\s*,?\s*DeepSeek Harness/i,
+  });
   await expect.element(option).toBeVisible();
   await expect.element(option.getByText("pixel", { exact: true })).toBeVisible();
   await option.click();
-  await expect
-    .element(page.getByRole("button", { name: "deepseek-v4.1-flash", exact: true }))
-    .toBeVisible();
+  await expect.element(page.getByRole("button", { name: /deepseek-v4.1-flash/ })).toBeVisible();
   await vi.waitFor(() =>
     expect(dispatchedCommands()).toContainEqual(
       expect.objectContaining({
@@ -198,7 +219,7 @@ it("offers five DSH slash commands and both ACP skills in the composer", async (
 it("updates DSH permissions and dispatches the selected thread runtime mode", async () => {
   const thread = threads.permissions;
   await using _app = await openThread(thread);
-  await page.getByRole("button", { name: displayName, exact: true }).click();
+  await page.getByRole("button", { name: new RegExp(displayName) }).click();
   await page.getByRole("button", { name: "Permissions: Full access" }).click();
   for (const name of ["Supervised", "Full access"])
     await expect.element(page.getByRole("menuitemradio", { name, exact: true })).toBeVisible();
@@ -403,4 +424,196 @@ it("renders DSH orchestration capabilities and folds its delegate tool into the 
   await expect
     .element(page.getByText(/t3-code\.(orchestrator_capabilities|delegate_task)/))
     .not.toBeInTheDocument();
+});
+
+it.each(["reasoning", "child"] as const)(
+  "persists the DSH effort choice and sends it from %s",
+  async (kind) => {
+    const thread = threads[kind];
+    await using _app = await openThread(thread);
+    await page.getByRole("button", { name: new RegExp(displayName) }).click();
+    const reasoning = page.getByRole("radiogroup", { name: "Reasoning", exact: true });
+    await expect.element(reasoning.getByRole("radio")).toHaveLength(7);
+    await reasoning.getByRole("radio", { name: "max", exact: true }).click();
+    await vi.waitFor(() =>
+      expect(dispatchedCommands()).toContainEqual(
+        expect.objectContaining({
+          type: "thread.model-selection.set",
+          threadId: thread.id,
+          modelSelection: { ...model, options: [{ id: "reasoning_effort", value: "max" }] },
+        }),
+      ),
+    );
+    await userEvent.keyboard("{Escape}");
+    await userEvent.type(
+      page.getByTestId("composer-editor"),
+      "Check the selected reasoning effort{Enter}",
+    );
+    await vi.waitFor(() =>
+      expect(dispatchedCommands()).toContainEqual(
+        expect.objectContaining({
+          type: "message.dispatch",
+          threadId: thread.id,
+          modelSelection: { ...model, options: [{ id: "reasoning_effort", value: "max" }] },
+        }),
+      ),
+    );
+  },
+);
+
+it.each(["commands", "child"] as const)(
+  "keeps the native %s composer expanded after blur and follows shell changes",
+  async (kind) => {
+    const root = document.documentElement;
+    const original = root.getAttribute("data-t3m-native-nav");
+    using _marker = {
+      [Symbol.dispose]: () => {
+        if (original === null) root.removeAttribute("data-t3m-native-nav");
+        else root.setAttribute("data-t3m-native-nav", original);
+      },
+    };
+    root.setAttribute("data-t3m-native-nav", "");
+    const viewport = { width: innerWidth, height: innerHeight };
+    await using _viewport = {
+      [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+    };
+    await using _app = await openThread(threads[kind]);
+    await page.viewport(375, 667);
+    const surface = () => document.querySelector("[data-chat-composer-mobile-collapsed]");
+    await vi.waitFor(() =>
+      expect(surface()?.getAttribute("data-chat-composer-mobile-collapsed")).toBe("false"),
+    );
+    const editor = page.getByTestId("composer-editor");
+    await editor.click();
+    (editor.element() as HTMLElement).blur();
+    await expect
+      .element(page.getByRole("button", { name: "Attach files", exact: true }))
+      .toBeVisible();
+    await vi.waitFor(() =>
+      expect(surface()?.getAttribute("data-chat-composer-mobile-collapsed")).toBe("false"),
+    );
+    root.removeAttribute("data-t3m-native-nav");
+    await vi.waitFor(() =>
+      expect(surface()?.getAttribute("data-chat-composer-mobile-collapsed")).toBe("true"),
+    );
+    root.setAttribute("data-t3m-native-nav", "");
+    await vi.waitFor(() =>
+      expect(surface()?.getAttribute("data-chat-composer-mobile-collapsed")).toBe("false"),
+    );
+  },
+);
+
+it("shows the native mobile agents pill and full workflow sheet at 390 by 844", async () => {
+  const root = document.documentElement;
+  const original = root.getAttribute("data-t3m-native-nav");
+  using _marker = {
+    [Symbol.dispose]: () => {
+      if (original === null) root.removeAttribute("data-t3m-native-nav");
+      else root.setAttribute("data-t3m-native-nav", original);
+    },
+  };
+  root.setAttribute("data-t3m-native-nav", "");
+  using _now = vi.spyOn(Date, "now").mockReturnValue(Date.UTC(2026, 11, 5, 20, 2, 30));
+  await using _app = await openThread(threads.agents);
+  await page.viewport(390, 844);
+  const thread = threads.agents;
+  const agent = mobileAgent({
+    threadId: thread.id,
+    runId: RunId.make(`${thread.id}-run-0`),
+    origin: "provider_native",
+    driver: ProviderDriverKind.make("claudeAgent"),
+    nativeTaskRef: {
+      driver: ProviderDriverKind.make("claudeAgent"),
+      nativeId: "mobile-workflow",
+      strength: "strong",
+    },
+    modelSelection: { ...model, options: [{ id: "reasoning_effort", value: "max" }] },
+    workflow: {
+      name: "Mobile agent controls",
+      phases: [{ index: 0, title: "Implementation and review" }],
+      agents: [
+        {
+          index: 0,
+          label: "Mobile implementation",
+          state: "running",
+          phaseIndex: 0,
+          model: "deepseek-v4.1-flash",
+          effort: "max",
+          startedAt: Date.UTC(2026, 11, 5, 20, 0),
+          prompt: "Checking the floating controls and attachment picker",
+        },
+        {
+          index: 1,
+          label: "Completed review",
+          state: "completed",
+          phaseIndex: 0,
+          model: "gpt-6.1-sol",
+          effort: "xhigh",
+          startedAt: Date.UTC(2026, 11, 5, 20, 0),
+          completedAt: Date.UTC(2026, 11, 5, 20, 1),
+          result: "Reviewed navigation, safe area and stop confirmation",
+        },
+      ],
+    },
+  });
+  await emitThreadEvent(thread.id, { type: "subagent.updated", payload: agent });
+  const pill = page.getByRole("button", { name: "1 of 1 agents working", exact: true });
+  await expect.element(pill).toBeVisible();
+  const attach = page.getByRole("button", { name: "Attach files", exact: true });
+  await expect.element(attach).toBeVisible();
+  expect(attach.element().querySelector(".lucide-plus")).not.toBeNull();
+  await expect
+    .element(page.getByRole("button", { name: "Permissions: Full access", exact: true }))
+    .toBeVisible();
+  const composer = document.querySelector<HTMLElement>('[data-chat-composer-surface="true"]')!;
+  const pillBox = pill.element().getBoundingClientRect();
+  const composerBox = composer.getBoundingClientRect();
+  const send = composer.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+  expect(send.getBoundingClientRect().width).toBe(32);
+  expect(send.getBoundingClientRect().height).toBe(32);
+  expect(pillBox.height).toBe(36);
+  expect(pillBox.bottom).toBeLessThanOrEqual(composerBox.top);
+  expect(Math.abs((pillBox.left + pillBox.right) / 2 - 195)).toBeLessThanOrEqual(1);
+  expect(composer.getAttribute("data-chat-composer-mobile-collapsed")).toBe("false");
+  if (import.meta.env.VITE_R92_EVIDENCE === "1") {
+    console.log(
+      "R92_COMPOSER_GEOMETRY",
+      JSON.stringify({
+        viewport: [innerWidth, innerHeight],
+        pill: pillBox.toJSON(),
+        composer: composerBox.toJSON(),
+        attach: attach.element().getBoundingClientRect().toJSON(),
+        send: send.getBoundingClientRect().toJSON(),
+      }),
+    );
+    await page.screenshot({
+      path: "__screenshots__/r92-b/mobile-composer-and-subagent-pill-390x844.png",
+    });
+  }
+  await pill.click();
+  const sheet = page.getByRole("dialog", { name: "Agents", exact: true });
+  await expect.element(sheet).toBeVisible();
+  await expect.element(sheet.getByText("Completed review", { exact: true })).toBeVisible();
+  await expect
+    .element(sheet.getByRole("button", { name: "Stop workflow", exact: true }))
+    .toBeVisible();
+  await expect.element(sheet.getByText("max", { exact: true }).first()).toBeVisible();
+  await vi.waitFor(() => {
+    expect(sheet.element().getBoundingClientRect().left).toBe(0);
+    expect(sheet.element().getBoundingClientRect().bottom).toBe(844);
+  });
+  const sheetBox = sheet.element().getBoundingClientRect();
+  expect(sheetBox.height).toBeLessThanOrEqual(844 * 0.72 + 1);
+  expect(sheetBox.left).toBe(0);
+  expect(sheetBox.right).toBe(390);
+  if (import.meta.env.VITE_R92_EVIDENCE === "1") {
+    console.log(
+      "R92_SHEET_GEOMETRY",
+      JSON.stringify({ viewport: [innerWidth, innerHeight], sheet: sheetBox.toJSON() }),
+    );
+    (document.activeElement as HTMLElement | null)?.blur();
+    await page.screenshot({ path: "__screenshots__/r92-b/mobile-agents-sheet-390x844.png" });
+  }
+  await userEvent.keyboard("{Escape}");
+  await expect.element(sheet).not.toBeInTheDocument();
 });

@@ -62,6 +62,7 @@ it("keeps draft previews current through edits, promotion and removal", async ()
     initial.setPrompt(draftId, "First draft preview");
   });
   await expect.element(row).toHaveAccessibleName("First draft preview, Unsent draft");
+  await expect.element(row).toHaveAttribute("data-sidebar-draft-kind", "draft");
 
   const rendersBeforeOtherComposer = onRender.mock.calls.length;
   await act(() =>
@@ -132,9 +133,26 @@ it("lists empty drafts by terminal label while their terminal exists, active or 
   await using screen = await render(block(terminalDraftId));
   const rows = screen.getByTestId("sidebar-draft-row");
   await expect.element(rows).toHaveAccessibleName("dev, Unsent draft");
+  await expect.element(rows).toHaveAttribute("data-sidebar-draft-kind", "terminal");
   expect(rows.elements()).toHaveLength(1);
 
   await screen.rerender(block(null));
   await expect.element(rows).toHaveAccessibleName("dev, Unsent draft");
   expect(rows.elements()).toHaveLength(1);
+  await act(() => initial.setPrompt(terminalDraftId, "Run checks"));
+  await expect.element(rows).toHaveAttribute("data-sidebar-draft-kind", "draft");
+  await act(() => {
+    initial.setPrompt(terminalDraftId, "");
+    initial.addFiles(terminalDraftId, [
+      {
+        id: "terminal-file",
+        type: "file",
+        name: "notes.txt",
+        mimeType: "text/plain",
+        sizeBytes: 1,
+        file: new File(["x"], "notes.txt"),
+      },
+    ]);
+  });
+  await expect.element(rows).toHaveAttribute("data-sidebar-draft-kind", "draft");
 });

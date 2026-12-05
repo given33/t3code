@@ -1,3 +1,9 @@
+import { FloatingSubagentsPill } from "./chat/FloatingSubagentsPill";
+import { useNativeNav } from "./chat/useNativeNav";
+import {
+  deriveThreadTurnSubagents,
+  resolveSubagentPillSegment,
+} from "@t3tools/client-runtime/state/thread-subagents";
 import { m } from "../i18n/messages";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useGT, useMessages } from "gt-react";
@@ -770,6 +776,7 @@ export default function ChatView(props: ChatViewProps) {
   }, [isWorkspaceFileDragActive]);
   const prefersPlanSidebarSheet = useMediaQuery(RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY);
   const isMobileViewport = useMediaQuery("max-sm");
+  const isNativeNav = useNativeNav();
   // Focusing the composer without a tap raises the on-screen keyboard on touch devices.
   const isCoarsePointer = useMediaQuery({ pointer: "coarse" });
   const [workspaceLayoutElement, setWorkspaceLayoutElement] = useState<HTMLDivElement | null>(null);
@@ -2929,6 +2936,12 @@ export default function ChatView(props: ChatViewProps) {
     : EMPTY_PROVIDER_SKILLS;
   const threadFindEnabled = isServerThread && serverConfig?.threadFind === true;
   const isThreadFindActive = useThreadFindOpen(activeThreadRef, threadFindEnabled);
+  const showFloatingSubagents =
+    (isNativeNav || isMobileViewport) &&
+    !isThreadFindActive &&
+    resolveSubagentPillSegment(
+      serverProjection === null ? null : deriveThreadTurnSubagents(serverProjection),
+    ) !== null;
   const openThreadFindStable = useStableCallback((threadRef: ScopedThreadRef) => {
     if (threadFindEnabled && scopedThreadKey(threadRef) === activeThreadKey) {
       openThreadFind(activeThreadKey);
@@ -3767,7 +3780,16 @@ export default function ChatView(props: ChatViewProps) {
                 />
               </WorkspaceMutationIdContext>
 
-              {showScrollToBottom && !isThreadFindActive && (
+              <FloatingSubagentsPill
+                environmentId={environmentId}
+                threadId={threadId}
+                projection={serverProjection}
+                visible={showFloatingSubagents}
+                bottom={scrollToEndClearance + 4}
+                showScrollToEnd={showScrollToBottom}
+                onScrollToEnd={() => scrollToEnd(true)}
+              />
+              {showScrollToBottom && !isThreadFindActive && !showFloatingSubagents && (
                 <ScrollToEndButton
                   bottom={scrollToEndClearance + 4}
                   summary={scrollToEndSummary}

@@ -109,6 +109,8 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
     composer.terminalContexts.length +
     composer.previewAnnotations.length +
     composer.reviewComments.length;
+  const isTerminalOnly =
+    promptPreview.length === 0 && attachmentCount === 0 && props.terminalLabel !== null;
   const preview =
     promptPreview.length > 0
       ? promptPreview
@@ -153,6 +155,7 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
         role="button"
         tabIndex={0}
         data-sidebar-row={`draft:${draftId}`}
+        data-sidebar-draft-kind={isTerminalOnly ? "terminal" : "draft"}
         aria-label={accessibility.label}
         aria-current={accessibility.current}
         data-testid="sidebar-draft-row"

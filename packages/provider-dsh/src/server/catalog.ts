@@ -162,6 +162,7 @@ export function dshCatalog(
     custom.set(slug, {
       slug,
       ...(route && !discovered.has(slug) ? { name: route[1] } : {}),
+      ...(known.has(slug) ? { capabilities: capabilitiesOf(slug) } : {}),
       ...custom.get(slug),
       ...(typeof entry === "object" && entry.name ? { name: entry.name } : {}),
       ...(typeof entry === "object" && entry.capabilities

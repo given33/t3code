@@ -5282,6 +5282,99 @@ describe("OrchestratorMcpService provider resolution", () => {
     }),
   );
 
+  it.effect("advertises every DSH reasoning choice and preserves the requested child effort", () =>
+    Effect.gen(function* () {
+      const dshId = ProviderInstanceId.make("dsh");
+      const slug = '["pixel","deepseek-v4.1-flash-1017"]';
+      const levels = ["_t3/empty", "off", "low", "medium", "high", "xhigh", "max"];
+      const commands: Array<{ readonly modelSelection?: unknown }> = [];
+      const task = {
+        id: taskId,
+        threadId: parentThreadId,
+        origin: "app_owned",
+        childThreadId,
+        providerInstanceId: dshId,
+        model: slug,
+        status: "running",
+        result: null,
+      };
+      const dependencies = Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          hasReceipt: () => Effect.succeed(false),
+          assertProviderInstanceEnabled: () => Effect.void,
+          getThreadRecords: (threadId) =>
+            Effect.succeed(
+              threadId === parentThreadId
+                ? parentProjection(commands.length > 0 ? [task] : [])
+                : childProjection,
+            ),
+          dispatch: (command) =>
+            Effect.sync(() => {
+              commands.push(command as { readonly modelSelection?: unknown });
+              return {
+                sequence: 1,
+                storedEvents: [{ event: { type: "subagent.updated", payload: task } }],
+              } as never;
+            }),
+        }),
+        ServerSettings.layerTest(),
+        providerRegistryLayer([
+          {
+            ...providerSnapshot({ instanceId: dshId, driver: ProviderDriverKind.make("dsh") }),
+            models: [
+              {
+                slug,
+                name: "DeepSeek Flash",
+                isCustom: false,
+                capabilities: {
+                  optionDescriptors: [
+                    {
+                      id: "reasoning_effort",
+                      label: "Reasoning",
+                      type: "select",
+                      role: "reasoning",
+                      currentValue: "high",
+                      options: levels.map((id) => ({ id, label: id })),
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ]),
+        adapterRegistryLayer([dshId]),
+        Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+        Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const capabilities = yield* service.capabilities(scope, { search: "dsh" });
+        assert.deepEqual(
+          capabilities.providers.find((p) => p.providerInstanceId === dshId)?.models[0]?.options,
+          [{ id: "reasoning_effort", values: levels, default: "high" }],
+        );
+        yield* service.delegateTask(scope, {
+          task: "Check the reasoning configuration.",
+          target: yield* decodeTarget({
+            providerInstanceId: dshId,
+            model: slug,
+            options: { reasoning_effort: "xhigh" },
+          }),
+          mode: "async",
+        });
+        assert.deepEqual(commands[0]?.modelSelection, {
+          instanceId: dshId,
+          model: slug,
+          options: [{ id: "reasoning_effort", value: "xhigh" }],
+        });
+      }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
+    }),
+  );
+
   it.effect("validates options against the model a target names by alias", () =>
     Effect.gen(function* () {
       const dependencies = Layer.mergeAll(

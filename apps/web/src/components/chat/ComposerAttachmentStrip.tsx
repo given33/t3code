@@ -7,7 +7,7 @@ import type {
 } from "@t3tools/contracts";
 import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
 import { T, useGT, useMessages } from "gt-react";
-import { CircleAlertIcon, ImageIcon, PaperclipIcon, PlayIcon, XIcon } from "lucide-react";
+import { CircleAlertIcon, ImageIcon, PaperclipIcon, PlusIcon, PlayIcon, XIcon } from "lucide-react";
 import { type ComponentProps, type Ref, useLayoutEffect, useRef } from "react";
 
 import {
@@ -750,7 +750,13 @@ export function ComposerAttachInput({
   );
 }
 
-export function ComposerAttachButton({ onOpenPicker }: { readonly onOpenPicker: () => void }) {
+export function ComposerAttachButton({
+  onOpenPicker,
+  isNativeNav = false,
+}: {
+  readonly onOpenPicker: () => void;
+  readonly isNativeNav?: boolean;
+}) {
   const gt = useGT();
   return (
     <SharedTooltipTrigger
@@ -771,7 +777,7 @@ export function ComposerAttachButton({ onOpenPicker }: { readonly onOpenPicker: 
       }
     >
       {/* The clip's weight sits in its upper loop; 1px down reads as centered on the row. */}
-      <PaperclipIcon className="translate-y-px" />
+      {isNativeNav ? <PlusIcon className="size-4" /> : <PaperclipIcon className="translate-y-px" />}
     </SharedTooltipTrigger>
   );
 }

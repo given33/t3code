@@ -79,13 +79,16 @@ export const applyDshModelSelection = Effect.fn("Dsh.applyModelSelection")(funct
   const selectedEffort = getModelSelectionStringOptionValue(selection, "reasoning_effort");
   const value = selectedEffort === ACP_EMPTY_OPTION_VALUE ? "" : selectedEffort;
   const effort = config.find((o) => o.id === "reasoning_effort" && o.category === "thought_level");
-  if (
-    value !== undefined &&
-    effort?.type === "select" &&
-    effort.currentValue !== value &&
-    flattenSelectChoices(effort.options).some((o) => o.value === value)
-  ) {
-    yield* runtime.setConfigOption(effort.id, value);
+  if (value !== undefined) {
+    if (
+      effort?.type !== "select" ||
+      !flattenSelectChoices(effort.options).some((o) => o.value === value)
+    ) {
+      return yield* AcpRequestError.invalidRequest(
+        `Model ${selection.model} does not support reasoning_effort ${value}.`,
+      );
+    }
+    if (effort.currentValue !== value) yield* runtime.setConfigOption(effort.id, value);
   }
   const applied = modelOption(config);
   return applied?.type === "select" ? applied.currentValue : undefined;

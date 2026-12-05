@@ -31,16 +31,22 @@ const stepLabel = (type: string) => {
 export function NativeChildWorkDialog(props: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
+  readonly open?: boolean;
+  readonly onOpenChange?: (open: boolean) => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const [internalOpen, setInternalOpen] = useState(false);
+  const open = props.open ?? internalOpen;
+  const setOpen = props.onOpenChange ?? setInternalOpen;
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <Button size="sm" variant="ghost" onClick={() => setOpen(true)}>
-        <ListTreeIcon />
-        <span className="@max-[420px]/composer-surface:sr-only">
-          <T>Subagent work</T>
-        </span>
-      </Button>
+      {props.open === undefined ? (
+        <Button size="sm" variant="ghost" onClick={() => setOpen(true)}>
+          <ListTreeIcon />
+          <span className="@max-[420px]/composer-surface:sr-only">
+            <T>Subagent work</T>
+          </span>
+        </Button>
+      ) : null}
       <DialogPopup className="max-w-2xl">
         <DialogHeader>
           <DialogTitle>
