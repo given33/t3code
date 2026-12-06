@@ -1,3 +1,4 @@
+import { useMagpieEmbed } from "../../threads/MagpieEmbedContext";
 import { useMessages } from "gt-react-native";
 import type { ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
@@ -11,6 +12,7 @@ export function WorkspaceSidebarColumn(props: {
   readonly width: number;
   readonly children: ReactNode;
 }) {
+  const embedded = useMagpieEmbed().embeddedMode === "magpie-omni";
   const m = useMessages();
   const options = {
     ...pageRoute(),
@@ -20,11 +22,15 @@ export function WorkspaceSidebarColumn(props: {
     <View
       testID="thread-navigation-sidebar"
       className="flex-1 border-border bg-drawer"
-      style={{ borderRightWidth: StyleSheet.hairlineWidth, width: props.width }}
+      style={{ borderRightWidth: embedded ? 0 : StyleSheet.hairlineWidth, width: props.width }}
     >
-      <StandaloneStack surface="sidebar" options={options}>
-        {props.children}
-      </StandaloneStack>
+      {embedded ? (
+        props.children
+      ) : (
+        <StandaloneStack surface="sidebar" options={options}>
+          {props.children}
+        </StandaloneStack>
+      )}
     </View>
   );
 }

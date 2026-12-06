@@ -1,3 +1,7 @@
+vi.mock("expo-secure-store", () => ({
+  getItemAsync: async () => null,
+  setItemAsync: vi.fn(async () => {}),
+}));
 import { RegistryContext } from "@effect/atom-react";
 import {
   EnvironmentId,

@@ -36,7 +36,7 @@ private struct ComposerControlledDocumentPayload: Decodable {
   let resetGeneration: Int
 }
 
-private struct ComposerThemePayload: Decodable {
+private struct ComposerThemePayload: Decodable, Equatable {
   let text: String
   let placeholder: String
 }
@@ -375,8 +375,10 @@ private final class ComposerTextView: UITextView {
     replaceDisplayRange(selectedRange)
   }
 
+  private static let objectReplacementChar = "\u{FFFC}"
+
   func serializedText() -> String {
-    serializedText(in: NSRange(location: 0, length: attributedText.length))
+    serializedText(in: NSRange(location: 0, length: textStorage.length))
   }
 
   func serializedText(in range: NSRange) -> String {
@@ -384,11 +386,17 @@ private final class ComposerTextView: UITextView {
       return ""
     }
 
+    let nsString = textStorage.string as NSString
+    if nsString.range(of: Self.objectReplacementChar, options: .literal, range: range).location == NSNotFound {
+      return range.location == 0 && range.length == nsString.length
+        ? textStorage.string
+        : nsString.substring(with: range)
+    }
+
     let source = NSMutableString()
-    let nsString = attributedText.string as NSString
     var cursor = range.location
     let end = NSMaxRange(range)
-    attributedText.enumerateAttribute(.attachment, in: range) { value, attachmentRange, _ in
+    textStorage.enumerateAttribute(.attachment, in: range) { value, attachmentRange, _ in
       if attachmentRange.location > cursor {
         source.append(
           nsString.substring(
@@ -410,14 +418,19 @@ private final class ComposerTextView: UITextView {
   }
 
   func sourceOffset(forDisplayOffset displayOffset: Int) -> Int {
-    let boundedOffset = max(0, min(attributedText.length, displayOffset))
+    let boundedOffset = max(0, min(textStorage.length, displayOffset))
     if boundedOffset == 0 {
       return 0
     }
 
-    var sourceOffset = 0
     let range = NSRange(location: 0, length: boundedOffset)
-    attributedText.enumerateAttribute(.attachment, in: range) { value, attributeRange, _ in
+    let nsString = textStorage.string as NSString
+    if nsString.range(of: Self.objectReplacementChar, options: .literal, range: range).location == NSNotFound {
+      return boundedOffset
+    }
+
+    var sourceOffset = 0
+    textStorage.enumerateAttribute(.attachment, in: range) { value, attributeRange, _ in
       if let attachment = value as? ComposerTextAttachment {
         sourceOffset += (attachment.source as NSString).length
       } else {
@@ -518,10 +531,17 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
   private var hasControlledDocument = false
   private var resetGeneration = 0
   private var lastContentSize = CGSize.zero
+  private var contentSizeRevision = 0
+  private var lastMeasuredContentSizeRevision = -1
+  private var lastMeasuredBoundsWidth: CGFloat = 0
+  private var lastMeasuredTextLength = 0
+  private var cachedBaseAttributes: [NSAttributedString.Key: Any]?
+  private static let jsonDecoder = JSONDecoder()
   private var iconImages: [String: UIImage] = [:]
   private var pendingIconUris = Set<String>()
   private var tokensNeedRebuild = false
   private var chipsNeedMeasuredWidth = false
+  private var lastChipRenderedWidth: CGFloat = 0
   private var hasDeferredForcedRebuild = false
   private var pendingContentOffset: CGPoint?
   private var needsSelectionReveal = false
@@ -686,8 +706,10 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
     super.layoutSubviews()
     let previousSize = textView.bounds.size
     textView.frame = bounds
-    if chipsNeedMeasuredWidth, bounds.width > 0 {
+    if bounds.width > 0,
+       chipsNeedMeasuredWidth || (!tokens.isEmpty && abs(bounds.width - lastChipRenderedWidth) > 0.5) {
       chipsNeedMeasuredWidth = false
+      lastChipRenderedWidth = bounds.width
       applyControlledDocument(force: true)
     }
     if textView.isScrollEnabled, bounds.width > 0, bounds.height > 0 {
@@ -712,11 +734,14 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
       bounds.width - placeholderX - textView.textContainerInset.right -
         textView.textContainer.lineFragmentPadding
     )
+    let fittedPlaceholderHeight = placeholderWidth > 0
+      ? ceil(placeholderLabel.sizeThatFits(CGSize(width: placeholderWidth, height: .greatestFiniteMagnitude)).height)
+      : placeholderLabel.font.lineHeight
     placeholderLabel.frame = CGRect(
       x: placeholderX,
       y: placeholderY,
       width: placeholderWidth,
-      height: max(lineHeight, placeholderLabel.font.lineHeight)
+      height: max(lineHeight, fittedPlaceholderHeight)
     )
     emitContentSizeIfNeeded()
   }
@@ -780,40 +805,64 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
   }
 
   func setThemeJson(_ themeJson: String) {
-    guard let nextTheme = decode(ComposerThemePayload.self, from: themeJson) else {
+    guard let nextTheme = decode(ComposerThemePayload.self, from: themeJson),
+          nextTheme != theme else {
       return
     }
     theme = nextTheme
+    cachedBaseAttributes = nil
     applyTheme()
     applyControlledDocument(force: true)
   }
 
   func setPlaceholder(_ placeholder: String) {
+    guard placeholderLabel.text != placeholder else {
+      return
+    }
     placeholderLabel.text = placeholder
     textView.accessibilityLabel = placeholder
     setNeedsLayout()
   }
 
   func setFontFamily(_ fontFamily: String) {
+    guard self.fontFamily != fontFamily else {
+      return
+    }
     self.fontFamily = fontFamily
+    cachedBaseAttributes = nil
+    contentSizeRevision += 1
     applyTypography()
     applyControlledDocument(force: true)
   }
 
   func setFontSize(_ fontSize: CGFloat) {
+    guard abs(self.fontSize - fontSize) > 0.01 else {
+      return
+    }
     self.fontSize = fontSize
+    cachedBaseAttributes = nil
+    contentSizeRevision += 1
     applyTypography()
     applyControlledDocument(force: true)
   }
 
   func setLineHeight(_ lineHeight: CGFloat) {
+    guard abs(self.lineHeight - lineHeight) > 0.01 else {
+      return
+    }
     self.lineHeight = lineHeight
+    cachedBaseAttributes = nil
+    contentSizeRevision += 1
     applyTypography()
     applyControlledDocument(force: true)
   }
 
   func setContentInsetVertical(_ contentInsetVertical: CGFloat) {
+    guard abs(self.contentInsetVertical - contentInsetVertical) > 0.01 else {
+      return
+    }
     self.contentInsetVertical = contentInsetVertical
+    contentSizeRevision += 1
     textView.textContainerInset = UIEdgeInsets(
       top: contentInsetVertical,
       left: 0,
@@ -1014,6 +1063,7 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
       setNeedsLayout()
     }
     updatePlaceholderVisibility()
+    contentSizeRevision += 1
     emitContentSizeIfNeeded()
   }
 
@@ -1066,8 +1116,10 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
   private func makeAttachmentString(_ token: ComposerTokenPayload) -> NSAttributedString {
     let color = token.accent.flatMap { UIColor(composerHex: $0) }
       ?? UIColor(composerHex: theme.text) ?? .label
-    let chipFont = UIFont(name: "DMSans-Medium", size: fontSize)
-      ?? UIFont.systemFont(ofSize: fontSize, weight: .medium)
+    let chipFont = fontFamily == "System"
+      ? UIFont.systemFont(ofSize: fontSize, weight: .medium)
+      : (UIFont(name: "DMSans-Medium", size: fontSize)
+          ?? UIFont.systemFont(ofSize: fontSize, weight: .medium))
     let icon = token.iconUri.flatMap(iconImage(for:)).map {
       token.tintsIcon == true ? Self.tinted($0, color: color) : $0
     }
@@ -1124,11 +1176,14 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
     // A long path would otherwise draw a chip wider than the composer and clip. Cap the label
     // to the text the editor can actually show and truncate inside it, as Android's
     // `maximumWidth` does, so the chip always fits the line it sits on.
-    let availableWidth = textView.textContainer.size.width > 0
+    let hasMeasuredContainerWidth = textView.textContainer.size.width > 0
+    let availableWidth = hasMeasuredContainerWidth
       ? textView.textContainer.size.width - textView.textContainer.lineFragmentPadding * 2
       : (textView.window?.bounds.width ?? bounds.width)
-    if availableWidth <= 0 {
+    if !hasMeasuredContainerWidth || availableWidth <= 0 {
       chipsNeedMeasuredWidth = true
+    } else {
+      lastChipRenderedWidth = bounds.width
     }
     let maximumLabelWidth = max(font.pointSize * 3, availableWidth - padding * 2 - iconSlot)
     let labelWidth = min(attributedLabel.size().width, maximumLabelWidth)
@@ -1192,16 +1247,21 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
   }
 
   private func baseAttributes() -> [NSAttributedString.Key: Any] {
+    if let cached = cachedBaseAttributes {
+      return cached
+    }
     let font = UIFont(name: fontFamily, size: fontSize)
       ?? UIFont.systemFont(ofSize: fontSize)
     let paragraph = NSMutableParagraphStyle()
     paragraph.minimumLineHeight = lineHeight
     paragraph.maximumLineHeight = lineHeight
-    return [
+    let attributes: [NSAttributedString.Key: Any] = [
       .font: font,
       .foregroundColor: UIColor(composerHex: theme.text) ?? .label,
       .paragraphStyle: paragraph,
     ]
+    cachedBaseAttributes = attributes
+    return attributes
   }
 
   private func applyTypography() {
@@ -1241,6 +1301,7 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
       "resetGeneration": resetGeneration,
     ])
     updatePlaceholderVisibility()
+    contentSizeRevision += 1
     emitContentSizeIfNeeded()
   }
 
@@ -1345,6 +1406,26 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
 
   private func emitContentSizeIfNeeded() {
     guard bounds.width > 0 else { return }
+    let widthUnchanged = bounds.width == lastMeasuredBoundsWidth
+    if contentSizeRevision == lastMeasuredContentSizeRevision && widthUnchanged {
+      return
+    }
+    let currentLength = textView.textStorage.length
+    let maxHeight = ceil(lineHeight * 4)
+    // Once the draft is already at the 4-line cap and only growing at the same width,
+    // skip the full-document TextKit 1 sizeThatFits pass during rapid dictation/typing.
+    if widthUnchanged &&
+      lastContentSize.height >= maxHeight - 0.5 &&
+      lastContentSize.width <= 0.5 &&
+      currentLength >= lastMeasuredTextLength &&
+      lastMeasuredContentSizeRevision >= 0 {
+      lastMeasuredContentSizeRevision = contentSizeRevision
+      lastMeasuredTextLength = currentLength
+      return
+    }
+    lastMeasuredContentSizeRevision = contentSizeRevision
+    lastMeasuredBoundsWidth = bounds.width
+    lastMeasuredTextLength = currentLength
     // Fit independently of the animated viewport: when scrolling is disabled,
     // its current height can clip TextKit's laid-out line fragments.
     let fittedHeight = textView.sizeThatFits(CGSize(width: bounds.width, height: .greatestFiniteMagnitude)).height
@@ -1366,7 +1447,7 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
     guard let data = json.data(using: .utf8) else {
       return nil
     }
-    return try? JSONDecoder().decode(type, from: data)
+    return try? Self.jsonDecoder.decode(type, from: data)
   }
 
   private func tokensMatchCurrentValue() -> Bool {
@@ -1393,6 +1474,10 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
   }
 
   private func documentMatchesExpectedTokens() -> Bool {
+    if tokens.isEmpty &&
+      (textView.textStorage.string as NSString).range(of: "\u{FFFC}").location == NSNotFound {
+      return true
+    }
     let source = value as NSString
     let expectedChips = tokens.compactMap { token -> (Int, String)? in
       guard token.start >= 0,
@@ -1407,9 +1492,9 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
     }
     var renderedChips: [(Int, String)] = []
     var sourceOffset = 0
-    textView.attributedText.enumerateAttribute(
+    textView.textStorage.enumerateAttribute(
       .attachment,
-      in: NSRange(location: 0, length: textView.attributedText.length)
+      in: NSRange(location: 0, length: textView.textStorage.length)
     ) { value, range, _ in
       if let attachment = value as? ComposerTextAttachment {
         renderedChips.append((sourceOffset, attachment.source))

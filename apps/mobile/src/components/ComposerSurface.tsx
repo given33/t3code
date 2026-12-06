@@ -1,3 +1,4 @@
+import { useMagpieEmbed } from "../features/threads/MagpieEmbedContext";
 import { useState, type ReactNode } from "react";
 import { I18nManager, Platform, type ViewStyle } from "react-native";
 import Animated, {
@@ -45,6 +46,7 @@ const EXPANDED_EDITOR_INSET = 14;
 const EXPANDED_EDITOR_BOTTOM = 52;
 
 export function useCompactComposerEditor(text: ScaledTextRole, value: string, animate: boolean) {
+  const embedded = useMagpieEmbed().embeddedMode === "magpie-omni";
   const [contentSize, setContentSize] = useState({ width: 0, height: 0 });
   const [compactWidth, setCompactWidth] = useState(0);
   const contentHeight = contentSize.height;
@@ -104,8 +106,8 @@ export function useCompactComposerEditor(text: ScaledTextRole, value: string, an
     height: compactRowHeight + (expandedRowHeight - compactRowHeight) * expansion.value,
   }));
   return {
-    isExpanded,
-    containerStyle,
+    isExpanded: embedded || isExpanded,
+    containerStyle: embedded ? { height: 0, width: 0, flex: 0 } : containerStyle,
     // The expanded toolbar takes the row the text is leaving; reveal it once the text has lifted.
     // An entering animation hides it from its first frame, which a shared-value opacity cannot.
     toolbarControlsEntering:
@@ -114,7 +116,17 @@ export function useCompactComposerEditor(text: ScaledTextRole, value: string, an
             .duration(COMPOSER_TRANSITION_DURATION_MS / 2)
             .reduceMotion(ReduceMotion.System)
         : undefined,
-    editorStyle,
+    editorStyle: embedded
+      ? {
+          position: "absolute" as const,
+          top: -34,
+          left: 4,
+          right: 4,
+          height: 26,
+          minHeight: 26,
+          overflow: "hidden" as const,
+        }
+      : editorStyle,
     onRowLayout: (event: { nativeEvent: { layout: { width: number } } }) => {
       rowWidth.set(event.nativeEvent.layout.width);
     },
@@ -128,9 +140,9 @@ export function useCompactComposerEditor(text: ScaledTextRole, value: string, an
       }
     },
     editorProps: {
-      singleLineCentered: !isExpanded,
-      scrollEnabled: Platform.OS === "android" || contentHeight >= text.lineHeight * 4,
-      contentInsetVertical: inset,
+      singleLineCentered: !embedded && !isExpanded,
+      scrollEnabled: embedded || Platform.OS === "android" || contentHeight >= text.lineHeight * 4,
+      contentInsetVertical: embedded ? 0 : inset,
       onContentSizeChange: (size: { width: number; height: number }) => {
         setContentSize(size);
       },
@@ -175,6 +187,7 @@ export function ComposerSurface(props: {
   readonly animateLayout?: boolean;
 }) {
   const colors = useUniwindTheme();
+  const embedded = useMagpieEmbed().embeddedMode === "magpie-omni";
   const targetBorderRadius =
     typeof props.style.borderRadius === "number" ? props.style.borderRadius : 0;
   const shouldAnimate = props.animateLayout !== false && Platform.OS !== "android";
@@ -222,7 +235,19 @@ export function ComposerSurface(props: {
       <Animated.View
         collapsable={false}
         layout={layoutTransition}
-        style={[props.style, animatedShapeStyle]}
+        style={[
+          props.style,
+          animatedShapeStyle,
+          embedded
+            ? {
+                borderRadius: 16,
+                borderWidth: 1,
+                borderColor: colors["--color-composer-border"],
+                backgroundColor: colors["--color-composer-surface"],
+                paddingVertical: 0,
+              }
+            : null,
+        ]}
       >
         {props.children}
       </Animated.View>
@@ -235,16 +260,18 @@ export const COMPOSER_BOTTOM_GUTTER = 6;
 
 /** Control size and pill shape: larger beside a sidebar tab picker and on iPad. */
 export function useComposerChrome() {
+  const embedded = useMagpieEmbed().embeddedMode === "magpie-omni";
   const { layout } = useAdaptiveWorkspaceLayout();
   const floatingSidebarComposer = useAndroidFloatingTabs() && layout.usesSplitView;
   const sidebarWorkspaceTabs = useSidebarWorkspaceTabs();
   const deviceType = useDeviceType();
-  const usesLargeControls = sidebarWorkspaceTabs === "picker" || deviceType === "pad";
+  const usesLargeControls =
+    !embedded && (sidebarWorkspaceTabs === "picker" || deviceType === "pad");
   return {
     usesLargeControls,
     controlSize: usesLargeControls ? ("large" as const) : ("regular" as const),
-    borderRadius: usesLargeControls ? 31 : 27,
-    paddingVertical: usesLargeControls ? 9 : floatingSidebarComposer ? 6 : 2,
+    borderRadius: embedded ? 16 : usesLargeControls ? 31 : 27,
+    paddingVertical: embedded ? 0 : usesLargeControls ? 9 : floatingSidebarComposer ? 6 : 2,
   };
 }
 
@@ -253,6 +280,7 @@ export function useComposerChrome() {
  * changing it at keyboardDidHide makes the composer land low, then jump back above the safe area.
  */
 export function useComposerBottomInset() {
+  const embed = useMagpieEmbed();
   const insets = useSafeAreaInsets();
   const windowMetrics = useNativeLayoutMetrics();
   const { layout } = useAdaptiveWorkspaceLayout();
@@ -262,6 +290,9 @@ export function useComposerBottomInset() {
   // Use the window edge so hiding that bar cannot move the composer mid-push.
   const bottomSafeArea =
     Platform.OS === "ios" ? (windowMetrics?.safeArea.bottom ?? insets.bottom) : insets.bottom;
+  // Host measurement already includes its home indicator; take the maximum, never sum them.
+  if (embed.embeddedMode === "magpie-omni")
+    return Math.max(0, embed.bottomTabInset, bottomSafeArea);
   // The pill already adds its own gutter; iPad and Duo align its edge with the native bar.
   const alignedBottomInset =
     bottomBarInset ??

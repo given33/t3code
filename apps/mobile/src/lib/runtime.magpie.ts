@@ -1,0 +1,50 @@
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as ManagedRuntime from "effect/ManagedRuntime";
+import { ManagedRelay } from "@t3tools/client-runtime/relay";
+import * as Dpop from "../features/cloud/dpop";
+import * as Persistence from "../persistence/layer";
+import { requireMagpieSessionTransport } from "../connection/magpieSession";
+
+const unavailable = () => Effect.die(new Error("Managed relay is unavailable in Magpie."));
+const relay = Layer.succeed(ManagedRelay.ManagedRelayClient, {
+  relayUrl: "https://relay.invalid",
+  listEnvironments: unavailable,
+  listDevices: unavailable,
+  createEnvironmentLinkChallenge: unavailable,
+  linkEnvironment: unavailable,
+  unlinkEnvironment: unavailable,
+  getT3ChatLink: unavailable,
+  createT3ChatLinkRequest: unavailable,
+  unlinkT3Chat: unavailable,
+  getEnvironmentStatus: unavailable,
+  connectEnvironment: unavailable,
+  registerDevice: unavailable,
+  unregisterDevice: unavailable,
+  registerLiveActivity: unavailable,
+  getAgentActivitySnapshot: unavailable,
+  resetTokenCache: Effect.void,
+});
+export const layer = Layer.unwrap(
+  Effect.sync(() => {
+    const transport = requireMagpieSessionTransport();
+    return Layer.mergeAll(
+      Persistence.layer,
+      Dpop.layer,
+      relay,
+      Layer.succeed(ManagedRelay.ManagedRelayDpopSigner, {
+        thumbprint: unavailable(),
+        createProof: unavailable,
+      }),
+      transport.httpLayer,
+      transport.socketLayer,
+      transport.capabilitiesLayer,
+    );
+  }),
+);
+export let runtime = ManagedRuntime.make(layer);
+export function replaceMagpieRuntime() {
+  const previous = runtime;
+  runtime = ManagedRuntime.make(layer);
+  return previous.dispose();
+}

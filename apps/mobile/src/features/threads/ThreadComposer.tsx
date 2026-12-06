@@ -1,3 +1,10 @@
+import {
+  buildTraitsTriggerDisplay,
+  getPromptControlledTraits,
+} from "@t3tools/client-runtime/model-traits";
+import { resolveProviderOptionDescriptors } from "../../lib/providerOptions";
+import { MagpieVoiceHud } from "../voice-input/MagpieVoiceHud";
+import { useMagpieEmbed } from "./MagpieEmbedContext";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
 import type { ComposerTextPaste } from "../../native/T3ComposerEditor.types";
@@ -265,7 +272,10 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   const composerPanel = materialTheme["--color-composer-panel"];
   const navigation = useNavigation();
   const foregroundColor = useUniwindTheme()["--color-foreground"];
-  const bodyText = useComposerTextRole();
+  const embed = useMagpieEmbed();
+  const embedded = embed.embeddedMode === "magpie-omni";
+  const scaledBodyText = useComposerTextRole();
+  const bodyText = embedded ? { ...scaledBodyText, fontSize: 16, lineHeight: 26 } : scaledBodyText;
   const fallbackInputRef = useRef<ComposerEditorHandle>(null);
   const inputRef = props.editorRef ?? fallbackInputRef;
   const [isFocused, setIsFocused] = useState(false);
@@ -460,14 +470,17 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     onChangeSelection: composerMenu.onSelectionChange,
   });
   const isSubmissionLocked =
-    props.interactionLocked === true || queuedEdit?.saving === true || voiceInput.blocksSubmission;
+    props.interactionLocked === true ||
+    queuedEdit?.saving === true ||
+    voiceInput.blocksSubmission ||
+    (embedded && (embed.permissions?.readOnly === true || embed.permissions?.actions === false));
   const voicePresentation = resolveVoiceComposerPresentation(
     voiceInput.state,
     voiceInput.elapsedSeconds,
     messages,
   );
   const isVoiceInputPresented = voicePresentation.statusKind === "active";
-  const isExpanded = isFocused || settingsSheetPresentation.keepsComposerExpanded;
+  const isExpanded = embedded || isFocused || settingsSheetPresentation.keepsComposerExpanded;
   const { usesLargeControls, paddingVertical: surfacePaddingVertical } = useComposerChrome();
   const [compactRowWidth, setCompactRowWidth] = useState(0);
   const compactAttachmentLimit = compactRowWidth >= 500 ? 3 : 1;
@@ -686,7 +699,57 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     </>
   ) : null;
 
-  const modelControl = (
+  const modelDescriptors = resolveProviderOptionDescriptors({
+    capabilities: currentModelOption?.capabilities,
+    selections: currentModelSelection?.options,
+  });
+  const traits = getPromptControlledTraits(modelDescriptors, draftMessage);
+  const reasoningLabel = buildTraitsTriggerDisplay(
+    {
+      descriptors: modelDescriptors,
+      primarySelectDescriptorId: traits.primarySelectDescriptor?.id ?? null,
+      ultrathinkPromptControlled: traits.ultrathinkPromptControlled,
+      modelSelection: currentModelSelection,
+      reportedModelSelection: props.reportedModelSelection,
+    },
+    messages,
+  ).label;
+  const modelControl = embedded ? (
+    <View style={{ minWidth: 0, flex: 1, flexDirection: "row", gap: 4 }}>
+      <View style={{ minWidth: 0, flexShrink: 1 }}>
+        <ComposerInlineControl
+          label={
+            currentModelOption?.shortName ??
+            currentModelOption?.label ??
+            currentModelSelection?.model ??
+            gt("Choose model")
+          }
+          accessibilityLabel={gt("Model settings")}
+          maxWidth={150}
+          onPress={openSettings}
+        />
+      </View>
+      {reasoningLabel ? (
+        <View style={{ minWidth: 0, flexShrink: 1 }}>
+          <ComposerInlineControl
+            label={reasoningLabel}
+            accessibilityLabel={gt("Reasoning settings")}
+            maxWidth={80}
+            onPress={openSettings}
+          />
+        </View>
+      ) : null}
+      <ComposerInlineControl
+        icon={{ ios: "lock.shield", android: "lock" }}
+        iconOnly
+        label={props.selectedThread.runtimeMode}
+        accessibilityLabel={gt("Permission settings")}
+        showChevron={false}
+        maxWidth={32}
+        onPress={openSettings}
+      />
+    </View>
+  ) : (
     // Only the expanded label can truncate; shrinking the icon-only control clips the icon.
     <View className={compactEditor.isExpanded ? "min-w-0 shrink" : "shrink-0"}>
       <ComposerModelControl
@@ -800,7 +863,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
         <ComposerSurface
           animateLayout={false}
           style={{
-            borderRadius: usesLargeControls ? 31 : 27,
+            borderRadius: embedded ? 16 : usesLargeControls ? 31 : 27,
             borderCurve: "circular",
             overflow: "hidden",
             paddingVertical: surfacePaddingVertical,
@@ -828,13 +891,18 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
             </View>
           ) : null}
           <View
+            style={
+              embedded
+                ? { height: 84, paddingTop: 44, paddingBottom: 8, paddingHorizontal: 10 }
+                : undefined
+            }
             onLayout={(event) => {
               compactEditor.onRowLayout(event);
               setCompactRowWidth(event.nativeEvent.layout.width);
             }}
           >
             <ComposerDictationDraftContent
-              className="flex-row items-end"
+              className={embedded ? "flex-row items-center gap-[6px]" : "flex-row items-end"}
               compact
               hidden={showsCompactDictation}
             >
@@ -843,6 +911,9 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                 disabled={isSubmissionLocked}
                 supportsFiles={props.serverConfig !== null}
                 onPickMedia={props.onPickDraftMedia}
+                onCameraImages={async (uris) => {
+                  await nativeImageSubmit.pasteImages(uris);
+                }}
                 onPickFiles={props.onPickDraftFiles}
               />
               <Animated.View
@@ -1033,25 +1104,57 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
               <View
                 className="min-w-0 shrink flex-row items-center"
                 style={
-                  compactEditor.isExpanded ? { flex: 1, justifyContent: "flex-end" } : undefined
+                  embedded
+                    ? { flex: 1, height: 32, gap: 6 }
+                    : compactEditor.isExpanded
+                      ? { flex: 1, justifyContent: "flex-end" }
+                      : undefined
                 }
               >
                 <Animated.View
                   key={compactEditor.isExpanded ? "expanded" : "compact"}
                   className="min-w-0 shrink flex-row items-center"
+                  style={embedded ? { flex: 1, gap: 4 } : undefined}
                   entering={compactEditor.toolbarControlsEntering}
                 >
                   {compactControl}
                   {modelControl}
                 </Animated.View>
-                <ComposerDictationStartAction
-                  size={usesLargeControls ? "large" : "regular"}
-                  state={voiceInput.state}
-                  isAvailable={voiceInput.isAvailable}
-                  disabled={isSubmissionLocked}
-                  onStart={voiceInput.start}
-                  onCancel={voiceInput.cancel}
-                />
+                {embedded && embed.dictationAdapter ? (
+                  <MagpieVoiceHud
+                    threadKey={composerDraftKey}
+                    disabled={isSubmissionLocked}
+                    onInsert={(text, edit) => {
+                      const insertion = replaceTextSelection({
+                        value: draftMessage,
+                        selection: composerMenu.selection,
+                        text,
+                      });
+                      props.onChangeDraftMessage(insertion.value);
+                      composerMenu.onSelectionChange({
+                        start: insertion.cursor,
+                        end: insertion.cursor,
+                      });
+                      if (edit) inputRef.current?.focus();
+                    }}
+                  />
+                ) : embedded ? (
+                  <ComposerActionButton
+                    accessibilityLabel={gt("Dictate message")}
+                    icon="mic"
+                    disabled={isSubmissionLocked || !voiceInput.isAvailable}
+                    onPress={voiceInput.start}
+                  />
+                ) : (
+                  <ComposerDictationStartAction
+                    size={usesLargeControls ? "large" : "regular"}
+                    state={voiceInput.state}
+                    isAvailable={voiceInput.isAvailable}
+                    disabled={isSubmissionLocked}
+                    onStart={voiceInput.start}
+                    onCancel={voiceInput.cancel}
+                  />
+                )}
                 {showStopAction ? (
                   <ComposerActionButton
                     size={usesLargeControls ? "large" : "regular"}

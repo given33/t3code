@@ -1,3 +1,4 @@
+import { magpieDrawerGeometry, magpieDrawerSwipe } from "./layout";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -241,5 +242,26 @@ describe("alignListPaneToHinge", () => {
     };
     expect(alignListPaneToHinge(narrowList)).toBe(layout);
     expect(alignListPaneToHinge(narrowDetail)).toBe(layout);
+  });
+});
+
+describe("Magpie compact drawer", () => {
+  it("uses measured safe edges and caps width at 320 points", () => {
+    const geometry = magpieDrawerGeometry(390, { top: 59, left: 0, bottom: 34 });
+    expect(geometry.width).toBeCloseTo(319.8);
+    expect(geometry).toMatchObject({
+      top: 69,
+      left: 10,
+      bottom: 44,
+      borderRadius: 14,
+      borderWidth: 1,
+    });
+    expect(magpieDrawerGeometry(500, { top: 0, left: 20, bottom: 0 }).width).toBe(320);
+  });
+  it("requires 52 points and a horizontal movement greater than 1.5 times vertical", () => {
+    expect(magpieDrawerSwipe(51, 0)).toBeNull();
+    expect(magpieDrawerSwipe(52, 35)).toBeNull();
+    expect(magpieDrawerSwipe(52, 20)).toBe("open");
+    expect(magpieDrawerSwipe(-52, 20)).toBe("close");
   });
 });

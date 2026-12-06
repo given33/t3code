@@ -1,3 +1,8 @@
+import * as SecureStore from "expo-secure-store";
+import { moveScheduledTask, orderScheduledTasks } from "./scheduledTaskOrder";
+import type { ScheduledTaskId } from "@t3tools/contracts";
+import { PanResponder } from "react-native";
+import { useEffect, useEffectEvent } from "react";
 import { msg, T, useGT, useLocale, useMessages, Var } from "gt-react-native";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import * as Dialog from "../../components/ui/Dialog";
@@ -1612,9 +1617,70 @@ function EnvironmentTasks({
   const tasks = useEnvironmentQuery(
     serverEnvironment.scheduledTasksLive({ environmentId, input: {} }),
   );
-  const visibleTasks = tasks.data?.tasks.filter(
+  const [savedOrder, setSavedOrder] = useState<readonly ScheduledTaskId[] | undefined>();
+  const [orderReady, setOrderReady] = useState(false);
+  const orderKey = `t3code.scheduled-task-order.${Array.from(environmentId, (character) => character.codePointAt(0)!.toString(16)).join("-")}`;
+  const orderLoadFailed = useEffectEvent((error: unknown) =>
+    Dialog.alert(gt("Could not load task order"), String(error)),
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- load this environment's persisted native SecureStore ordering while mounted
+  useEffect(() => {
+    let disposed = false;
+    void SecureStore.getItemAsync(orderKey)
+      .then((raw) => {
+        if (disposed) return;
+        if (raw !== null) {
+          const parsed: unknown = JSON.parse(raw);
+          if (Array.isArray(parsed) && parsed.every((id) => typeof id === "string"))
+            setSavedOrder(parsed as ScheduledTaskId[]);
+        }
+        setOrderReady(true);
+      })
+      .catch((error: unknown) => {
+        if (!disposed) {
+          setOrderReady(true);
+          orderLoadFailed(error);
+        }
+      });
+    return () => {
+      disposed = true;
+    };
+  }, [orderKey]);
+  const allTasks = tasks.data?.tasks ?? [];
+  const visibleTasks = orderScheduledTasks(allTasks, savedOrder).filter(
     (task) => projectIds === null || projectIds.includes(task.projectId),
   );
+  const [drag, setDrag] = useState<{ id: ScheduledTaskId; translation: number } | null>(null);
+  const [heights, setHeights] = useState<ReadonlyMap<ScheduledTaskId, number>>(() => new Map());
+  const persistOrder = async (from: ScheduledTaskId, to: ScheduledTaskId) => {
+    const order = moveScheduledTask(
+      orderScheduledTasks(allTasks, savedOrder),
+      new Set(visibleTasks.map((task) => task.id)),
+      from,
+      to,
+    );
+    if (!order) return;
+    try {
+      await SecureStore.setItemAsync(orderKey, JSON.stringify(order));
+      setSavedOrder(order);
+    } catch (error) {
+      Dialog.alert(gt("Could not save task order"), String(error));
+    }
+  };
+  const dropIndex = (from: number, translation: number) => {
+    const step = translation > 0 ? 1 : -1;
+    let to = from,
+      remaining = Math.abs(translation);
+    while (to + step >= 0 && to + step < visibleTasks.length) {
+      const height = heights.get(visibleTasks[to + step]!.id) ?? 0;
+      if (height === 0 || remaining < height / 2) break;
+      remaining -= height;
+      to += step;
+    }
+    return to;
+  };
+  const dragFrom = drag ? visibleTasks.findIndex((task) => task.id === drag.id) : -1;
+  const dragTo = drag && dragFrom >= 0 ? dropIndex(dragFrom, drag.translation) : -1;
   const canOperate = useAtomValue(
     serverEnvironment.upsertScheduledTask.permissionAtom(environmentId),
   );
@@ -1682,12 +1748,51 @@ function EnvironmentTasks({
         visibleTasks?.map((task, index) => (
           <View
             key={task.id}
+            onLayout={(event) => {
+              const height = event.nativeEvent.layout.height;
+              setHeights((previous) =>
+                previous.get(task.id) === height
+                  ? previous
+                  : new Map(previous).set(task.id, height),
+              );
+            }}
+            style={{
+              transform: [
+                {
+                  translateY:
+                    drag?.id === task.id
+                      ? drag.translation
+                      : dragFrom < index && index <= dragTo
+                        ? -(heights.get(drag!.id) ?? 0)
+                        : dragFrom > index && index >= dragTo
+                          ? (heights.get(drag!.id) ?? 0)
+                          : 0,
+                },
+              ],
+              zIndex: drag?.id === task.id ? 1 : 0,
+            }}
             className={
               index === 0
                 ? "flex-row items-start gap-1 px-4 py-3"
                 : "flex-row items-start gap-1 border-t border-border-subtle px-4 py-3"
             }
           >
+            {orderReady && visibleTasks.length > 1 ? (
+              <ScheduledTaskDragHandle
+                label={task.title}
+                onDrag={(translation) => setDrag({ id: task.id, translation })}
+                onDrop={(translation) => {
+                  setDrag(null);
+                  const target = visibleTasks[dropIndex(index, translation)];
+                  if (target) void persistOrder(task.id, target.id);
+                }}
+                onCancel={() => setDrag(null)}
+                onStep={(step) => {
+                  const target = visibleTasks[index + step];
+                  if (target) void persistOrder(task.id, target.id);
+                }}
+              />
+            ) : null}
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={gt("Edit {title}", { title: task.title })}
@@ -1787,5 +1892,45 @@ function EnvironmentTasks({
         ))
       )}
     </SettingsSection>
+  );
+}
+
+function ScheduledTaskDragHandle(props: {
+  readonly label: string;
+  readonly onDrag: (dy: number) => void;
+  readonly onDrop: (dy: number) => void;
+  readonly onCancel: () => void;
+  readonly onStep: (step: -1 | 1) => void;
+}) {
+  const gt = useGT();
+  const onDrag = useEffectEvent((dy: number) => props.onDrag(dy));
+  const onDrop = useEffectEvent((dy: number) => props.onDrop(dy));
+  const onCancel = useEffectEvent(() => props.onCancel());
+  const [responder] = useState(() =>
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => true,
+      onPanResponderMove: (_, gesture) => onDrag(gesture.dy),
+      onPanResponderRelease: (_, gesture) => onDrop(gesture.dy),
+      onPanResponderTerminate: () => onCancel(),
+      onPanResponderTerminationRequest: () => false,
+    }),
+  );
+  return (
+    <View
+      {...responder.panHandlers}
+      accessible
+      accessibilityRole="adjustable"
+      accessibilityLabel={props.label}
+      accessibilityActions={[
+        { name: "increment", label: gt("Move down") },
+        { name: "decrement", label: gt("Move up") },
+      ]}
+      onAccessibilityAction={({ nativeEvent }) =>
+        props.onStep(nativeEvent.actionName === "increment" ? 1 : -1)
+      }
+      style={{ width: 28, minHeight: 44, alignItems: "center", justifyContent: "center" }}
+    >
+      <SymbolView name="line.3.horizontal" size={16} tintColorClassName="accent-foreground-muted" />
+    </View>
   );
 }

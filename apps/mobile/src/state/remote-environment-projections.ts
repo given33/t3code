@@ -50,7 +50,13 @@ export function createRemoteEnvironmentProjectionAtoms(input: {
           ? displayUrl.startsWith("https://")
             ? displayUrl.replace(/^https:/, "wss:")
             : displayUrl.replace(/^http:/, "ws:")
-          : new URL(socketUrl).origin;
+          : (() => {
+              const url = new URL(socketUrl);
+              url.search = "";
+              url.hash = "";
+              url.pathname = url.pathname.replace(/\/ws\/?$/, "/");
+              return url.pathname === "/" ? url.origin : url.toString().replace(/\/$/, "");
+            })();
       const authorization = prepared?.httpAuthorization ?? null;
       // Credentials follow the route in use, which may not be the preferred one.
       const relayManaged = prepared

@@ -1,3 +1,6 @@
+import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
+import { useMagpieEmbed } from "../threads/MagpieEmbedContext";
+import { magpieDrawerGeometry, magpieDrawerSwipe } from "../../lib/layout";
 import { useGT } from "gt-react-native";
 import {
   WorkspaceColumnsRendererContext,
@@ -34,6 +37,7 @@ import {
   type ReactNode,
 } from "react";
 import {
+  PanResponder,
   BackHandler,
   Keyboard,
   Platform,
@@ -274,6 +278,9 @@ function AdaptiveWorkspaceLayoutContent(
   },
 ) {
   const gt = useGT();
+  const embedded = useMagpieEmbed().embeddedMode === "magpie-omni";
+  const { themeAppearance } = useAppearancePreferences();
+  const [magpieDrawerOpen, setMagpieDrawerOpen] = useState(false);
   const floatingTabsEnabled = useAndroidFloatingTabs();
   const projectGroupingMode = props.projectGroupingMode;
   const nativeWorkspace = use(NativeWorkspaceModeContext);
@@ -313,6 +320,23 @@ function AdaptiveWorkspaceLayoutContent(
   const baseLayout = useMemo(
     () => deriveLayout({ width: viewportWidth, height, nativeMetrics, nativeWorkspace }),
     [height, viewportWidth, nativeMetrics, nativeWorkspace],
+  );
+  const compactMagpie = embedded && !baseLayout.usesSplitView;
+  const drawerGeometry = magpieDrawerGeometry(viewportWidth, safeAreaInsets);
+  const shouldStartDrawerGesture = useEffectEvent(
+    (gesture: { dx: number; dy: number; x0: number }) =>
+      compactMagpie &&
+      magpieDrawerSwipe(gesture.dx, gesture.dy) !== null &&
+      (magpieDrawerOpen || gesture.x0 <= 24),
+  );
+  const [drawerGesture] = useState(() =>
+    PanResponder.create({
+      onMoveShouldSetPanResponder: (_, gesture) => shouldStartDrawerGesture(gesture),
+      onPanResponderRelease: (_, gesture) => {
+        const action = magpieDrawerSwipe(gesture.dx, gesture.dy);
+        if (action !== null) setMagpieDrawerOpen(action === "open");
+      },
+    }),
   );
   // The overlay sidebar closes when a page opens from it, and stays open on a list or on the
   // page a tab switch opened (`keepOpenFor`, set by that switch).
@@ -485,6 +509,10 @@ function AdaptiveWorkspaceLayoutContent(
     setWorkspaceInspector((current) => (current !== null && !current.active ? null : current));
   };
   const setPrimarySidebarVisible = (visible: boolean) => {
+    if (compactMagpie) {
+      setMagpieDrawerOpen(visible);
+      return;
+    }
     if (layout.variant === "medium") {
       setOverlaySidebar((current) => ({ ...current, visible }));
     } else {
@@ -492,6 +520,10 @@ function AdaptiveWorkspaceLayoutContent(
     }
   };
   const togglePrimarySidebar = () => {
+    if (compactMagpie) {
+      setMagpieDrawerOpen((open) => !open);
+      return;
+    }
     if (primarySidebarPinned) {
       return;
     }
@@ -582,6 +614,7 @@ function AdaptiveWorkspaceLayoutContent(
 
   /** The one way to show a page in the detail column; see `selectWorkspaceDetail`. */
   function handleSelectDetail(detail: WorkspaceDetail, sheet?: WorkspaceDetailSheet) {
+    if (compactMagpie) setMagpieDrawerOpen(false);
     threadSelectionDeferral.run(() => {
       if (Platform.OS === "android") Keyboard.dismiss();
       setFileInspectorPreferredVisible(false);
@@ -990,6 +1023,39 @@ function AdaptiveWorkspaceLayoutContent(
       content={workspaceInspector?.content}
     />
   );
+  const magpieDrawer =
+    compactMagpie && magpieDrawerOpen ? (
+      <View style={{ position: "absolute", inset: 0, zIndex: 100, elevation: 30 }}>
+        <Pressable
+          accessibilityLabel={gt("Close sidebar")}
+          onPress={() => setMagpieDrawerOpen(false)}
+          style={{ position: "absolute", inset: 0, backgroundColor: "rgba(0,0,0,0.18)" }}
+        />
+        <View
+          accessibilityViewIsModal
+          className="border-drawer-border bg-drawer"
+          style={{
+            position: "absolute",
+            ...drawerGeometry,
+            boxShadow: [
+              {
+                offsetX: 0,
+                offsetY: 8,
+                blurRadius: 24,
+                color: themeAppearance === "dark" ? "rgba(0,0,0,0.30)" : "rgba(0,0,0,0.09)",
+              },
+            ],
+            elevation: 12,
+          }}
+        >
+          <View style={{ flex: 1, overflow: "hidden", borderRadius: 14 }}>
+            <PaneContext value="sidebar">
+              <WorkspaceThreadSidebar />
+            </PaneContext>
+          </View>
+        </View>
+      </View>
+    ) : null;
   if (nativeWorkspace) {
     return (
       <HomeListOptionsProvider
@@ -1005,8 +1071,11 @@ function AdaptiveWorkspaceLayoutContent(
                 visible: inspectorColumnTargetWidth > 0,
               }}
             >
-              {props.children}
-              {inspectorSheet}
+              <View {...drawerGesture.panHandlers} style={{ flex: 1 }}>
+                {props.children}
+                {inspectorSheet}
+                {magpieDrawer}
+              </View>
             </NativeWorkspaceInspectorContext>
           </WorkspacePaneStateContext>
         </AdaptiveWorkspaceContext>
@@ -1015,9 +1084,11 @@ function AdaptiveWorkspaceLayoutContent(
   }
   const renderColumns = (children: ReactNode, sidebar?: ReactNode) => (
     <View
+      {...drawerGesture.panHandlers}
       testID="adaptive-workspace-layout"
       className={Platform.OS === "android" ? "flex-1 flex-row bg-header" : "flex-1 flex-row"}
     >
+      {magpieDrawer}
       <AndroidHingeObserver onChange={handleHingeChange} />
       {shouldRenderNavigationRail ? (
         <Animated.View className="shrink self-stretch" style={railAnimatedStyle} />

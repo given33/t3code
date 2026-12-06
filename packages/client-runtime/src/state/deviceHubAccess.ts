@@ -48,6 +48,16 @@ export const resolveDeviceHubAccess = Effect.fn("clientRuntime.state.resolveDevi
   }): Effect.fn.Return<DeviceHubAccess, RemoteEnvironmentRequestError, HttpClient.HttpClient> {
     const httpBase = environmentEndpointUrl(input.prepared.httpBaseUrl, input.hubBasePath);
     const wsBase = httpBase.replace(/^http/, "ws");
+    if (input.prepared.httpAuthorization?._tag === "NativeSession") {
+      const { hostId, generation } = input.prepared.httpAuthorization;
+      return {
+        httpBase,
+        wsBase,
+        query: {},
+        credentials: false,
+        nativeSession: { hostId, generation },
+      };
+    }
     if (input.prepared.httpAuthorization === null) {
       return { httpBase, wsBase, query: {}, credentials: true };
     }

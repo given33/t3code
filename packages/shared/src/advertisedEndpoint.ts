@@ -32,7 +32,17 @@ export function normalizeHttpBaseUrl(rawValue: string): string {
     throw new Error(`Endpoint must use HTTP or HTTPS. Received ${url.protocol}`);
   }
 
-  url.pathname = "/";
+  if (url.username || url.password) throw new Error("Endpoint credentials are not allowed.");
+  const rawPath = rawValue.replace(/^[a-z]+:\/\/[^/?#]+/i, "").split(/[?#]/, 1)[0] ?? "";
+  if (
+    /[\\]/.test(rawPath) ||
+    /%(?:2f|5c|25)/i.test(rawPath) ||
+    rawPath.split("/").some((part) => [".", ".."].includes(decodeURIComponent(part))) ||
+    rawPath.includes("//")
+  ) {
+    throw new Error("Invalid endpoint path.");
+  }
+  url.pathname = `${url.pathname.replace(/\/+$/, "")}/`;
   url.search = "";
   url.hash = "";
   return url.toString();

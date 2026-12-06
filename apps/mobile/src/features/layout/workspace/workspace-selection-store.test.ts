@@ -48,7 +48,8 @@ vi.mock("../../../native/NativeWorkspaceColumns", () => ({
   NATIVE_METRICS_TIMEOUT_MS: 0,
   nativeWorkspaceColumnsSupportedFor: () => true,
 }));
-vi.mock("../../../lib/layout", () => ({ deriveLayout: () => ({ usesSplitView: true }) }));
+const windowLayout = vi.hoisted(() => ({ usesSplitView: true }));
+vi.mock("../../../lib/layout", () => ({ deriveLayout: () => windowLayout }));
 // The environment catalog and the chat's snapshot have not loaded yet, as on a cold start.
 vi.mock("../../../connection/catalog", () => ({
   environmentCatalog: { catalogValueAtom: { isReady: false } },
@@ -77,4 +78,39 @@ it("reopens a remembered chat whose id has reserved characters at that same chat
     name: "Thread",
     params: { environmentId: ENVIRONMENT_ID, threadId: MCP_THREAD_ID },
   });
+});
+
+it("restores a valid compact chat only for an embedded host", async () => {
+  windowLayout.usesSplitView = false;
+  try {
+    expect(await launchWorkspaceURL()).toBeNull();
+    expect(await launchWorkspaceURL({ embeddedMode: "magpie-omni", bottomTabInset: 0 })).toContain(
+      encodeURIComponent(MCP_THREAD_ID),
+    );
+  } finally {
+    windowLayout.usesSplitView = true;
+  }
+});
+
+it("honors a host initial thread and never restores another host environment", async () => {
+  windowLayout.usesSplitView = false;
+  try {
+    expect(
+      await launchWorkspaceURL({
+        embeddedMode: "magpie-omni",
+        bottomTabInset: 0,
+        environmentId: ENVIRONMENT_ID,
+        initialThreadId: MCP_THREAD_ID,
+      }),
+    ).toContain(encodeURIComponent(MCP_THREAD_ID));
+    expect(
+      await launchWorkspaceURL({
+        embeddedMode: "magpie-omni",
+        bottomTabInset: 0,
+        environmentId: "another-environment",
+      }),
+    ).toBeNull();
+  } finally {
+    windowLayout.usesSplitView = true;
+  }
 });

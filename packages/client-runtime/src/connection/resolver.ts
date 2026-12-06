@@ -1,3 +1,4 @@
+import { environmentRpcSocketUrl } from "../environment/endpoint.ts";
 import { msg } from "gt-i18n";
 import { translatableDetail } from "../errors/translatable.ts";
 import type {
@@ -82,10 +83,7 @@ function primarySocketUrl(
   clientMetadata: AuthClientPresentationMetadata | undefined,
   owners: ClientOwnerParams,
 ): string {
-  const url = new URL(target.wsBaseUrl);
-  if (url.pathname === "" || url.pathname === "/") {
-    url.pathname = "/ws";
-  }
+  const url = environmentRpcSocketUrl(target.wsBaseUrl);
   appendClientConnectionParams(url, clientMetadata, "direct", owners);
   return url.toString();
 }
@@ -98,6 +96,16 @@ const makePrimaryBroker = Effect.fn("clientRuntime.connection.broker.makePrimary
   return Effect.fn("clientRuntime.connection.broker.primary")(function* (
     target: PrimaryConnectionTarget,
   ) {
+    if (target.nativeSession !== undefined) {
+      return {
+        environmentId: target.environmentId,
+        label: target.label,
+        httpBaseUrl: target.httpBaseUrl,
+        socketUrl: environmentRpcSocketUrl(target.wsBaseUrl).toString(),
+        httpAuthorization: { _tag: "NativeSession", ...target.nativeSession },
+        target,
+      } satisfies PreparedConnection;
+    }
     const bearerToken = yield* auth.bearerToken;
     if (Option.isNone(bearerToken)) {
       return {

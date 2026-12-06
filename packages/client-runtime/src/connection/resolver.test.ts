@@ -359,3 +359,28 @@ describe("ConnectionResolver", () => {
       }),
   );
 });
+
+it.effect("prepares NativeSession without reading a bearer or using managed authorization", () =>
+  Effect.gen(function* () {
+    const layerBroker = yield* makeDependencies({
+      primaryBearerToken: "must-remain-native",
+      authorizeBearer: () => Effect.die("Native session must not use bearer authorization"),
+    });
+    const broker = yield* ConnectionResolver.ConnectionResolver.pipe(Effect.provide(layerBroker));
+    const target = new PrimaryConnectionTarget({
+      environmentId: ENVIRONMENT_ID,
+      label: "Magpie",
+      httpBaseUrl: "https://host.invalid/t3-local/",
+      wsBaseUrl: "wss://host.invalid/t3-local",
+      nativeSession: { hostId: "host", generation: 4 },
+    });
+    const prepared = yield* broker.prepare(catalogEntry(target));
+    expect(prepared.httpAuthorization).toEqual({
+      _tag: "NativeSession",
+      hostId: "host",
+      generation: 4,
+    });
+    expect(prepared.socketUrl).toContain("wss://host.invalid/t3-local/ws?");
+    expect(JSON.stringify(prepared)).not.toContain("must-remain-native");
+  }),
+);

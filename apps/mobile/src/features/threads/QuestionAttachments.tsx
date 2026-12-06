@@ -97,7 +97,7 @@ export function QuestionAttachments(props: {
       maxAttachments: Math.max(0, PROVIDER_SEND_TURN_MAX_ATTACHMENTS - otherCount),
     });
   };
-  const paste = useNativePaste((uris) => {
+  const prepareImages = (uris: readonly string[]) => {
     const scope = pickerScope.current;
     if (!selectedThread || props.disabled || !configs.get(selectedThread.environmentId)) return;
     const key = questionAttachmentDraftKey(
@@ -128,7 +128,8 @@ export function QuestionAttachments(props: {
         ),
       )
       .finally(preparation.finish);
-  });
+  };
+  const paste = useNativePaste(prepareImages);
   if (!selectedThread || props.question.allowCustomAnswer === false) return null;
   const { environmentId, id: threadId } = selectedThread;
   const capabilities = configs.get(environmentId)?.environment.capabilities;
@@ -165,6 +166,7 @@ export function QuestionAttachments(props: {
           disabled={props.disabled}
           supportsFiles
           onPickMedia={() => pick("media")}
+          onCameraImages={async (uris) => prepareImages(uris)}
           onPickFiles={() => pick("files")}
         />
       ) : null}

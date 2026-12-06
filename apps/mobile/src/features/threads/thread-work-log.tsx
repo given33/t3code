@@ -67,7 +67,7 @@ import {
   withVisibleControlCharacters,
 } from "@t3tools/client-runtime/work-log/command-label";
 
-import { AppText as Text } from "../../components/ui/AppText";
+import { MagpieThreadText as Text } from "./MagpieThreadText";
 import { T3Wordmark } from "../../components/T3Wordmark";
 import { BrowserAppIcon } from "./BrowserAppIcon";
 import { useAppActive, useReduceMotionEnabled } from "../../lib/appState";

@@ -55,3 +55,22 @@ describe("createAdvertisedEndpoint", () => {
     ).toBe("mixed-content-blocked");
   });
 });
+
+describe("prefixed endpoints", () => {
+  it.each(["t3-local", "t3-cloud"])("preserves %s and drops stale query and fragment", (prefix) => {
+    expect(normalizeHttpBaseUrl(`https://host.invalid/${prefix}?token=synthetic#old`)).toBe(
+      `https://host.invalid/${prefix}/`,
+    );
+    expect(normalizeHttpBaseUrl(`wss://host.invalid/${prefix}/ws`)).toBe(
+      `https://host.invalid/${prefix}/ws/`,
+    );
+  });
+  it.each([
+    "https://user:synthetic@host.invalid/t3-local",
+    "https://host.invalid/t3-local/../t3-cloud",
+    "https://host.invalid/a%2fb",
+    "https://host.invalid/a//b",
+  ])("rejects noncanonical or credential-bearing input %s", (input) => {
+    expect(() => normalizeHttpBaseUrl(input)).toThrow();
+  });
+});

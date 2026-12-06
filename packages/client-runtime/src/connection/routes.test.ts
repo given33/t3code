@@ -473,3 +473,26 @@ describe("learned routes", () => {
     expect(profileOf(moved![0]!)).toMatchObject({ httpBaseUrl: "https://desk.local:3773/" });
   });
 });
+
+it("learns same-origin prefixes as separate routes without stripping their bases", () => {
+  const reported = ["t3-local", "t3-cloud"].map((prefix) => ({
+    httpBaseUrl: `https://host.invalid/${prefix}`,
+  }));
+  const routes = mergeLearnedRoutes({
+    entry: { ...RELAY, enabled: true },
+    activeRoute: RELAY,
+    reported,
+    allowInsecure: false,
+  });
+  expect(routes).not.toBeNull();
+  const profiles = (routes ?? []).flatMap((route) => Option.toArray(route.profile));
+  expect(profiles.map((profile) => profile.connectionId)).toContain(
+    `learned:${ENVIRONMENT_ID}:https://host.invalid/t3-local`,
+  );
+  expect(profiles.map((profile) => profile.connectionId)).toContain(
+    `learned:${ENVIRONMENT_ID}:https://host.invalid/t3-cloud`,
+  );
+  for (const profile of profiles)
+    if (profile._tag === "BearerConnectionProfile")
+      expect(profile.wsBaseUrl).toBe(profile.httpBaseUrl.replace(/^http/, "ws"));
+});

@@ -1,3 +1,9 @@
+import { useMagpieEmbed } from "../threads/MagpieEmbedContext";
+import { FONT_FAMILIES } from "../../lib/fontFamilies";
+import { TextInput } from "react-native";
+import * as Dialog from "../../components/ui/Dialog";
+import { useEnvironmentQuery } from "../../state/query";
+import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
   defaultWorkflowListTab,
   groupWorkflowRuns,
@@ -222,6 +228,9 @@ const needsYouSources = (snapshots: ReadonlyArray<WorkflowRunsSnapshot>) =>
 /** The Workflows tab: what waits on you first, in every environment this device is connected to. */
 export function WorkflowsScreen() {
   const { environments, isReady } = useEnvironments();
+  const [definitions, setDefinitions] = useState(false);
+  const [definitionsDirty, setDefinitionsDirty] = useState(false);
+  const [definitionEnvironment, setDefinitionEnvironment] = useState<EnvironmentId | null>(null);
   const [tab, setTab] = useState<WorkflowListTab | null>(null);
   const insets = useSafeAreaInsets();
   const gt = useGT();
@@ -279,11 +288,69 @@ export function WorkflowsScreen() {
     setTab("needs-you");
     void savePreferences({ workflowQuestionKind: next });
   };
+  const leaveDefinition = (action: () => void) => {
+    if (definitionsDirty)
+      Dialog.confirm({
+        title: gt("Discard unsaved changes?"),
+        confirmText: gt("Discard"),
+        destructive: true,
+        onConfirm: () => {
+          setDefinitionsDirty(false);
+          action();
+        },
+      });
+    else action();
+  };
+  if (definitions)
+    return (
+      <View style={{ flex: 1 }}>
+        <Pressable
+          onPress={() => leaveDefinition(() => setDefinitions(false))}
+          style={{ padding: 16 }}
+        >
+          <Text>{gt("Back to runs")}</Text>
+        </Pressable>
+        <ScrollView
+          horizontal
+          style={{ maxHeight: 48 }}
+          contentContainerStyle={{ paddingHorizontal: 16, gap: 12 }}
+        >
+          {environments.map((environment) => (
+            <Pressable
+              key={environment.environmentId}
+              onPress={() => {
+                if (
+                  environment.environmentId !==
+                  (definitionEnvironment ?? environments[0]?.environmentId)
+                )
+                  leaveDefinition(() => setDefinitionEnvironment(environment.environmentId));
+              }}
+            >
+              <Text>{environment.label}</Text>
+            </Pressable>
+          ))}
+        </ScrollView>
+        {environments[0] ? (
+          <MobileWorkflowDefinitions
+            key={definitionEnvironment ?? environments[0].environmentId}
+            environmentId={definitionEnvironment ?? environments[0].environmentId}
+            onDirtyChange={setDefinitionsDirty}
+          />
+        ) : null}
+      </View>
+    );
   return (
     <ScreenScrollView
       contentInsetAdjustmentBehavior="automatic"
       contentContainerStyle={{ paddingBottom: insets.bottom + 96 }}
     >
+      <Pressable
+        accessibilityRole="button"
+        onPress={() => setDefinitions(true)}
+        style={{ padding: 16 }}
+      >
+        <Text>{gt("Workflow Definitions")}</Text>
+      </Pressable>
       {sections.flatMap(({ environment, snapshot, error }) =>
         snapshot === null && error !== null
           ? [
@@ -302,7 +369,7 @@ export function WorkflowsScreen() {
             variant="plain"
             title={gt("No workflow runs yet")}
             detail={gt(
-              "A workflow ties agents, code, schedules and questions to you into one run that survives restarts. Write one on your computer, under Workflows, then Definitions.",
+              "A workflow ties agents, code, schedules and questions to you into one run that survives restarts. Open Definitions to create or edit one.",
             )}
           />
         ) : null
@@ -353,5 +420,217 @@ export function WorkflowsScreen() {
         </>
       )}
     </ScreenScrollView>
+  );
+}
+
+export function workflowDefinitionName(value: string): string | null {
+  const name = value.trim();
+  if (!name || name === "." || name === ".." || /[\\/\u0000-\u001f]/.test(name)) return null;
+  return /\.(ts|mts|js|mjs)$/.test(name) ? name : `${name}.ts`;
+}
+
+export function MobileWorkflowDefinitions(props: {
+  readonly environmentId: EnvironmentId;
+  readonly onDirtyChange?: (dirty: boolean) => void;
+}) {
+  const gt = useGT();
+  const query = useEnvironmentQuery(
+    serverEnvironment.workflowDefinition({ environmentId: props.environmentId, input: {} }),
+  );
+  const embed = useMagpieEmbed();
+  const permission = useAtomValue(
+    serverEnvironment.saveWorkflowDefinition.permissionAtom(props.environmentId),
+  );
+  const canSave =
+    permission && embed.permissions?.readOnly !== true && embed.permissions?.actions !== false;
+  const save = useAtomCommand(serverEnvironment.saveWorkflowDefinition, {
+    label: "workflow definition save",
+    reportFailure: false,
+  });
+  const [selected, setSelected] = useState<string | null>(null);
+  const [name, setName] = useState("");
+  const [source, setSource] = useState("");
+  const [baseline, setBaseline] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [problems, setProblems] = useState<readonly { readonly message: string }[]>([]);
+  const [saveEcho, setSaveEcho] = useState<{ previous: string; submitted: string } | null>(null);
+  const file = query.data?.files.find((candidate) => candidate.name === selected);
+  const dirty = source !== baseline || (selected === null && name.length > 0);
+  const first = query.data?.single ? query.data.files[0] : undefined;
+  if (first && selected === null && !name && !source) {
+    setSelected(first.name);
+    setName(first.name);
+    setSource(first.source);
+    setBaseline(first.source);
+  }
+  const stale =
+    file !== undefined &&
+    file.source !== baseline &&
+    !(saveEcho && file.source === saveEcho.previous && baseline === saveEcho.submitted);
+  const open = (next: string | null) => {
+    const apply = () => {
+      const found = query.data?.files.find((candidate) => candidate.name === next);
+      setSelected(next);
+      setName(next ?? "");
+      setSource(found?.source ?? "");
+      setBaseline(found?.source ?? "");
+      setProblems(found?.problems ?? []);
+      setError(null);
+      setSaveEcho(null);
+      props.onDirtyChange?.(false);
+    };
+    if (dirty)
+      Dialog.confirm({
+        title: gt("Discard unsaved changes?"),
+        confirmText: gt("Discard"),
+        destructive: true,
+        onConfirm: apply,
+      });
+    else apply();
+  };
+  const write = async () => {
+    const target = workflowDefinitionName(name);
+    if (!target || !canSave || saving || !query.data) return;
+    if (selected === null && query.data.files.some((candidate) => candidate.name === target)) {
+      setError(gt("A definition with this name already exists."));
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    const submitted = source;
+    const result = await save({
+      environmentId: props.environmentId,
+      input: { name: target, source: submitted },
+    });
+    setSaving(false);
+    if (result._tag === "Failure") {
+      setError(String(squashAtomCommandFailure(result)));
+      return;
+    }
+    setProblems(result.value.problems);
+    if (result.value.changed) {
+      setSaveEcho({ previous: file?.source ?? "", submitted });
+      setBaseline(submitted);
+      setSelected(target);
+      props.onDirtyChange?.(false);
+    }
+  };
+  return (
+    <View style={{ flex: 1, padding: 16, gap: 12 }}>
+      <ScrollView horizontal style={{ maxHeight: 48 }} contentContainerStyle={{ gap: 16 }}>
+        {(query.data?.files ?? []).map((candidate) => (
+          <Pressable disabled={saving} key={candidate.name} onPress={() => open(candidate.name)}>
+            <Text style={{ fontWeight: selected === candidate.name ? "600" : "400" }}>
+              {candidate.name}
+            </Text>
+          </Pressable>
+        ))}
+        {!query.data?.single && canSave ? (
+          <Pressable disabled={saving} onPress={() => open(null)}>
+            <Text>{gt("New definition")}</Text>
+          </Pressable>
+        ) : null}
+      </ScrollView>
+      {query.error ? <Text accessibilityRole="alert">{query.error}</Text> : null}
+      {!query.data ? (
+        <Text>{gt("Loading definitions...")}</Text>
+      ) : (
+        <>
+          <TextInput
+            accessibilityLabel={gt("Definition filename")}
+            value={name}
+            onChangeText={(value) => {
+              setName(value);
+              props.onDirtyChange?.(source !== baseline || (selected === null && value.length > 0));
+            }}
+            editable={canSave && !saving && selected === null}
+            placeholder="workflow.ts"
+            autoCapitalize="none"
+            className="text-foreground border border-border"
+            style={{ padding: 10, borderRadius: 8 }}
+          />
+          {stale ? (
+            <Text accessibilityRole="alert">
+              {gt(
+                "This definition changed on the server. Reload it or confirm replacing the current version.",
+              )}
+            </Text>
+          ) : null}
+          {stale ? (
+            <Pressable
+              onPress={() => {
+                if (file) {
+                  setSource(file.source);
+                  setBaseline(file.source);
+                  props.onDirtyChange?.(selected === null && name.length > 0);
+                }
+              }}
+            >
+              <Text>{gt("Reload server version")}</Text>
+            </Pressable>
+          ) : null}
+          <TextInput
+            accessibilityLabel={gt("Workflow definition source")}
+            value={source}
+            onChangeText={(value) => {
+              setSource(value);
+              props.onDirtyChange?.(value !== baseline || (selected === null && name.length > 0));
+            }}
+            editable={canSave && !saving}
+            multiline
+            autoCapitalize="none"
+            autoCorrect={false}
+            textAlignVertical="top"
+            className="text-foreground border border-border bg-input"
+            style={{
+              flex: 1,
+              minHeight: 220,
+              fontFamily: FONT_FAMILIES.monospace,
+              fontSize: 13,
+              lineHeight: 20,
+              padding: 12,
+              borderRadius: 8,
+            }}
+          />
+          {error ? (
+            <Text accessibilityRole="alert" className="text-danger-foreground">
+              {error}
+            </Text>
+          ) : null}
+          {[
+            ...new Set(
+              [...(query.data.problems ?? []), ...problems].map((problem) => problem.message),
+            ),
+          ].map((message) => (
+            <Text
+              key={message}
+              className="text-danger-foreground"
+              style={{ fontSize: 12, lineHeight: 16 }}
+            >
+              {message}
+            </Text>
+          ))}
+          <Pressable
+            accessibilityRole="button"
+            disabled={!canSave || saving || !workflowDefinitionName(name) || !dirty}
+            onPress={() =>
+              stale
+                ? Dialog.confirm({
+                    title: gt("Replace the server version?"),
+                    message: gt("Your changes will overwrite the current definition."),
+                    confirmText: gt("Replace"),
+                    destructive: true,
+                    onConfirm: () => void write(),
+                  })
+                : void write()
+            }
+            style={{ opacity: !canSave || saving || !dirty ? 0.4 : 1, padding: 12 }}
+          >
+            <Text>{saving ? gt("Saving...") : gt("Save definition")}</Text>
+          </Pressable>
+        </>
+      )}
+    </View>
   );
 }

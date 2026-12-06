@@ -130,3 +130,53 @@ describe("prompt-controlled reasoning", () => {
     expect(getTraitSelectChange(selected, effortDescriptor, prompt, "low")).toBeNull();
   });
 });
+
+describe("DSH opaque descriptor options", () => {
+  it("preserves default plus six server-provided levels in declared order and submits each opaque value", () => {
+    const descriptor: Extract<ProviderOptionDescriptor, { type: "select" }> = {
+      id: "reasoning",
+      label: "Reasoning",
+      type: "select",
+      currentValue: "_t3/empty",
+      options: ["_t3/empty", "off", "low", "medium", "high", "xhigh", "max"].map((id) => ({
+        id,
+        label: id,
+        ...(id === "_t3/empty" ? { isDefault: true } : {}),
+      })),
+    };
+    expect(selectableChoices(descriptor).map((choice) => choice.id)).toEqual([
+      "_t3/empty",
+      "off",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+    ]);
+    for (const choice of selectableChoices(descriptor)) {
+      expect(
+        applyProviderOptionSelection([descriptor], { id: descriptor.id, value: choice.id }),
+      ).toEqual([{ id: "reasoning", value: choice.id }]);
+      expect(
+        getTraitSelectChange(
+          { ...getPromptControlledTraits([descriptor], "draft"), descriptors: [descriptor] },
+          descriptor,
+          "draft",
+          choice.id,
+        )?.modelOptions,
+      ).toEqual([{ id: "reasoning", value: choice.id }]);
+    }
+  });
+  it("offers no reasoning for a model without descriptors and keeps boolean reasoning boolean", () => {
+    expect(resolveProviderOptionDescriptors({ capabilities: {}, selections: [] })).toEqual([]);
+    const descriptor: ProviderOptionDescriptor = {
+      id: "thinking",
+      label: "Thinking",
+      type: "boolean",
+      currentValue: false,
+    };
+    expect(applyProviderOptionSelection([descriptor], { id: "thinking", value: true })).toEqual([
+      { id: "thinking", value: true },
+    ]);
+  });
+});

@@ -76,6 +76,20 @@ export type RemotePairingTargetError = typeof RemotePairingTargetError.Type;
 const hasSupportedRemoteBackendProtocol = (url: URL): boolean =>
   SUPPORTED_REMOTE_BACKEND_PROTOCOLS.has(url.protocol);
 
+const normalizeRemoteBasePath = (url: URL, rawValue: string): string => {
+  // URL parsing erases traversal segments, so validate the original path.
+  const rawPath = rawValue.replace(/^[a-z]+:\/\/[^/?#]+/i, "").split(/[?#]/, 1)[0] ?? "";
+  if (
+    /[\\]/.test(rawPath) ||
+    /%(?:2f|5c|25)/i.test(rawPath) ||
+    rawPath.split("/").some((part) => [".", ".."].includes(decodeURIComponent(part))) ||
+    rawPath.includes("//")
+  ) {
+    throw new Error("Invalid endpoint path.");
+  }
+  return `${url.pathname.replace(/\/+$/, "")}/`;
+};
+
 const normalizeRemoteBaseUrl = (
   rawValue: string,
   source: RemoteBackendUrlInvalidError["source"],
@@ -101,7 +115,11 @@ const normalizeRemoteBaseUrl = (
       protocol: url.protocol,
     });
   }
-  url.pathname = "/";
+  try {
+    url.pathname = normalizeRemoteBasePath(url, normalizedInput);
+  } catch (cause) {
+    throw new RemoteBackendUrlInvalidError({ source, cause });
+  }
   url.search = "";
   url.hash = "";
   return url;
@@ -109,27 +127,18 @@ const normalizeRemoteBaseUrl = (
 
 const toHttpBaseUrl = (url: URL): string => {
   const next = new URL(url.toString());
-  if (next.protocol === "ws:") {
-    next.protocol = "http:";
-  } else if (next.protocol === "wss:") {
-    next.protocol = "https:";
+  if (next.protocol === "ws:" || next.protocol === "wss:") {
+    next.protocol = next.protocol === "wss:" ? "https:" : "http:";
+    next.pathname = next.pathname.replace(/\/ws\/$/, "/");
   }
-  next.pathname = "/";
   next.search = "";
   next.hash = "";
   return next.toString();
 };
 
 const toWsBaseUrl = (url: URL): string => {
-  const next = new URL(url.toString());
-  if (next.protocol === "http:") {
-    next.protocol = "ws:";
-  } else if (next.protocol === "https:") {
-    next.protocol = "wss:";
-  }
-  next.pathname = "/";
-  next.search = "";
-  next.hash = "";
+  const next = new URL(toHttpBaseUrl(url));
+  next.protocol = next.protocol === "https:" ? "wss:" : "ws:";
   return next.toString();
 };
 
@@ -236,6 +245,11 @@ export const resolveRemotePairingTarget = (input: {
     const credential = getPairingTokenFromUrl(url) ?? "";
     if (!credential) {
       throw new RemotePairingTokenMissingError({ host: url.host });
+    }
+    try {
+      url.pathname = normalizeRemoteBasePath(url, pairingUrl).replace(/\/pair\/$/, "/");
+    } catch (cause) {
+      throw new RemotePairingUrlInvalidError({ cause });
     }
     return {
       credential,

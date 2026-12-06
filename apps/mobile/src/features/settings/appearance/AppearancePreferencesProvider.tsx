@@ -186,7 +186,10 @@ export function installAppearanceRuntime(): () => void {
   };
 }
 
-export function AppearancePreferencesProvider(props: { readonly children: ReactNode }) {
+export function AppearancePreferencesProvider(props: {
+  readonly children: ReactNode;
+  readonly hostColorScheme?: "light" | "dark";
+}) {
   const preferencesResult = useAtomValue(mobilePreferencesAtom);
   const savePreferences = useAtomCommand(saveMobilePreferences);
   const systemColorScheme = useColorScheme() === "dark" ? "dark" : "light";
@@ -203,7 +206,8 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
     process.env.EXPO_PUBLIC_T3_FLOATING_TABS === "1",
   );
   const themeMode = normalizeMobileThemeMode(storedPreferences?.themeMode);
-  const themeAppearance = themeMode === "system" ? systemColorScheme : themeMode;
+  const themeAppearance =
+    props.hostColorScheme ?? (themeMode === "system" ? systemColorScheme : themeMode);
   const resolvedThemeIds = resolveMobileThemeIds(storedPreferences ?? {});
   const themeIds = useMemo<MobileThemeIds>(
     () => ({ light: resolvedThemeIds.light, dark: resolvedThemeIds.dark }),

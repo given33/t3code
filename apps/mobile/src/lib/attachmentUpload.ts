@@ -1,3 +1,4 @@
+import { getMagpieSessionTransport } from "../connection/magpieSession";
 import { resolveAssetUrl } from "@t3tools/client-runtime/state/assets";
 import {
   isAssetAttachmentNotFoundFailure,
@@ -234,21 +235,28 @@ async function uploadFileBytes(
         encoding: "base64",
       });
     }
-    const result = await file.upload(url, {
-      httpMethod: "POST",
-      uploadType: UploadType.BINARY_CONTENT,
-      headers: { "Content-Type": composerAttachmentWireMimeType(attachment) },
-      signal,
-      ...(onProgress
-        ? {
-            // Native events carry Int64 counts, which expo-modules-jsi delivers as BigInt despite the `number` type.
-            onProgress: ({ bytesSent, totalBytes }) => {
-              const total = Number(totalBytes);
-              if (total > 0) onProgress(Number(bytesSent) / total);
-            },
-          }
-        : {}),
-    });
+    const nativeTransport = getMagpieSessionTransport();
+    const result = nativeTransport
+      ? await nativeTransport.upload(url, file.uri, {
+          method: "POST",
+          mimeType: composerAttachmentWireMimeType(attachment),
+          signal,
+        })
+      : await file.upload(url, {
+          httpMethod: "POST",
+          uploadType: UploadType.BINARY_CONTENT,
+          headers: { "Content-Type": composerAttachmentWireMimeType(attachment) },
+          signal,
+          ...(onProgress
+            ? {
+                // Native events carry Int64 counts, which expo-modules-jsi delivers as BigInt despite the `number` type.
+                onProgress: ({ bytesSent, totalBytes }) => {
+                  const total = Number(totalBytes);
+                  if (total > 0) onProgress(Number(bytesSent) / total);
+                },
+              }
+            : {}),
+        });
     if (result.status < 200 || result.status >= 300) {
       throw new Error(
         m(

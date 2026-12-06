@@ -49,11 +49,22 @@ const withEnvironmentRequestInit = <A, E, R>(
   requestInit: RequestInit | undefined,
   request: Effect.Effect<A, E, R>,
 ): Effect.Effect<A, E, R> => {
-  if (authorization !== null && requestInit === undefined) return request;
+  if (authorization !== null && authorization._tag !== "NativeSession" && requestInit === undefined)
+    return request;
   return request.pipe(
     Effect.provideService(FetchHttpClient.RequestInit, {
       ...requestInit,
       ...(authorization === null ? { credentials: "include" as const } : {}),
+      ...(authorization?._tag === "NativeSession"
+        ? {
+            credentials: "omit" as const,
+            redirect: "error" as const,
+            magpieNativeSession: {
+              hostId: authorization.hostId,
+              generation: authorization.generation,
+            },
+          }
+        : {}),
     }),
   );
 };
@@ -65,7 +76,7 @@ const buildEnvironmentAuthHeaders = Effect.fn("environmentHttpAuth.buildEnvironm
     url: string,
     signer: Option.Option<ManagedRelay.ManagedRelayDpopSigner["Service"]>,
   ): Effect.fn.Return<EnvironmentHttpAuthHeaders, RemoteEnvironmentAuthFetchError> {
-    if (authorization === null) {
+    if (authorization === null || authorization._tag === "NativeSession") {
       return {};
     }
     if (authorization._tag === "Bearer") {

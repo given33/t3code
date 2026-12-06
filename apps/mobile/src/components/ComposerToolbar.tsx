@@ -1,3 +1,4 @@
+import { useMagpieEmbed } from "../features/threads/MagpieEmbedContext";
 import type { ComponentProps, ReactNode } from "react";
 import { useCallback, useRef, useState } from "react";
 import {
@@ -47,6 +48,7 @@ export function ComposerInlineControl(props: {
   readonly chevronDirection?: "down" | "right";
   readonly showChevron?: boolean;
 }) {
+  const embedded = useMagpieEmbed().embeddedMode === "magpie-omni";
   const { scale, smallIconSize } = useAndroidControlSizing();
   const reducedMotion = useReducedMotion();
   // Keep the picker anchored to its parent while the editor changes height.
@@ -55,7 +57,7 @@ export function ComposerInlineControl(props: {
   return (
     <Animated.View
       style={{
-        maxWidth: props.maxWidth ?? 190,
+        maxWidth: embedded && props.iconOnly ? 32 : (props.maxWidth ?? 190),
         overflow: animatesLabel ? "hidden" : undefined,
       }}
     >
@@ -69,7 +71,17 @@ export function ComposerInlineControl(props: {
         className="h-[44px] flex-row items-center gap-2 rounded-xl px-2 active:bg-subtle"
         disabled={props.disabled || props.static}
         onPress={props.onPress}
-        style={{ opacity: props.disabled ? 0.45 : 1 }}
+        style={{
+          opacity: props.disabled ? 0.45 : 1,
+          ...(embedded
+            ? {
+                height: 28,
+                paddingHorizontal: 5,
+                gap: 4,
+                maxWidth: props.iconOnly ? 32 : undefined,
+              }
+            : {}),
+        }}
       >
         {props.renderIcon ? (
           <View
@@ -98,6 +110,7 @@ export function ComposerInlineControl(props: {
             entering={animatesLabel && !reducedMotion ? INLINE_CONTROL_LABEL_ENTERING : undefined}
           >
             <Text
+              style={embedded ? { fontSize: 12, lineHeight: 14.4, fontWeight: "400" } : undefined}
               className={cn(
                 props.size === "large" ? "text-base font-t3-medium" : "text-sm font-t3-medium",
                 props.tone === "warning"
@@ -295,7 +308,8 @@ export function ComposerActionButton(props: {
   readonly onTouchStart?: PressableProps["onTouchStart"];
 }) {
   const { scale, smallIconSize } = useAndroidControlSizing();
-  const circleSize = Math.round((props.size === "large" ? 44 : 30) * scale);
+  const embedded = useMagpieEmbed().embeddedMode === "magpie-omni";
+  const circleSize = embedded ? 32 : Math.round((props.size === "large" ? 44 : 30) * scale);
   const fadeIcon = props.disabled === true && props.variant !== "danger";
   return (
     <Pressable
@@ -303,7 +317,9 @@ export function ComposerActionButton(props: {
       accessibilityRole="button"
       accessibilityState={{ disabled: props.disabled }}
       className="size-[44px] shrink-0 items-center justify-center active:opacity-70"
-      style={props.size === "large" ? { width: 62 } : undefined}
+      style={
+        embedded ? { width: 32, height: 32 } : props.size === "large" ? { width: 62 } : undefined
+      }
       disabled={props.disabled}
       onPress={props.onPress}
       onLongPress={props.onLongPress}

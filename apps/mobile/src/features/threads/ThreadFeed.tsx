@@ -1,3 +1,5 @@
+import { MessageCheckpointButton } from "./MessageCheckpointButton";
+import { useMagpieEmbed } from "./MagpieEmbedContext";
 import { CollapsibleUserMessageBody } from "./CollapsibleUserMessageBody";
 import { msg, T, useGT, useLocale, useMessages } from "gt-react-native";
 import { m } from "../../i18n/messages";
@@ -183,7 +185,11 @@ import { MARKDOWN_IMAGE_MAX_WIDTH, resolveMarkdownImageDisplaySize } from "./mar
 import { FilePreviewModal, type FilePreviewSource } from "../../components/ui/FilePreviewModal";
 import { inlineFilePreviewKind, isPdfFile } from "../../lib/filePreview";
 import { ThreadInlineFilePreview } from "./ThreadInlineFilePreview";
-import { flattenThemeColor, themeColorWithContrast } from "../../lib/mobileTheme";
+import {
+  flattenThemeColor,
+  themeColorWithContrast,
+  themeColorWithAlpha,
+} from "../../lib/mobileTheme";
 import { PresentationSource } from "../../components/ui/NativePresentation";
 import { NativeScrollViewMarker } from "../../native/NativeScrollViewMarker";
 import Animated, { FadeIn, FadeInDown, type SharedValue } from "react-native-reanimated";
@@ -1002,7 +1008,7 @@ function UserMessageMedia(props: {
   ];
   return collage ? (
     <View
-      className="overflow-hidden rounded-[20px] bg-border"
+      className="overflow-hidden rounded-[16px] bg-border"
       style={{ width: 320, maxWidth: "100%", alignSelf: "flex-end", gap: StyleSheet.hairlineWidth }}
     >
       {media.length === 3 ? (
@@ -1028,7 +1034,7 @@ function UserMessageMedia(props: {
             </View>
           ))
       )}
-      <View pointerEvents="none" className="absolute inset-0 rounded-[20px] border border-border" />
+      <View pointerEvents="none" className="absolute inset-0 rounded-[16px] border border-border" />
     </View>
   ) : (
     <View className="items-end gap-2">
@@ -1036,13 +1042,13 @@ function UserMessageMedia(props: {
         <View
           // oxlint-disable-next-line react/no-array-index-key -- delivery re-ids attachments; a new key would remount the media
           key={index}
-          className="overflow-hidden rounded-[20px]"
+          className="overflow-hidden rounded-[16px]"
           style={{ width: item.image ? undefined : 320, maxWidth: "100%" }}
         >
           {item.content}
           <View
             pointerEvents="none"
-            className="absolute inset-0 rounded-[20px] border border-border"
+            className="absolute inset-0 rounded-[16px] border border-border"
           />
         </View>
       ))}
@@ -1544,9 +1550,14 @@ function MarkdownDetailsFold(props: {
 
 function useMarkdownStyles(): MarkdownStyleSets {
   const { appearance } = useAppearancePreferences();
-  const nativeMarkdownTypography = resolveNativeMarkdownTypography(appearance.baseFontSize);
+  const embedded = useMagpieEmbed().embeddedMode === "magpie-omni";
+  const nativeMarkdownTypography = embedded
+    ? { fontSize: 14, lineHeight: 22.75, headingFontSizes: [20, 18, 16, 14, 14, 14] }
+    : resolveNativeMarkdownTypography(appearance.baseFontSize);
   const theme = useUniwindTheme();
-  const markdownBodyColor = theme["--color-md-body"];
+  const markdownBodyColor = embedded
+    ? themeColorWithAlpha(theme["--color-foreground"], 0.9)
+    : theme["--color-md-body"];
   const markdownStrongColor = theme["--color-md-strong"];
   const markdownLinkColor = theme["--color-md-link"];
   const markdownBlockquoteBorder = theme["--color-md-blockquote-border"];
@@ -1711,7 +1722,7 @@ function ThreadAutomationMessageRow(props: {
   readonly expanded: boolean;
   readonly onToggle: () => void;
   readonly bubbleColor: ColorValue;
-  readonly bubbleMaxWidth: number | "85%";
+  readonly bubbleMaxWidth: number | "80%";
   readonly contentMaxWidth: number;
   readonly iconSubtleColor: ColorValue;
   readonly markdownStyles: MarkdownStyleSet;
@@ -1733,7 +1744,7 @@ function ThreadAutomationMessageRow(props: {
   return (
     <View className="mb-2 items-end">
       <View
-        className="min-w-0 rounded-[20px]"
+        className="min-w-0 rounded-[16px]"
         style={{
           backgroundColor: props.bubbleColor,
           maxWidth: props.bubbleMaxWidth,
@@ -2027,7 +2038,7 @@ function renderFeedEntry(
         threadRef={scopeThreadRef(props.environmentId, props.threadId)}
         guestName={entry.guestName}
         message={entry.message}
-        bubbleMaxWidth={props.duoColumns ? "85%" : props.userBubbleMaxWidth}
+        bubbleMaxWidth={props.duoColumns ? "80%" : props.userBubbleMaxWidth}
         renderAttachments={(attachments) => (
           <MessageAttachmentList
             attachments={attachments}
@@ -2326,7 +2337,7 @@ function renderFeedEntry(
           expanded={props.expandedWorkRows[rowId] ?? false}
           onToggle={() => props.onToggleWorkRow(rowId, entry.id)}
           bubbleColor={userBubbleColor}
-          bubbleMaxWidth={props.duoColumns ? "85%" : props.userBubbleMaxWidth}
+          bubbleMaxWidth={props.duoColumns ? "80%" : props.userBubbleMaxWidth}
           contentMaxWidth={props.userBubbleMaxWidth - USER_BUBBLE_HORIZONTAL_PADDING * 2}
           iconSubtleColor={iconSubtleColor}
           markdownStyles={markdownStyles.user}
@@ -2409,7 +2420,7 @@ function renderFeedEntry(
           {mediaAttachments.length + pendingMedia.length > 0 ? (
             <View
               className={hasBubble ? "mb-2" : undefined}
-              style={{ width: props.duoColumns ? "85%" : props.userBubbleMaxWidth }}
+              style={{ width: props.duoColumns ? "80%" : props.userBubbleMaxWidth }}
             >
               <UserMessageMedia
                 messageId={message.id}
@@ -2425,7 +2436,7 @@ function renderFeedEntry(
           {fileCards ? (
             <View
               className="items-end"
-              style={{ maxWidth: props.duoColumns ? "85%" : props.userBubbleMaxWidth }}
+              style={{ maxWidth: props.duoColumns ? "80%" : props.userBubbleMaxWidth }}
             >
               {fileCards.map((file) => {
                 const pendingFile = pendingAttachments.find(
@@ -2453,16 +2464,16 @@ function renderFeedEntry(
           ) : null}
           {hasBubble ? (
             <View
-              className="min-w-0 rounded-[20px]"
+              className="min-w-0 rounded-[16px]"
               style={{
                 backgroundColor: userBubbleColor,
-                maxWidth: props.duoColumns ? "85%" : props.userBubbleMaxWidth,
+                maxWidth: props.duoColumns ? "80%" : props.userBubbleMaxWidth,
                 ...(!bubbleBodyVisible
                   ? null
                   : hasReviewCommentContext
                     ? { width: props.reviewCommentBubbleWidth }
                     : hasWideBlock || foldExpanded
-                      ? { width: props.duoColumns ? "85%" : props.userBubbleMaxWidth }
+                      ? { width: props.duoColumns ? "80%" : props.userBubbleMaxWidth }
                       : null),
               }}
             >
@@ -2641,6 +2652,14 @@ function renderFeedEntry(
                 >
                   <SymbolView name="pencil" size={14} tintColor={iconSubtleColor} />
                 </Pressable>
+              ) : null}
+              {!entry.pendingMessage && message.projectedItem?.visibility !== "inherited" ? (
+                <MessageCheckpointButton
+                  environmentId={props.environmentId}
+                  threadId={props.threadId}
+                  runId={message.runId}
+                  inputIntent={message.inputIntent}
+                />
               ) : null}
               {presentation.text.trim().length > 0 ? (
                 <UserMessageCopyButton
@@ -3221,7 +3240,8 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     minimumPadding: horizontalPadding,
   });
   const contentWidth = Math.max(0, usableViewportWidth - contentHorizontalPadding * 2);
-  const userBubbleMaxWidth = contentWidth * 0.85;
+  const embedded = useMagpieEmbed().embeddedMode === "magpie-omni";
+  const userBubbleMaxWidth = contentWidth * (embedded ? 0.8 : 0.85);
   const markdownContentWidth = Math.max(0, contentWidth - ASSISTANT_ROW_HORIZONTAL_PADDING * 2);
   const reviewCommentBubbleWidth = Math.min(Math.max(280, contentWidth * 0.85), contentWidth);
   const barInset = useBarInset();

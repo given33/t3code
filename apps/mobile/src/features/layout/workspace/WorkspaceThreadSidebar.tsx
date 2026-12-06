@@ -1,3 +1,5 @@
+import { useMagpieEmbed } from "../../threads/MagpieEmbedContext";
+import { useWindowDimensions } from "react-native";
 import type {
   EnvironmentProject,
   EnvironmentThreadShell,
@@ -41,20 +43,33 @@ function selectedThreadKey(state: { readonly index: number; readonly routes: rea
 
 /** The thread list in the workspace's sidebar column. */
 export function WorkspaceThreadSidebar() {
+  const embed = useMagpieEmbed();
+  const window = useWindowDimensions();
   const navigation = useNavigation();
-  const { layout, setPrimarySidebarSearchQuery, revealPrimarySidebar, openWorkspaceTab } =
-    useAdaptiveWorkspaceLayout();
+  const {
+    layout,
+    setPrimarySidebarSearchQuery,
+    revealPrimarySidebar,
+    openWorkspaceTab,
+    setPrimarySidebarVisible,
+  } = useAdaptiveWorkspaceLayout();
   const { panes, primarySidebarSearchQuery } = useWorkspacePaneState();
   const selectDetail = useSelectWorkspaceDetail();
   const openThreadPullRequests = useOpenThreadPullRequests();
   const selectedThread = useNavigationState(selectedThreadKey);
-  const selectThreadRoute = (params: ReactNavigation.RootParamList["Thread"]) =>
+  const selectThreadRoute = (params: ReactNavigation.RootParamList["Thread"]) => {
+    if (embed.embeddedMode === "magpie-omni") setPrimarySidebarVisible(false);
     selectDetail({ name: "Thread", params });
+  };
   const { openPendingTask } = usePendingTaskListActions(selectThreadRoute);
   return (
     <ThreadNavigationSidebar
-      width={layout.listPaneWidth ?? 0}
-      visible={panes.primarySidebarVisible}
+      width={
+        embed.embeddedMode === "magpie-omni" && !layout.usesSplitView
+          ? Math.min(window.width * 0.82, 320)
+          : (layout.listPaneWidth ?? 0)
+      }
+      visible={embed.embeddedMode === "magpie-omni" || panes.primarySidebarVisible}
       onRequestVisibility={revealPrimarySidebar}
       selectedThreadKey={selectedThread}
       onOpenSettings={() => openWorkspaceTab("settings")}

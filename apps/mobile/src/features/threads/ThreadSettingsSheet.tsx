@@ -1,3 +1,6 @@
+import { MobileReasoningPowerSlider } from "./MobileReasoningPowerSlider";
+import { useMagpieEmbed } from "./MagpieEmbedContext";
+import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import {
   getPromptControlledTraits,
   getTraitSelectChange,
@@ -356,6 +359,8 @@ const ThreadSettingsSessionContext = createContext<ThreadSettingsSessionValue | 
 function ThreadSettingsSessionProvider(
   props: ThreadSettingsSessionProps & { readonly children: ReactNode },
 ) {
+  const embed = useMagpieEmbed();
+  const hostLocked = embed.permissions?.readOnly === true || embed.permissions?.actions === false;
   const gt = useGT();
   const messages = useMessages();
   const registry = use(RegistryContext);
@@ -563,6 +568,7 @@ function ThreadSettingsSessionProvider(
     group.models.some((model) => model.isLegacy),
   );
   const commitPendingModel = () => {
+    if (hostLocked) return false;
     if (pendingModel) {
       if (!canCommitPendingModel(pendingModel, props.providerGroups)) {
         Dialog.alert(
@@ -581,6 +587,7 @@ function ThreadSettingsSessionProvider(
   };
 
   const applyOptionChange = (id: string, value: string | boolean) => {
+    if (hostLocked) return;
     const descriptor = displayedDescriptors.find((entry) => entry.id === id);
     const change =
       descriptor?.type === "select" && typeof value === "string"
@@ -629,6 +636,7 @@ function ThreadSettingsSessionProvider(
   };
 
   const pressModel = (option: ModelOption) => {
+    if (hostLocked) return;
     void Haptics.selectionAsync();
     if (isApplied(option) || option.key !== pendingModel?.key) {
       setPendingPrompt(null);
@@ -660,7 +668,9 @@ function ThreadSettingsSessionProvider(
     pendingHiddenKeys,
     runtimeMode: compatibleRuntimeMode,
     runtimeModeChoices,
-    onUpdateRuntimeMode: props.onUpdateRuntimeMode,
+    onUpdateRuntimeMode: (mode: RuntimeMode) => {
+      if (!hostLocked) props.onUpdateRuntimeMode(mode);
+    },
     displayedDescriptors,
     promptTraits,
     displayedModelSelection: pendingModel?.selection ?? props.selectedModel,
@@ -980,6 +990,8 @@ function ThreadSettingsOptionsItem(props: {
   const gt = useGT();
   const m = useMessages();
   const session = useThreadSettingsSession();
+  const appearance = useAppearancePreferences();
+  const embed = useMagpieEmbed();
   const configs = useAtomValue(environmentServerConfigsAtom);
   const selectedProvider = session.environmentId
     ? (configs
@@ -999,6 +1011,33 @@ function ThreadSettingsOptionsItem(props: {
       >
         {session.displayedDescriptors.map((descriptor) => {
           if (descriptor.type === "select") {
+            if (/reason|effort|power|thinking/i.test(`${descriptor.id} ${descriptor.label}`))
+              return (
+                <View key={descriptor.id} style={{ padding: 12 }}>
+                  <Text style={{ fontSize: 12, lineHeight: 16, marginBottom: 6 }}>
+                    {descriptor.label}
+                  </Text>
+                  <MobileReasoningPowerSlider
+                    ariaLabel={descriptor.label}
+                    choices={selectableChoices(descriptor)}
+                    selectedId={String(
+                      getProviderOptionCurrentValue(
+                        descriptor,
+                        session.displayedModelSelection,
+                        session.reportedModelSelection,
+                      ) ?? "",
+                    )}
+                    isDarkMode={appearance.themeAppearance === "dark"}
+                    disabled={
+                      embed.permissions?.readOnly ||
+                      embed.permissions?.actions === false ||
+                      (session.promptTraits.ultrathinkInBodyText &&
+                        descriptor.id === session.promptTraits.primarySelectDescriptor?.id)
+                    }
+                    onSelect={(id) => session.applyOptionChange(descriptor.id, id)}
+                  />
+                </View>
+              );
             return (
               <Animated.View
                 key={descriptor.id}
@@ -1225,6 +1264,9 @@ function ThreadSettingsChoiceContent(props: {
   const gt = useGT();
   const m = useMessages();
   const session = useThreadSettingsSession();
+  const appearance = useAppearancePreferences();
+  const embed = useMagpieEmbed();
+  const embedded = embed.embeddedMode === "magpie-omni";
   const descriptorId = props.submenu.kind === "descriptor" ? props.submenu.id : null;
 
   const activeDescriptor =
@@ -1295,7 +1337,11 @@ function ThreadSettingsChoiceContent(props: {
   return (
     <ScrollView
       className="flex-1 bg-sheet"
-      style={READABLE_WIDTH_STYLE}
+      style={
+        embedded
+          ? { width: "100%", maxWidth: 336, alignSelf: "center", borderRadius: 16 }
+          : READABLE_WIDTH_STYLE
+      }
       contentContainerStyle={{
         paddingBottom: insets.bottom + 12,
         paddingHorizontal: 16,
@@ -1304,6 +1350,28 @@ function ThreadSettingsChoiceContent(props: {
       contentInsetAdjustmentBehavior="automatic"
       showsVerticalScrollIndicator={false}
     >
+      {activeDescriptor?.type === "select" &&
+      /reason|effort|power|thinking/i.test(activeDescriptor.id) ? (
+        <MobileReasoningPowerSlider
+          ariaLabel={activeDescriptor.label}
+          choices={selectableChoices(activeDescriptor)}
+          selectedId={String(
+            getProviderOptionCurrentValue(
+              activeDescriptor,
+              session.displayedModelSelection,
+              session.reportedModelSelection,
+            ) ?? "",
+          )}
+          isDarkMode={appearance.themeAppearance === "dark"}
+          disabled={
+            embed.permissions?.readOnly ||
+            embed.permissions?.actions === false ||
+            (session.promptTraits.ultrathinkInBodyText &&
+              activeDescriptor.id === session.promptTraits.primarySelectDescriptor?.id)
+          }
+          onSelect={(id) => session.applyOptionChange(activeDescriptor.id, id)}
+        />
+      ) : null}
       <View className="overflow-hidden rounded-2xl bg-grouped-card">
         {submenuContent.rows.map((row, index) => (
           <ChoiceRow
@@ -1497,9 +1565,25 @@ function ThreadSettingsPickerNavigator(props: ThreadSettingsPickerPresentation) 
 export function ThreadSettingsPickerScreen(
   props: ThreadSettingsSessionProps & { readonly onClose: () => void },
 ) {
+  const embedded = useMagpieEmbed().embeddedMode === "magpie-omni";
   return (
     <ThreadSettingsSessionProvider {...props}>
-      <ThreadSettingsPickerNavigator onClose={props.onClose} />
+      <View
+        style={
+          embedded
+            ? {
+                flex: 1,
+                width: "100%",
+                maxWidth: 336,
+                alignSelf: "center",
+                borderRadius: 16,
+                overflow: "hidden",
+              }
+            : { flex: 1 }
+        }
+      >
+        <ThreadSettingsPickerNavigator onClose={props.onClose} />
+      </View>
     </ThreadSettingsSessionProvider>
   );
 }

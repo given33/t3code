@@ -1,3 +1,7 @@
+import { FONT_FAMILIES } from "../lib/fontFamilies";
+import { markdownTables, serializeMarkdownTable } from "../features/threads/markdownTableClipboard";
+import { Pressable } from "react-native";
+import { AppText as Text } from "../components/ui/AppText";
 import { decodeComposerContextFragment } from "@t3tools/shared/composerContextClipboard";
 import {
   collectComposerContextReferences,
@@ -14,7 +18,7 @@ import {
 } from "../lib/markdownDocument";
 import { useGT } from "gt-react-native";
 import { isValidElement, useMemo, useState, type ReactElement, type ReactNode } from "react";
-import { Platform, Share, StyleSheet, useWindowDimensions, View } from "react-native";
+import { Platform, Share, useWindowDimensions, View } from "react-native";
 import {
   EnrichedMarkdownText,
   type AccessibilityLabels,
@@ -49,15 +53,15 @@ function enrichedStyle(
   dark: boolean,
   fontScale: number,
 ): MarkdownStyle {
-  const monospace = Platform.OS === "ios" ? "Menlo" : "monospace";
+  const monospace = FONT_FAMILIES.monospace;
   // Android only bolds fallback glyphs when the bold family is asked for at a bold weight (app.config.ts).
-  const boldFontWeight = Platform.OS === "android" ? "bold" : undefined;
+  const boldFontWeight = "600" as const;
   // Keep the radius modest: iOS clips square table-cell borders without stroking the corner arcs.
   const block = {
-    marginTop: 4,
-    marginBottom: 12,
+    marginTop: 10.4,
+    marginBottom: 10.4,
     borderRadius: 8,
-    borderWidth: StyleSheet.hairlineWidth,
+    borderWidth: 1,
     borderColor: style.dividerColor,
   };
   const body = {
@@ -66,18 +70,19 @@ function enrichedStyle(
     fontSize: style.fontSize,
     lineHeight: style.lineHeight,
     marginTop: 0,
-    marginBottom: 8,
+    marginBottom: 10.4,
   };
   const heading = (level: number) => {
-    const fontSize = style.headingFontSizes?.[level - 1] ?? style.fontSize * (1.6 - level * 0.1);
+    const fontSize = [20, 18, 16, 14, 14, 14][level - 1]!;
     return {
       ...body,
       color: style.strongColor,
       fontFamily: style.headingFontFamily,
       fontWeight: boldFontWeight,
       fontSize,
-      lineHeight: fontSize * 1.35,
-      marginTop: 8,
+      lineHeight: fontSize * 1.3,
+      marginTop: 20,
+      marginBottom: 8,
     };
   };
   return {
@@ -100,22 +105,23 @@ function enrichedStyle(
     strong: {
       color: style.strongColor,
       fontFamily: style.boldFontFamily,
-      fontWeight: boldFontWeight ?? "normal",
+      // Native codegen and RCTFont accept numeric weights; the public StrongStyle union is narrower.
+      fontWeight: "600" as NonNullable<MarkdownStyle["strong"]>["fontWeight"],
     },
     link: { color: style.linkColor, underline: false },
     code: {
       fontFamily: monospace,
       color: style.inlineCodeColor,
       backgroundColor: "transparent",
-      borderColor: "transparent",
-      fontSize: style.fontSize * 0.9,
+      borderColor: style.dividerColor,
+      fontSize: 11.9,
     },
     codeBlock: {
       ...body,
       color: style.codeColor,
       backgroundColor: style.codeBlockBackgroundColor,
       fontFamily: monospace,
-      fontSize: style.fontSize * 0.9,
+      fontSize: 13,
       ...block,
       padding: 12,
       syntaxColors: dark
@@ -146,18 +152,18 @@ function enrichedStyle(
     },
     blockquote: {
       ...body,
-      color: style.mutedColor,
+      color: style.color,
       backgroundColor: "transparent",
       borderColor: style.quoteMarkerColor,
       borderWidth: 2,
-      gapWidth: 12,
+      gapWidth: 12.8,
     },
     list: {
       ...body,
       bulletColor: style.mutedColor,
       markerColor: style.mutedColor,
       // The bullet is centred on the gap's edge and scales with the system text size; the gap must too.
-      gapWidth: 12 * fontScale,
+      gapWidth: 20 * fontScale,
     },
     thematicBreak: { color: style.dividerColor, height: 1, marginTop: 8, marginBottom: 8 },
     table: {
@@ -395,6 +401,15 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
       mimeTypes: { "app.t3.context-fragment": props.contextClipboardFragment! },
     };
   }, [props.contextClipboardFragment, props.markdown]);
+  const tables = useMemo(() => {
+    const occurrences = new Map<string, number>();
+    return markdownTables(props.markdown).map((table) => {
+      const content = serializeMarkdownTable(table, "markdown");
+      const occurrence = occurrences.get(content) ?? 0;
+      occurrences.set(content, occurrence + 1);
+      return { table, key: `${content}:${occurrence}` };
+    });
+  }, [props.markdown]);
   const { fontScale } = useWindowDimensions();
   const baseMarkdownStyle = useMemo(() => {
     const style = enrichedStyle(props.textStyle, themeAppearance === "dark", fontScale);
@@ -460,6 +475,31 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
           marginBottom: props.marginBottom,
         }}
       >
+        {tables.map(({ table, key }, index) => (
+          <Menu
+            key={key}
+            accessibilityLabel={gt("Copy table")}
+            actions={[
+              { id: "markdown", title: "Markdown" },
+              { id: "csv", title: "CSV" },
+              { id: "html", title: "HTML" },
+            ]}
+            onPressAction={({ nativeEvent }) => {
+              const format = nativeEvent.event;
+              if (format === "markdown" || format === "csv" || format === "html")
+                void copyTextWithHaptic(serializeMarkdownTable(table, format));
+            }}
+          >
+            <Pressable
+              accessibilityLabel={gt("Copy table {n}", { n: index + 1 })}
+              style={{ alignSelf: "flex-end", paddingVertical: 4 }}
+            >
+              <Text style={{ fontSize: 12, lineHeight: 16 }}>
+                {gt("Copy table {n}", { n: index + 1 })}
+              </Text>
+            </Pressable>
+          </Menu>
+        ))}
         <EnrichedMarkdownText
           markdown={markdown}
           markdownStyle={markdownStyle}

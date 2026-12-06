@@ -87,7 +87,12 @@ describe("mobile themes", () => {
       );
       expect(variables["--color-card"]).toBe(themeColorToNativeColor(colors.surface));
       expect(variables["--color-composer-surface"]).toBe(
-        themeColorWithAlpha(variables["--color-grouped-card"], appearance === "dark" ? 0.9 : 0.94),
+        appearance === "dark"
+          ? themeColorToNativeColor(colors.surfaceRaised)
+          : flattenThemeColor(
+              themeColorWithAlpha(themeColorToNativeColor(colors.muted), 0.42),
+              themeColorToNativeColor(colors.surface),
+            ),
       );
       expect(variables["--color-thread-selected"]).toBe(
         themeColorToNativeColor(colors.sidebarRowActive),

@@ -1,3 +1,4 @@
+import { useMagpieEmbed } from "./MagpieEmbedContext";
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { useOpenThreadInspector } from "./thread-inspector-navigation";
@@ -499,7 +500,9 @@ function ThreadDetailBody(
     }
   };
   const windowHeight = useWindowDimensions().height;
-  const navigationHeaderHeight = useBarOverlap();
+  const embed = useMagpieEmbed();
+  const officialHeaderHeight = useBarOverlap();
+  const navigationHeaderHeight = embed.embeddedMode === "magpie-omni" ? 0 : officialHeaderHeight;
   const [screenMetrics, setScreenMetrics] = useState<NativeLayoutMetrics | null>(null);
   const columnMetrics = useNativeColumnLayoutMetrics();
   const nativeMetrics = usesNativeWorkspaceColumns ? columnMetrics : screenMetrics;
@@ -985,8 +988,12 @@ function ThreadDetailBody(
       props.selectedThread.latestUserMessageAt !== null);
   const composerOverlapHeight =
     composerHeight ??
-    COMPOSER_COLLAPSED_CHROME +
-      (!isProviderSubagent && (deviceType === "pad" || hasSidebarTabBar) ? 14 : 0) +
+    (embed.embeddedMode === "magpie-omni" ? 86 : COMPOSER_COLLAPSED_CHROME) +
+      (embed.embeddedMode !== "magpie-omni" &&
+      !isProviderSubagent &&
+      (deviceType === "pad" || hasSidebarTabBar)
+        ? 14
+        : 0) +
       composerBottomInset;
   // The last collapse toggle; it only applies to the request it was made on.
   const [userInputToggle, setUserInputToggle] = useState<{

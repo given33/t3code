@@ -1,3 +1,5 @@
+import { useMagpieEmbed } from "./MagpieEmbedContext";
+import { MagpieThreadDrawer } from "./MagpieThreadDrawer";
 import { useGT, useMessages } from "gt-react-native";
 import { useActiveNewTask } from "../../state/active-new-task";
 import { ThreadUndoNotice } from "../home/ThreadUndoNotice";
@@ -111,10 +113,11 @@ interface ThreadNavigationSidebarProps {
 }
 
 export function ThreadNavigationSidebar(props: ThreadNavigationSidebarProps) {
+  const embedded = useMagpieEmbed().embeddedMode === "magpie-omni";
   return (
     <ThreadPrDemandProvider visible={props.visible}>
       <WorkspaceSidebarColumn width={props.width}>
-        <ThreadNavigationSidebarPane {...props} />
+        {embedded ? <MagpieThreadDrawer {...props} /> : <ThreadNavigationSidebarPane {...props} />}
       </WorkspaceSidebarColumn>
     </ThreadPrDemandProvider>
   );

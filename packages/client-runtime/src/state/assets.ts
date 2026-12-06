@@ -1,3 +1,4 @@
+import { environmentEndpointUrl } from "../environment/endpoint.ts";
 import {
   type AssetCreateUrlInput,
   type AssetCreateUrlResult,
@@ -59,7 +60,19 @@ function parseAssetCollectionKey(
 
 export function resolveAssetUrl(httpBaseUrl: string, relativeUrl: string): string | null {
   try {
-    return new URL(relativeUrl, httpBaseUrl).toString();
+    if (/^[a-z][a-z\d+.-]*:/i.test(relativeUrl)) {
+      const url = new URL(relativeUrl);
+      if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) return null;
+      if (
+        url.origin !== new URL(httpBaseUrl).origin &&
+        [...url.searchParams.keys()].some((key) =>
+          /^(token|access_token|cookie|authorization|dpop|bearer)$/i.test(key),
+        )
+      )
+        return null;
+      return url.toString();
+    }
+    return environmentEndpointUrl(httpBaseUrl, relativeUrl);
   } catch {
     return null;
   }

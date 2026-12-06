@@ -130,3 +130,24 @@ describe("remote environment projections", () => {
     });
   });
 });
+
+it.each(["t3-local", "t3-cloud"])(
+  "preserves %s for NativeSession without projecting credentials",
+  (prefix) => {
+    const harness = makeHarness();
+    const value: PreparedConnection = {
+      ...prepared(ENVIRONMENT_ID, "fixture", "unused"),
+      httpBaseUrl: `https://host.invalid/${prefix}/`,
+      socketUrl: `wss://host.invalid/${prefix}/ws?orchestrationProtocol=2`,
+      httpAuthorization: { _tag: "NativeSession", hostId: "host", generation: 2 },
+    };
+    harness.registry.set(harness.preparedConnectionAtom(ENVIRONMENT_ID), Option.some(value));
+    const projected = harness.registry.get(harness.projections.savedConnectionAtom(ENVIRONMENT_ID));
+    expect(projected).toMatchObject({
+      httpBaseUrl: `https://host.invalid/${prefix}/`,
+      wsBaseUrl: `wss://host.invalid/${prefix}`,
+      bearerToken: null,
+    });
+    expect(projected).not.toHaveProperty("dpopAccessToken");
+  },
+);

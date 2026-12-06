@@ -358,14 +358,11 @@ export function createMobileThemeVariables(
     "--color-thread-hover": c.sidebarRowHover,
     "--color-row-hover": c.toolbarControlHover,
     "--color-composer-panel": themeColorWithAlpha(c.canvas, appearance === "dark" ? 0.92 : 0.88),
-    "--color-composer-surface": themeColorWithAlpha(
-      groupedCard,
-      appearance === "dark" ? 0.9 : 0.94,
-    ),
-    "--color-composer-border": themeColorWithAlpha(
-      c.border,
-      groupedCard === c.surface ? (appearance === "dark" ? 0.46 : 0.54) : 0.8,
-    ),
+    "--color-composer-surface":
+      appearance === "dark"
+        ? c.surfaceRaised
+        : flattenThemeColor(themeColorWithAlpha(c.muted, 0.42), c.surface),
+    "--color-composer-border": c.border,
     "--color-foreground": c.text,
     "--color-foreground-secondary": themeColorWithContrast(c.textMuted, textSurfaces),
     "--color-foreground-muted": themeColorWithContrast(c.mutedForeground, textSurfaces),
@@ -441,7 +438,7 @@ export function createMobileThemeVariables(
       c.sidebarRowHover,
     ]),
     "--color-drawer-border": c.sidebarBorder,
-    "--color-drawer-shadow": withAlpha("#000000", appearance === "dark" ? 0.32 : 0.12),
+    "--color-drawer-shadow": withAlpha("#000000", appearance === "dark" ? 0.3 : 0.09),
     "--color-dot-separator": withAlpha(c.textMuted, 0.35),
     "--color-wordmark": c.text,
     "--color-chevron": withAlpha(c.textMuted, 0.42),

@@ -15,6 +15,12 @@ export class PrimaryConnectionTarget extends Schema.TaggedClass<PrimaryConnectio
     ...ConnectionTargetBase,
     httpBaseUrl: Schema.String,
     wsBaseUrl: Schema.String,
+    nativeSession: Schema.optional(
+      Schema.Struct({
+        hostId: Schema.String,
+        generation: Schema.Number,
+      }),
+    ),
   },
 ) {}
 
@@ -144,7 +150,14 @@ export type ConnectionAttemptError = ConnectionTransientError | ConnectionBlocke
 
 export const DPOP_ACCESS_TOKEN_REFRESH_SKEW_MS = 60_000;
 
+export interface NativeSession {
+  readonly _tag: "NativeSession";
+  readonly hostId: string;
+  readonly generation: number;
+}
+
 export type PreparedHttpAuthorization =
+  | NativeSession
   | {
       readonly _tag: "Bearer";
       readonly token: string;

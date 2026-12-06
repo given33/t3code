@@ -59,3 +59,14 @@ describe("parsePairingUrl", () => {
     });
   });
 });
+
+it.each(["t3-local", "t3-cloud"])(
+  "retains %s while removing pairing code from the base URL",
+  (prefix) => {
+    const url = `https://host.invalid/${prefix}#token=synthetic-pairing`;
+    expect(parsePairingUrl(url)).toEqual({
+      host: `https://host.invalid/${prefix}`,
+      code: "synthetic-pairing",
+    });
+  },
+);

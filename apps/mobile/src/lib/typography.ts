@@ -31,3 +31,14 @@ export const MOBILE_TEXT_CLASSES = {
   largeTitle: "text-2xl",
   display: "text-3xl",
 } as const satisfies Record<keyof typeof MOBILE_TYPOGRAPHY, string>;
+
+/** Web dimensions are logical points; Uniwind's 14-point rem must never scale them. */
+export const MAGPIE_METRICS = {
+  header: { height: 52, fontSize: 14, lineHeight: 20, fontWeight: "500" },
+  badge: { height: 20, fontSize: 12, lineHeight: 12, fontWeight: "500" },
+  message: { fontSize: 14, lineHeight: 22.75, fontWeight: "400" },
+  composer: { height: 86, borderRadius: 16, borderWidth: 1 },
+  editor: { fontSize: 16, lineHeight: 26, minHeight: 26 },
+  footer: { height: 28, fontSize: 12, lineHeight: 14.4 },
+  agentsPill: { height: 36, paddingHorizontal: 14, gap: 8, borderRadius: 999, borderWidth: 1 },
+} as const;

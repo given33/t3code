@@ -1,3 +1,4 @@
+import { getMagpieSessionTransport, localizeMagpieAssetUrl } from "../connection/magpieSession";
 import { useAtomMount, useAtomSubscribe, useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { resolveFilesystemReadAccess } from "@t3tools/client-runtime/state/filesystem";
@@ -30,6 +31,33 @@ import { useEnvironmentQuery } from "./query";
 import { useAtomQueryRunner } from "./use-atom-query-runner";
 
 export type { AssetUrlFailureReason, AssetUrlState } from "./asset-url-state";
+class NativeAssetDownloadError extends Schema.TaggedError<NativeAssetDownloadError>()(
+  "NativeAssetDownloadError",
+  {},
+) {}
+const localAssetUrlAtom = Atom.family(
+  (key: { readonly url: string; readonly generation: number }) =>
+    Atom.make(
+      Effect.tryPromise({
+        try: (signal) => localizeMagpieAssetUrl(key.url, signal),
+        catch: () => new NativeAssetDownloadError({}),
+      }),
+    ),
+);
+const noLocalAssetUrlAtom = Atom.make(AsyncResult.initial<string, NativeAssetDownloadError>());
+function useNativeAssetState(state: AssetUrlState): AssetUrlState {
+  const transport = getMagpieSessionTransport();
+  const result = useAtomValue(
+    transport && state._tag === "Success"
+      ? localAssetUrlAtom({ url: state.url, generation: transport.getHostState().generation })
+      : noLocalAssetUrlAtom,
+  );
+  if (!transport || state._tag !== "Success") return state;
+  if (AsyncResult.isSuccess(result)) return { ...state, url: result.value };
+  return AsyncResult.isFailure(result)
+    ? { _tag: "Failure", reason: "failed" }
+    : { _tag: "Loading" };
+}
 
 export const assetEnvironment = createAssetEnvironmentAtoms(connectionAtomRuntime);
 
@@ -81,10 +109,12 @@ export function useAssetUrlState(
       result,
       preparedConnection._tag === "Some" ? preparedConnection.value.httpBaseUrl : null,
     );
-  return deriveAssetUrlState({
-    connectionPhase,
-    shared: shared._tag === "Failure" && result.waiting ? { _tag: "Loading" } : shared,
-  });
+  return useNativeAssetState(
+    deriveAssetUrlState({
+      connectionPhase,
+      shared: shared._tag === "Failure" && result.waiting ? { _tag: "Loading" } : shared,
+    }),
+  );
 }
 
 export function useAssetUrl(
@@ -112,7 +142,7 @@ export function useRefreshAssetUrl(
       await createUrl({ environmentId, input: { resource } }),
       httpBaseUrl,
     );
-    return state._tag === "Success" ? state.url : null;
+    return state._tag === "Success" ? localizeMagpieAssetUrl(state.url) : null;
   };
 }
 
@@ -139,7 +169,7 @@ export async function refreshAssetUrl(
   const connection = appAtomRegistry.get(connectionAtom);
   if (connection._tag === "None") return null;
   const state = assetUrlStateFromResult(result, connection.value.httpBaseUrl);
-  return state._tag === "Success" ? state.url : null;
+  return state._tag === "Success" ? localizeMagpieAssetUrl(state.url) : null;
 }
 
 export interface AuthorizedAssetUrl {

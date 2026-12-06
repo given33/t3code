@@ -1,0 +1,96 @@
+import { act, useLayoutEffect, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
+const mocks = vi.hoisted(() => ({ safe: 34, host: 80 }));
+vi.mock("react-native", () => ({
+  Platform: { OS: "ios", isPad: true },
+  I18nManager: { isRTL: false },
+}));
+vi.mock("react-native-reanimated", () => ({
+  default: { createAnimatedComponent: (value: unknown) => value, View: () => null },
+  FadeIn: { duration: () => ({ reduceMotion: () => ({}) }) },
+  ReduceMotion: { System: "system" },
+  useAnimatedStyle: (read: () => object) => read(),
+  useDerivedValue: (read: () => unknown) => ({ value: read() }),
+  useSharedValue: (value: unknown) => ({ value }),
+  withTiming: (value: unknown) => value,
+}));
+vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 99 }) }));
+vi.mock("../features/layout/AdaptiveWorkspaceLayout", () => ({
+  useAdaptiveWorkspaceLayout: () => ({ layout: { usesSplitView: false } }),
+}));
+vi.mock("../features/layout/workspace/useSystemWorkspaceTabBar", () => ({
+  useSidebarWorkspaceTabs: () => "picker",
+}));
+vi.mock("../features/settings/appearance/AppearancePreferencesProvider", () => ({
+  useAndroidFloatingTabs: () => false,
+}));
+vi.mock("../native/native-layout-metrics", () => ({
+  useDeviceType: () => "pad",
+  useDuoBottomBarInset: () => undefined,
+  useNativeLayoutMetrics: () => ({ safeArea: { bottom: mocks.safe } }),
+}));
+vi.mock("../lib/useUniwindTheme", () => ({ useUniwindTheme: () => ({}) }));
+vi.mock("./ui/GlassSurface", () => ({
+  GlassSurface: ({ children }: { children?: ReactNode }) => children,
+}));
+import { MagpieEmbedProvider } from "../features/threads/MagpieEmbedContext";
+import {
+  useCompactComposerEditor,
+  useComposerBottomInset,
+  useComposerChrome,
+} from "./ComposerSurface";
+let root: Root, element: HTMLDivElement;
+let actual: {
+  bottom: number;
+  chrome: ReturnType<typeof useComposerChrome>;
+  editor: ReturnType<typeof useCompactComposerEditor>;
+};
+function Harness() {
+  const value = {
+    bottom: useComposerBottomInset(),
+    chrome: useComposerChrome(),
+    editor: useCompactComposerEditor({ fontSize: 16, lineHeight: 26 }, "", false),
+  };
+  useLayoutEffect(() => {
+    actual = value;
+  });
+  return null;
+}
+async function render() {
+  await act(async () =>
+    root.render(
+      <MagpieEmbedProvider value={{ embeddedMode: "magpie-omni", bottomTabInset: mocks.host }}>
+        <Harness />
+      </MagpieEmbedProvider>,
+    ),
+  );
+}
+beforeEach(async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  mocks.safe = 34;
+  mocks.host = 80;
+  element = document.createElement("div");
+  document.body.append(element);
+  root = createRoot(element);
+  await render();
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  element.remove();
+});
+it("uses the host measurement once instead of adding the home indicator or stale pushed safe area", async () => {
+  expect(actual.bottom).toBe(80);
+  mocks.host = 0;
+  await render();
+  expect(actual.bottom).toBe(34);
+});
+it("keeps the two-row editor expanded and uses a 16pt corner even on iPad", () => {
+  expect(actual.chrome).toMatchObject({
+    usesLargeControls: false,
+    borderRadius: 16,
+    paddingVertical: 0,
+  });
+  expect(actual.editor.isExpanded).toBe(true);
+  expect(actual.editor.editorStyle).toMatchObject({ height: 26, minHeight: 26 });
+});

@@ -4,6 +4,16 @@ import { defineConfig, normalizePath } from "vite-plus";
 import "vite-plus/test/config";
 
 const reactTests = [
+  "src/MagpieSessionsApp.test.tsx",
+  "src/MagpieSessionsRoot.test.tsx",
+  "src/components/ComposerSurface.test.tsx",
+  "src/features/threads/floating-working-control.test.tsx",
+  "src/features/threads/MessageCheckpointButton.test.tsx",
+  "src/features/workflows/WorkflowsScreen.test.tsx",
+  "src/features/voice-input/MagpieVoiceHud.test.tsx",
+  "src/features/threads/MobileReasoningPowerSlider.accessibility.test.tsx",
+  "src/features/threads/ComposerAttachmentButton.test.tsx",
+  "src/features/threads/MagpieThreadDrawer.test.tsx",
   "src/features/browser/LocalPreviewRouteScreen.test.tsx",
   "src/features/threads/LinkedThreadSheet.test.tsx",
   "src/features/workflows/WorkflowStepCard.test.tsx",

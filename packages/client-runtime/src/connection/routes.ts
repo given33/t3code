@@ -1,3 +1,4 @@
+import { normalizeHttpBaseUrl, deriveWsBaseUrl } from "../environment/endpoint.ts";
 import {
   isLocalLoopbackHost,
   isPrivateNetworkHost,
@@ -30,7 +31,9 @@ export const RELAY_ROUTE_ID = "relay";
 export function connectionRouteId(target: ConnectionTarget): string {
   switch (target._tag) {
     case "PrimaryConnectionTarget":
-      return "primary";
+      return target.nativeSession === undefined
+        ? "primary"
+        : `native:${target.nativeSession.hostId}:${normalizeHttpBaseUrl(target.httpBaseUrl).replace(/\/+$/, "")}`;
     case "RelayConnectionTarget":
       return RELAY_ROUTE_ID;
     case "BearerConnectionTarget":
@@ -261,6 +264,8 @@ export function mergeLearnedRoutes(input: {
   readonly allowInsecure: boolean;
 }): ReadonlyArray<ConnectionRoute> | null {
   const { entry } = input;
+  if (entry.target._tag === "PrimaryConnectionTarget" && entry.target.nativeSession !== undefined)
+    return null;
   const active = input.activeRoute.target;
   const saved = connectionRoutes(entry);
   if (active._tag !== "RelayConnectionTarget" && active._tag !== "BearerConnectionTarget") {
@@ -282,7 +287,7 @@ export function mergeLearnedRoutes(input: {
   for (const endpoint of input.reported) {
     let url: URL;
     try {
-      url = new URL(endpoint.httpBaseUrl);
+      url = new URL(normalizeHttpBaseUrl(endpoint.httpBaseUrl));
     } catch {
       continue;
     }
@@ -290,10 +295,11 @@ export function mergeLearnedRoutes(input: {
     if (url.protocol === "http:" && !input.allowInsecure) continue;
     // A loopback address names whichever device opens it, never the server.
     if (isLocalLoopbackHost(url.hostname)) continue;
-    reported.set(url.origin, url);
-    if (endpoint.kind === "tailnet") tailscaleOrigins.add(url.origin);
+    reported.set(normalizeHttpBaseUrl(url.href).replace(/\/+$/, ""), url);
+    if (endpoint.kind === "tailnet")
+      tailscaleOrigins.add(normalizeHttpBaseUrl(url.href).replace(/\/+$/, ""));
   }
-  const normalized = (url: string) => url.replace(/\/+$/, "");
+  const normalized = (url: string) => normalizeHttpBaseUrl(url).replace(/\/+$/, "");
   const known = new Set(
     saved.flatMap((route) => {
       const url = routeHttpBaseUrl(route);
@@ -316,19 +322,19 @@ export function mergeLearnedRoutes(input: {
   });
   let next: ReadonlyArray<ConnectionRoute> = kept;
   for (const url of reported.values()) {
-    if (known.has(url.origin)) continue;
+    if (known.has(normalized(url.href))) continue;
     if (
       url.protocol === "http:" &&
       sharedCredential !== undefined &&
-      !tailscaleOrigins.has(url.origin) &&
+      !tailscaleOrigins.has(normalized(url.href)) &&
       !tokenAllowsPlainHttp(saved, sharedCredential)
     ) {
       continue;
     }
-    const httpBaseUrl = `${url.origin}/`;
+    const httpBaseUrl = normalizeHttpBaseUrl(url.href);
     const connectionId = learnedConnectionId(
       entry.target.environmentId,
-      url.origin,
+      normalized(url.href),
       sharedCredential,
     );
     next = insertRoute(next, {
@@ -343,10 +349,10 @@ export function mergeLearnedRoutes(input: {
           environmentId: entry.target.environmentId,
           label: entry.target.label,
           httpBaseUrl,
-          wsBaseUrl: `${url.protocol === "https:" ? "wss:" : "ws:"}//${url.host}/`,
+          wsBaseUrl: deriveWsBaseUrl(httpBaseUrl),
           learned: true,
           ...(authorization === undefined ? {} : { authorization }),
-          ...(tailscaleOrigins.has(url.origin) ? { network: "tailscale" as const } : {}),
+          ...(tailscaleOrigins.has(normalized(url.href)) ? { network: "tailscale" as const } : {}),
         }),
       ),
     });

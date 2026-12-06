@@ -1,0 +1,495 @@
+import * as Layer from "effect/Layer";
+import * as Effect from "effect/Effect";
+import { layerRemoteHttpClient } from "@t3tools/client-runtime/rpc";
+import { ClientCapabilities } from "@t3tools/client-runtime/platform";
+import * as Socket from "effect/socket/Socket";
+import { EnvironmentId } from "@t3tools/contracts";
+import {
+  ConnectionBlockedError,
+  PrimaryConnectionTarget,
+} from "@t3tools/client-runtime/connection";
+import type {
+  MagpieBridgeDownloadResponse,
+  MagpieBridgeEvents,
+  MagpieBridgeFetchResponse,
+  MagpieHostInitialProps,
+  MagpieOmniBridge,
+  MagpieSessionHandle,
+  MagpieNativeRequestInit,
+} from "../native/magpieBridge";
+
+let nextId = 0;
+const operationId = () => `magpie-${++nextId}`;
+const failure = () => new Error("Native session operation failed.");
+const cancelled = () =>
+  Object.assign(new Error("Native session operation cancelled."), { name: "AbortError" });
+const forbiddenHeader =
+  /^(authorization|proxy-authorization|cookie|set-cookie|host|origin|referer|dpop|x-.*(?:token|secret|key))$/i;
+const responseHeaders = new Set([
+  "content-type",
+  "content-length",
+  "content-disposition",
+  "etag",
+  "last-modified",
+  "cache-control",
+]);
+
+export function magpieHostState(value: MagpieHostInitialProps): MagpieHostInitialProps {
+  if (
+    value.embeddedMode !== "magpie-omni" ||
+    !value.hostId ||
+    !value.environmentId ||
+    !Number.isSafeInteger(value.generation) ||
+    value.generation < 1
+  )
+    throw failure();
+  const http = new URL(value.httpBaseUrl);
+  const ws = new URL(value.wsUrl);
+  if (
+    http.protocol !== "https:" ||
+    ws.protocol !== "wss:" ||
+    http.host !== ws.host ||
+    [http, ws].some((url) => url.username || url.password || url.search || url.hash)
+  )
+    throw failure();
+  return {
+    embeddedMode: "magpie-omni",
+    hostId: value.hostId,
+    environmentId: value.environmentId,
+    hostLabel: value.hostLabel,
+    httpBaseUrl: http.toString(),
+    wsUrl: ws.toString(),
+    generation: value.generation,
+    permissions: {
+      readOnly: value.permissions.readOnly,
+      actions: value.permissions.actions,
+      terminal: value.permissions.terminal,
+    },
+    bottomTabInset: value.bottomTabInset,
+    ...(value.initialThreadId === undefined ? {} : { initialThreadId: value.initialThreadId }),
+    ...(value.colorScheme === undefined ? {} : { colorScheme: value.colorScheme }),
+  };
+}
+
+function safeHeaders(input?: HeadersInit): Record<string, string> {
+  const result: Record<string, string> = {};
+  new Headers(input).forEach((value, key) => {
+    if (forbiddenHeader.test(key)) throw failure();
+    if (
+      [
+        "accept",
+        "accept-language",
+        "content-type",
+        "range",
+        "x-t3-orchestration-protocol",
+      ].includes(key.toLowerCase())
+    )
+      result[key] = value;
+  });
+  return result;
+}
+function base64(bytes: Uint8Array): string {
+  let text = "";
+  for (let i = 0; i < bytes.length; i += 8192)
+    text += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  return btoa(text);
+}
+function unbase64(value: string): Uint8Array<ArrayBuffer> {
+  return Uint8Array.from(atob(value), (char) => char.charCodeAt(0));
+}
+
+export function createMagpieNativeTransport(
+  bridge: MagpieOmniBridge,
+  initial: MagpieHostInitialProps,
+) {
+  let state = magpieHostState(initial);
+  let disposed = false;
+  let suspended = false;
+  const pending = new Map<string, () => void>();
+  const sockets = new Map<string, { cancel(): void }>();
+  const dictations = new Set<string>();
+  const subscriptions: { remove(): void }[] = [];
+  const current = (handle: MagpieSessionHandle) =>
+    !disposed &&
+    !suspended &&
+    handle.hostId === state.hostId &&
+    handle.generation === state.generation;
+  const handle = (): MagpieSessionHandle => ({
+    hostId: state.hostId,
+    generation: state.generation,
+  });
+  const boundUrl = (raw: string, websocket = false): string => {
+    const base = new URL(state.httpBaseUrl);
+    const url = new URL(raw, base);
+    const prefix = base.pathname.replace(/\/+$/, "");
+    const path = decodeURIComponent(url.pathname);
+    if (
+      url.protocol !== (websocket ? "wss:" : "https:") ||
+      url.host !== base.host ||
+      url.username ||
+      url.password ||
+      url.hash ||
+      /%(?:2f|5c|25)/i.test(raw) ||
+      raw.includes("\\") ||
+      (prefix && path !== prefix && !path.startsWith(`${prefix}/`)) ||
+      [...url.searchParams.keys()].some((key) =>
+        /^(token|access_token|cookie|authorization|dpop|bearer)$/i.test(key),
+      )
+    )
+      throw failure();
+    return url.toString();
+  };
+  const cancelAll = () => {
+    for (const cancel of pending.values()) cancel();
+    pending.clear();
+    for (const socket of sockets.values()) socket.cancel();
+    sockets.clear();
+    for (const id of dictations) void bridge.dictationCancel(id).catch(() => undefined);
+    dictations.clear();
+  };
+  const updateHost = (next: MagpieHostInitialProps | null) => {
+    if (disposed) return;
+    if (next === null) {
+      suspended = true;
+      cancelAll();
+      return;
+    }
+    const safe = magpieHostState(next);
+    if (disposed || safe.generation <= state.generation) return;
+    cancelAll();
+    state = safe;
+    suspended = false;
+  };
+  subscriptions.push(bridge.addListener("hostStateChanged", updateHost));
+
+  const operation = <A extends MagpieSessionHandle>(
+    run: (requestId: string, session: MagpieSessionHandle) => Promise<A>,
+    signal?: AbortSignal | null,
+  ): Promise<A> => {
+    if (disposed || suspended || signal?.aborted) return Promise.reject(cancelled());
+    const session = handle();
+    const requestId = operationId();
+    return new Promise<A>((resolve, reject) => {
+      let settled = false;
+      const cleanup = () => {
+        pending.delete(requestId);
+        signal?.removeEventListener("abort", abort);
+      };
+      const abort = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        void bridge.cancelFetch(requestId).catch(() => undefined);
+        reject(cancelled());
+      };
+      pending.set(requestId, abort);
+      signal?.addEventListener("abort", abort, { once: true });
+      Promise.resolve()
+        .then(() => {
+          if (settled || !current(session)) throw cancelled();
+          return run(requestId, session);
+        })
+        .then(
+          (result) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            if (
+              !current(session) ||
+              !current(result) ||
+              ("requestId" in result && result.requestId !== requestId)
+            )
+              reject(cancelled());
+            else resolve(result);
+          },
+          () => {
+            if (!settled) {
+              settled = true;
+              cleanup();
+              reject(failure());
+            }
+          },
+        );
+    });
+  };
+  const fetchNative: typeof globalThis.fetch = async (input, init) => {
+    const session = (init as MagpieNativeRequestInit | undefined)?.magpieNativeSession ?? handle();
+    if (!current(session)) throw cancelled();
+    const request = new Request(input, { ...init, credentials: "omit", redirect: "error" });
+    const url = boundUrl(request.url);
+    const headers = safeHeaders(request.headers);
+    const bytes = ["GET", "HEAD"].includes(request.method)
+      ? undefined
+      : new Uint8Array(await request.arrayBuffer());
+    if (!current(session)) throw cancelled();
+    const result = await operation(
+      (requestId, active) =>
+        bridge.fetch({
+          requestId,
+          ...active,
+          url,
+          method: request.method,
+          headers,
+          ...(bytes === undefined ? {} : { bodyBase64: base64(bytes) }),
+        }),
+      request.signal,
+    );
+    const safeResponseHeaders: Record<string, string> = {};
+    for (const [key, value] of Object.entries(result.headers)) {
+      if (responseHeaders.has(key.toLowerCase())) safeResponseHeaders[key] = value;
+    }
+    return new Response(
+      [101, 204, 205, 304].includes(result.status) ? null : unbase64(result.bodyBase64),
+      {
+        status: result.status,
+        headers: safeResponseHeaders,
+      },
+    );
+  };
+  const download = (
+    url: string,
+    options?: { signal?: AbortSignal; suggestedFilename?: string },
+  ): Promise<MagpieBridgeDownloadResponse> => {
+    const safeUrl = boundUrl(url);
+    return operation(
+      (requestId, session) =>
+        bridge.downloadToTempFile({
+          requestId,
+          ...session,
+          url: safeUrl,
+          ...(options?.suggestedFilename === undefined
+            ? {}
+            : { suggestedFilename: options.suggestedFilename }),
+        }),
+      options?.signal,
+    ).then((result) => {
+      if (!result.fileUri.startsWith("file://")) throw failure();
+      return result;
+    });
+  };
+  const upload = (
+    url: string,
+    fileUri: string,
+    options?: { method?: string; mimeType?: string; headers?: HeadersInit; signal?: AbortSignal },
+  ): Promise<MagpieBridgeFetchResponse> => {
+    const safeUrl = boundUrl(url);
+    const headers = safeHeaders(options?.headers);
+    if (!fileUri.startsWith("file://")) return Promise.reject(failure());
+    return operation(
+      (requestId, session) =>
+        bridge.uploadFromFile({
+          requestId,
+          ...session,
+          url: safeUrl,
+          fileUri,
+          headers,
+          ...(options?.method === undefined ? {} : { method: options.method }),
+          ...(options?.mimeType === undefined ? {} : { mimeType: options.mimeType }),
+        }),
+      options?.signal,
+    );
+  };
+
+  const createSocket = (url: string, protocols?: string | string[]): WebSocket => {
+    if (disposed || suspended) throw cancelled();
+    const wsUrl = boundUrl(url, true);
+    const session = handle();
+    const socketId = operationId();
+    const listeners = new Map<string, Set<EventListenerOrEventListenerObject>>();
+    const eventSubscriptions: { remove(): void }[] = [];
+    let readyState = 0;
+    const emit = (type: string, data: Record<string, unknown> = {}) => {
+      const event = { type, target: socket, ...data } as unknown as Event;
+      const property = socket[`on${type}` as "onopen" | "onmessage" | "onclose" | "onerror"];
+      if (property !== null) Reflect.apply(property, socket, [event]);
+      for (const listener of listeners.get(type) ?? []) {
+        if (typeof listener === "function") listener.call(socket, event);
+        else listener.handleEvent(event);
+      }
+    };
+    const cleanup = () => {
+      for (const sub of eventSubscriptions) sub.remove();
+      sockets.delete(socketId);
+    };
+    const close = (code = 1000) => {
+      if (readyState >= 2) return;
+      readyState = 3;
+      cleanup();
+      void bridge.wsClose(socketId, code).catch(() => undefined);
+      emit("close", { code, reason: "", wasClean: code === 1000 });
+    };
+    const socket = {
+      CONNECTING: 0,
+      OPEN: 1,
+      CLOSING: 2,
+      CLOSED: 3,
+      get readyState() {
+        return readyState;
+      },
+      bufferedAmount: 0,
+      extensions: "",
+      protocol: "",
+      url: wsUrl,
+      binaryType: "arraybuffer",
+      onopen: null,
+      onmessage: null,
+      onclose: null,
+      onerror: null,
+      addEventListener(type: string, listener: EventListenerOrEventListenerObject | null) {
+        if (listener === null) return;
+        const set = listeners.get(type) ?? new Set();
+        set.add(listener);
+        listeners.set(type, set);
+      },
+      removeEventListener(type: string, listener: EventListenerOrEventListenerObject | null) {
+        if (listener !== null) listeners.get(type)?.delete(listener);
+      },
+      dispatchEvent(event: Event) {
+        emit(event.type);
+        return true;
+      },
+      send(data: string | ArrayBufferLike | Blob | ArrayBufferView) {
+        if (readyState !== 1 || !current(session)) throw cancelled();
+        let value: string;
+        if (typeof data === "string") value = data;
+        else if (data instanceof Blob) throw failure();
+        else
+          value = base64(
+            ArrayBuffer.isView(data)
+              ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+              : new Uint8Array(data),
+          );
+        void bridge.wsSend(socketId, value, typeof data !== "string").catch(() => {
+          emit("error");
+          close(1011);
+        });
+      },
+      close,
+    } as unknown as WebSocket;
+    const subscribe = <K extends "wsOpen" | "wsMessage" | "wsClose" | "wsError">(
+      name: K,
+      callback: (event: MagpieBridgeEvents[K]) => void,
+    ) => {
+      eventSubscriptions.push(
+        bridge.addListener(name, (event) => {
+          if (readyState < 2 && event.socketId === socketId && current(session) && current(event))
+            callback(event);
+        }),
+      );
+    };
+    subscribe("wsOpen", () => {
+      readyState = 1;
+      emit("open");
+    });
+    subscribe("wsMessage", (event) =>
+      emit("message", { data: event.isBinary ? unbase64(event.data).buffer : event.data }),
+    );
+    subscribe("wsClose", (event) => {
+      readyState = 3;
+      cleanup();
+      emit("close", { code: event.code, reason: "", wasClean: event.code === 1000 });
+    });
+    subscribe("wsError", () => {
+      emit("error");
+      close(1011);
+    });
+    sockets.set(socketId, { cancel: () => close(1001) });
+    void bridge
+      .wsOpen({
+        socketId,
+        ...session,
+        wsUrl,
+        ...(protocols === undefined
+          ? {}
+          : { protocols: typeof protocols === "string" ? [protocols] : protocols }),
+      })
+      .catch(() => {
+        if (current(session) && readyState < 2) {
+          emit("error");
+          close(1011);
+        }
+      });
+    return socket;
+  };
+  const layerHandle = handle();
+  return {
+    fetch: fetchNative,
+    httpLayer: layerRemoteHttpClient(fetchNative),
+    createSocket,
+    download,
+    upload,
+    updateHost,
+    getHostState: () => state,
+    isActive: () => !disposed && !suspended,
+    primaryTarget: () =>
+      new PrimaryConnectionTarget({
+        environmentId: EnvironmentId.make(state.environmentId),
+        label: state.hostLabel,
+        httpBaseUrl: state.httpBaseUrl,
+        wsBaseUrl: state.wsUrl,
+        nativeSession: handle(),
+      }),
+    capabilitiesLayer: Layer.mergeAll(
+      Layer.succeed(ClientCapabilities.PrimaryEnvironmentAuth, { bearerToken: Effect.succeedNone }),
+      Layer.succeed(ClientCapabilities.CloudSession, {
+        identity: Effect.succeedNone,
+        clerkToken: Effect.fail(
+          new ConnectionBlockedError({
+            reason: "unsupported",
+            detail: "Native sessions use the paired Magpie host.",
+          }),
+        ),
+      }),
+      Layer.succeed(ClientCapabilities.RelayDeviceIdentity, { deviceId: Effect.succeedNone }),
+    ),
+    socketLayer: Layer.succeed(Socket.WebSocketConstructor, (url, options) => {
+      if (!current(layerHandle)) throw cancelled();
+      if (options !== undefined && !Array.isArray(options) && typeof options !== "string")
+        throw failure();
+      return createSocket(url, options);
+    }),
+    dictation: {
+      async start(requestId: string, locale?: string) {
+        if (disposed || suspended) throw cancelled();
+        const session = handle();
+        dictations.add(requestId);
+        try {
+          await bridge.dictationStart({ requestId, ...(locale === undefined ? {} : { locale }) });
+        } catch {
+          dictations.delete(requestId);
+          throw failure();
+        }
+        if (!current(session)) {
+          await bridge.dictationCancel(requestId);
+          throw cancelled();
+        }
+      },
+      stop: (requestId: string) =>
+        bridge.dictationStop(requestId).catch(() => {
+          throw failure();
+        }),
+      cancel: (requestId: string) => {
+        dictations.delete(requestId);
+        return bridge.dictationCancel(requestId).catch(() => {
+          throw failure();
+        });
+      },
+      subscribe(listener: (event: MagpieBridgeEvents["dictationEvent"]) => void) {
+        const subscription = bridge.addListener("dictationEvent", (event) => {
+          if (!current(event) || !dictations.has(event.requestId)) return;
+          if (event.type === "final" || event.type === "error" || event.type === "permissionReady")
+            dictations.delete(event.requestId);
+          listener(event);
+        });
+        subscriptions.push(subscription);
+        return subscription;
+      },
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      cancelAll();
+      for (const sub of subscriptions) sub.remove();
+    },
+  };
+}

@@ -1,3 +1,4 @@
+import { environmentEndpointUrl } from "../environment/endpoint.ts";
 import { encodeSpeechPcmRequest } from "@t3tools/shared/speech";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
@@ -161,19 +162,25 @@ export const transcribeCloudPcm = (
 };
 
 export const getEnvironmentSpeechStreamUrl = (prepared: PreparedConnection) => {
+  if (prepared.httpAuthorization?._tag === "NativeSession") {
+    return Effect.succeed(
+      environmentEndpointUrl(prepared.httpBaseUrl, SPEECH_STREAM_PATH).replace(/^http/, "ws"),
+    );
+  }
   let endpoint = prepared.httpBaseUrl;
   return request({
     group: "auth",
     prepared,
     method: "POST",
     path: (urls) => {
-      endpoint = urls.webSocketTicketFor({ params: { use: "media" } });
-      return endpoint;
+      const ticketUrl = urls.webSocketTicketFor({ params: { use: "media" } });
+      endpoint = ticketUrl.replace(/\/api\/auth\/websocket-ticket\/media(?:[?#].*)?$/, "/");
+      return ticketUrl;
     },
     run: ({ client, headers }) => client.webSocketTicketFor({ headers, params: { use: "media" } }),
   }).pipe(
     Effect.map(({ ticket }) => {
-      const url = new URL(SPEECH_STREAM_PATH, endpoint);
+      const url = new URL(environmentEndpointUrl(endpoint, SPEECH_STREAM_PATH));
       url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
       url.searchParams.set("wsTicket", Redacted.value(ticket));
       return url.toString();

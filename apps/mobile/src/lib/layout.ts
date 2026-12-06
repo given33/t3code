@@ -345,3 +345,26 @@ export function deriveCenteredContentHorizontalPadding(input: {
 
   return minimumPadding + Math.max(0, (viewportWidth - input.maxContentWidth) / 2);
 }
+
+/** The compact Magpie sidebar floats inside the measured safe area. Values are points. */
+export function magpieDrawerGeometry(
+  width: number,
+  safe: { top: number; left: number; bottom: number },
+) {
+  return {
+    width: Math.min(width * 0.82, 320),
+    top: safe.top + 10,
+    left: safe.left + 10,
+    bottom: safe.bottom + 10,
+    borderRadius: 14,
+    borderWidth: 1,
+  } as const;
+}
+
+export function magpieDrawerSwipe(dx: number, dy: number): "open" | "close" | null {
+  return Math.abs(dx) >= 52 && Math.abs(dx) > Math.abs(dy) * 1.5
+    ? dx > 0
+      ? "open"
+      : "close"
+    : null;
+}

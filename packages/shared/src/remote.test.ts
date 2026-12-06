@@ -2,7 +2,9 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   buildPairingAppLink,
+  readHostedPairingRequest,
   readPairingAppLink,
+  RemoteBackendUrlInvalidError,
   RemoteBackendUrlMissingError,
   RemotePairingTokenMissingError,
   RemotePairingUrlInvalidError,
@@ -110,6 +112,214 @@ describe("remote", () => {
       httpBaseUrl: "https://myserver.com:3000/",
       wsBaseUrl: "wss://myserver.com:3000/",
     });
+  });
+
+  it.each([
+    [
+      "https://host.example.invalid",
+      "https://host.example.invalid/",
+      "wss://host.example.invalid/",
+    ],
+    [
+      "https://host.example.invalid/",
+      "https://host.example.invalid/",
+      "wss://host.example.invalid/",
+    ],
+    [
+      "http://host.example.invalid:8317/",
+      "http://host.example.invalid:8317/",
+      "ws://host.example.invalid:8317/",
+    ],
+    [
+      "https://host.example.invalid/t3-local",
+      "https://host.example.invalid/t3-local/",
+      "wss://host.example.invalid/t3-local/",
+    ],
+    [
+      "https://host.example.invalid/t3-local/",
+      "https://host.example.invalid/t3-local/",
+      "wss://host.example.invalid/t3-local/",
+    ],
+    [
+      "https://host.example.invalid/team/t3-local/?old=value#stale",
+      "https://host.example.invalid/team/t3-local/",
+      "wss://host.example.invalid/team/t3-local/",
+    ],
+    [
+      "//host.example.invalid/t3-local",
+      "https://host.example.invalid/t3-local/",
+      "wss://host.example.invalid/t3-local/",
+    ],
+    [
+      "host.example.invalid:8317/team/t3-local",
+      "https://host.example.invalid:8317/team/t3-local/",
+      "wss://host.example.invalid:8317/team/t3-local/",
+    ],
+    [
+      "ws://host.example.invalid/t3-local",
+      "http://host.example.invalid/t3-local/",
+      "ws://host.example.invalid/t3-local/",
+    ],
+    [
+      "wss://host.example.invalid/team/t3-local/",
+      "https://host.example.invalid/team/t3-local/",
+      "wss://host.example.invalid/team/t3-local/",
+    ],
+    [
+      "wss://host.example.invalid/team/t3-local/ws?old=value#stale",
+      "https://host.example.invalid/team/t3-local/",
+      "wss://host.example.invalid/team/t3-local/",
+    ],
+    ["ws://host.example.invalid/ws/", "http://host.example.invalid/", "ws://host.example.invalid/"],
+  ])("preserves the backend prefix for host %s", (host, httpBaseUrl, wsBaseUrl) => {
+    expect(resolveRemotePairingTarget({ host, pairingCode: "pairing-code" })).toEqual({
+      credential: "pairing-code",
+      httpBaseUrl,
+      wsBaseUrl,
+    });
+  });
+
+  it.each([
+    [
+      "https://host.example.invalid",
+      "https://host.example.invalid/",
+      "wss://host.example.invalid/",
+    ],
+    [
+      "https://host.example.invalid/t3-local",
+      "https://host.example.invalid/t3-local/",
+      "wss://host.example.invalid/t3-local/",
+    ],
+    [
+      "https://host.example.invalid/team/t3-local/?old=value#stale",
+      "https://host.example.invalid/team/t3-local/",
+      "wss://host.example.invalid/team/t3-local/",
+    ],
+    [
+      "wss://host.example.invalid/team/t3-local/ws/",
+      "https://host.example.invalid/team/t3-local/",
+      "wss://host.example.invalid/team/t3-local/",
+    ],
+    [
+      "ws://host.example.invalid/t3-local/",
+      "http://host.example.invalid/t3-local/",
+      "ws://host.example.invalid/t3-local/",
+    ],
+  ])(
+    "preserves the backend prefix through hosted pairing for %s",
+    (host, httpBaseUrl, wsBaseUrl) => {
+      const url = new URL("https://app.t3.codes/pair");
+      url.searchParams.set("host", host);
+      url.searchParams.set("label", "Backend");
+      url.searchParams.set("token", "legacy-token");
+      url.hash = "token=pairing-token";
+
+      const request = readHostedPairingRequest(url);
+      expect(request).toEqual({ host, token: "pairing-token", label: "Backend" });
+      if (request === null) throw new Error("Expected a hosted pairing request.");
+      const expected = { credential: "pairing-token", httpBaseUrl, wsBaseUrl };
+      expect(resolveRemotePairingTarget({ pairingUrl: url.toString() })).toEqual(expected);
+      expect(
+        resolveRemotePairingTarget({ host: request.host, pairingCode: request.token }),
+      ).toEqual(expected);
+    },
+  );
+
+  it.each([
+    [
+      "https://host.example.invalid/#token=pairing-token",
+      "https://host.example.invalid/",
+      "wss://host.example.invalid/",
+    ],
+    [
+      "https://host.example.invalid/t3-local#token=pairing-token",
+      "https://host.example.invalid/t3-local/",
+      "wss://host.example.invalid/t3-local/",
+    ],
+    [
+      "https://host.example.invalid/t3-local/pair#token=pairing-token",
+      "https://host.example.invalid/t3-local/",
+      "wss://host.example.invalid/t3-local/",
+    ],
+    [
+      "https://host.example.invalid/team/t3-local/pair/?token=pairing-token&old=value#stale",
+      "https://host.example.invalid/team/t3-local/",
+      "wss://host.example.invalid/team/t3-local/",
+    ],
+    [
+      "http://host.example.invalid/team/t3-local/pair#token=pairing-token",
+      "http://host.example.invalid/team/t3-local/",
+      "ws://host.example.invalid/team/t3-local/",
+    ],
+    [
+      "wss://host.example.invalid/team/t3-local/ws#token=pairing-token",
+      "https://host.example.invalid/team/t3-local/",
+      "wss://host.example.invalid/team/t3-local/",
+    ],
+    [
+      "ws://host.example.invalid/ws/#token=pairing-token",
+      "http://host.example.invalid/",
+      "ws://host.example.invalid/",
+    ],
+  ])("derives the backend prefix from pairing url %s", (pairingUrl, httpBaseUrl, wsBaseUrl) => {
+    expect(resolveRemotePairingTarget({ pairingUrl })).toEqual({
+      credential: "pairing-token",
+      httpBaseUrl,
+      wsBaseUrl,
+    });
+  });
+
+  it.each([
+    "/t3-local/../t3-cloud",
+    "/t3-local/./nested",
+    "/t3-local/%2e%2e/t3-cloud",
+    "/t3-local/%2E/nested",
+    "/t3-local/a%2fb",
+    "/t3-local/a%5Cb",
+    "/t3-local/%252e%252e/t3-cloud",
+    "/t3-local/a//b",
+    "/t3-local/\\other",
+    "/t3-local/%",
+    "/t3-local/%zz",
+    "/t3-local/%E0%A4%A",
+  ])("rejects unsafe path %s with the existing structural errors", (pathname) => {
+    const host = `https://host.example.invalid${pathname}`;
+    expect(() => resolveRemotePairingTarget({ host, pairingCode: "pairing-code" })).toThrowError(
+      expect.objectContaining({ _tag: "RemoteBackendUrlInvalidError", source: "direct-host" }),
+    );
+
+    const hosted = new URL("https://app.t3.codes/pair#token=pairing-token");
+    hosted.searchParams.set("host", host);
+    expect(() => resolveRemotePairingTarget({ pairingUrl: hosted.toString() })).toThrowError(
+      expect.objectContaining({
+        _tag: "RemoteBackendUrlInvalidError",
+        source: "hosted-pairing-host",
+      }),
+    );
+    expect(() =>
+      resolveRemotePairingTarget({ pairingUrl: `${host}/pair#token=pairing-token` }),
+    ).toThrowError(RemotePairingUrlInvalidError);
+  });
+
+  it("keeps backend URL protocol and parse errors distinct from pairing URL errors", () => {
+    expect(() =>
+      resolveRemotePairingTarget({
+        host: "ftp://host.example.invalid/t3-local",
+        pairingCode: "code",
+      }),
+    ).toThrowError(
+      expect.objectContaining({
+        _tag: "RemoteBackendUrlInvalidError",
+        source: "direct-host",
+        protocol: "ftp:",
+      }),
+    );
+    expect(() =>
+      resolveRemotePairingTarget({ host: "https://[", pairingCode: "code" }),
+    ).toThrowError(RemoteBackendUrlInvalidError);
+    expect(() => resolveRemotePairingTarget({ pairingUrl: "invalid URL" })).toThrowError(
+      RemotePairingUrlInvalidError,
+    );
   });
 
   it("rejects unsupported direct pairing URL protocols", () => {

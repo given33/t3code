@@ -1,0 +1,313 @@
+import { describe, expect, it, vi } from "vite-plus/test";
+import { createMagpieNativeTransport, magpieHostState } from "./magpieNativeTransport";
+import type {
+  MagpieBridgeEvents,
+  MagpieBridgeFetchRequest,
+  MagpieBridgeFetchResponse,
+  MagpieBridgeWSRequest,
+  MagpieNativeRequestInit,
+  MagpieHostInitialProps,
+  MagpieOmniBridge,
+} from "../native/magpieBridge";
+
+const initial: MagpieHostInitialProps = {
+  embeddedMode: "magpie-omni",
+  hostId: "paired-host",
+  environmentId: "native-env",
+  hostLabel: "Native",
+  httpBaseUrl: "https://host.invalid/t3-local/",
+  wsUrl: "wss://host.invalid/t3-local/ws",
+  generation: 1,
+  permissions: { readOnly: false, actions: true, terminal: false },
+  bottomTabInset: 0,
+};
+function deferred<A>() {
+  let resolve!: (value: A) => void;
+  const promise = new Promise<A>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+function harness() {
+  const listeners = new Map<keyof MagpieBridgeEvents, Set<(value: unknown) => void>>();
+  const calls: MagpieBridgeFetchRequest[] = [];
+  const response = deferred<MagpieBridgeFetchResponse>();
+  const bridge = {
+    getHostState: vi.fn(async () => initial),
+    fetch: vi.fn((request: MagpieBridgeFetchRequest) => {
+      calls.push(request);
+      return response.promise;
+    }),
+    cancelFetch: vi.fn(async () => undefined),
+    downloadToTempFile: vi.fn(async (request) => ({
+      ...request,
+      fileUri: "file:///temporary/image",
+      byteLength: 12,
+    })),
+    uploadFromFile: vi.fn(async (request) => ({
+      ...request,
+      status: 200,
+      headers: {},
+      bodyBase64: "",
+    })),
+    wsOpen: vi.fn(async (_request: MagpieBridgeWSRequest) => undefined),
+    wsSend: vi.fn(async () => undefined),
+    wsClose: vi.fn(async () => undefined),
+    dictationStart: vi.fn(async () => undefined),
+    dictationStop: vi.fn(async () => undefined),
+    dictationCancel: vi.fn(async () => undefined),
+    notifyRouteChanged: vi.fn(async () => undefined),
+    notifyFirstPaint: vi.fn(async () => undefined),
+    requestHostAction: vi.fn(async () => undefined),
+    addListener(name, listener) {
+      const set = listeners.get(name) ?? new Set();
+      const wrapped = listener as (value: unknown) => void;
+      set.add(wrapped);
+      listeners.set(name, set);
+      return {
+        remove: () => {
+          set.delete(wrapped);
+        },
+      };
+    },
+  } satisfies MagpieOmniBridge;
+  const emit = <K extends keyof MagpieBridgeEvents>(name: K, value: MagpieBridgeEvents[K]) => {
+    for (const listener of listeners.get(name) ?? []) listener(value);
+  };
+  return { bridge, calls, response, emit, transport: createMagpieNativeTransport(bridge, initial) };
+}
+const settle = async () => {
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+};
+
+describe("Magpie native transport", () => {
+  it("passes only a handle, strips response cookies and never falls back to global fetch", async () => {
+    const h = harness();
+    const remote = vi.spyOn(globalThis, "fetch");
+    const pending = h.transport.fetch(
+      "https://host.invalid/t3-local/api/assets/image?signature=signed",
+    );
+    await settle();
+    const request = h.calls[0]!;
+    h.response.resolve({
+      requestId: request.requestId,
+      hostId: initial.hostId,
+      generation: 1,
+      status: 200,
+      headers: {
+        "content-type": "text/plain",
+        "set-cookie": "synthetic-private=synthetic",
+        location: "https://other.invalid/?token=synthetic",
+      },
+      bodyBase64: btoa("ok"),
+    });
+    const result = await pending;
+    expect(await result.text()).toBe("ok");
+    expect(result.headers.has("set-cookie")).toBe(false);
+    expect(result.headers.has("location")).toBe(false);
+    expect(request).toMatchObject({ hostId: initial.hostId, generation: 1, method: "GET" });
+    expect(request.headers).not.toHaveProperty("authorization");
+    expect(remote).not.toHaveBeenCalled();
+    remote.mockRestore();
+    h.transport.dispose();
+  });
+  it("cancels fetch on generation switch and drops a late successful response", async () => {
+    const h = harness();
+    const pending = h.transport.fetch("https://host.invalid/t3-local/api/assets/a");
+    const rejected = expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    await settle();
+    const request = h.calls[0]!;
+    h.emit("hostStateChanged", {
+      ...initial,
+      generation: 2,
+      httpBaseUrl: "https://host.invalid/t3-cloud/",
+      wsUrl: "wss://host.invalid/t3-cloud/ws",
+    });
+    await rejected;
+    expect(h.bridge.cancelFetch).toHaveBeenCalledWith(request.requestId);
+    h.response.resolve({
+      ...request,
+      generation: 1,
+      status: 200,
+      headers: {},
+      bodyBase64: btoa("old"),
+    });
+    await settle();
+    expect(h.transport.getHostState().generation).toBe(2);
+    expect(h.transport.primaryTarget().nativeSession).toEqual({
+      hostId: initial.hostId,
+      generation: 2,
+    });
+    h.transport.dispose();
+  });
+  it("propagates AbortSignal and sanitizes native errors", async () => {
+    const h = harness();
+    const signal = new AbortController();
+    const pending = h.transport.fetch("https://host.invalid/t3-local/api/assets/a", {
+      signal: signal.signal,
+    });
+    await settle();
+    const rejected = expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    signal.abort();
+    await rejected;
+    expect(h.bridge.cancelFetch).toHaveBeenCalledTimes(1);
+    h.transport.dispose();
+    const other = harness();
+    other.bridge.fetch.mockImplementation(() =>
+      Promise.reject(new Error("secret-token-private-cookie")),
+    );
+    await expect(
+      other.transport.fetch("https://host.invalid/t3-local/api/assets/a"),
+    ).rejects.toThrow("Native session operation failed.");
+    other.transport.dispose();
+  });
+  it("rejects stale fetch handles even for the same host and prefix", async () => {
+    const h = harness();
+    h.transport.updateHost({ ...initial, generation: 2 });
+    const init: MagpieNativeRequestInit = {
+      magpieNativeSession: { hostId: initial.hostId, generation: 1 },
+    };
+    await expect(
+      h.transport.fetch("https://host.invalid/t3-local/api/assets/a", init),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(h.bridge.fetch).not.toHaveBeenCalled();
+    h.transport.dispose();
+  });
+  it("rejects cross-host, prefix escapes and JS credentials before calling native", async () => {
+    const h = harness();
+    for (const url of [
+      "https://other.invalid/t3-local/a",
+      "https://host.invalid/t3-cloud/a",
+      "https://host.invalid/t3-local/a?token=synthetic",
+      "https://host.invalid/t3-local/a%2fb",
+    ])
+      await expect(h.transport.fetch(url)).rejects.toThrow();
+    for (const name of ["authorization", "cookie", "dpop"])
+      await expect(
+        h.transport.fetch("https://host.invalid/t3-local/api/assets/a", {
+          headers: { [name]: "synthetic-private" },
+        }),
+      ).rejects.toThrow();
+    expect(h.bridge.fetch).not.toHaveBeenCalled();
+    h.transport.dispose();
+  });
+  it("cancels WSS and dictation and discards old generation events", async () => {
+    const h = harness();
+    const messages: string[] = [];
+    const words: string[] = [];
+    const socket = h.transport.createSocket(initial.wsUrl);
+    socket.addEventListener("message", (event) => messages.push(String(event.data)));
+    const request = h.bridge.wsOpen.mock.calls[0]![0];
+    h.emit("wsOpen", request);
+    expect(socket.readyState).toBe(1);
+    socket.send('{"_tag":"Ping"}');
+    expect(h.bridge.wsSend).toHaveBeenCalledWith(request.socketId, '{"_tag":"Ping"}', false);
+    socket.send(new Uint8Array([0, 1, 255]));
+    expect(h.bridge.wsSend).toHaveBeenCalledWith(request.socketId, "AAH/", true);
+    h.emit("wsMessage", { ...request, data: "current", isBinary: false });
+    h.transport.dictation.subscribe((event) => words.push(event.text ?? ""));
+    await h.transport.dictation.start("speech", "en-US");
+    h.emit("dictationEvent", {
+      requestId: "speech",
+      hostId: initial.hostId,
+      generation: 1,
+      type: "partial",
+      text: "current",
+    });
+    h.emit("hostStateChanged", { ...initial, generation: 2 });
+    h.emit("wsMessage", { ...request, data: "late", isBinary: false });
+    h.emit("dictationEvent", {
+      requestId: "speech",
+      hostId: initial.hostId,
+      generation: 1,
+      type: "final",
+      text: "late",
+    });
+    expect(messages).toEqual(["current"]);
+    expect(words).toEqual(["current"]);
+    expect(socket.readyState).toBe(3);
+    expect(h.bridge.wsClose).toHaveBeenCalled();
+    expect(h.bridge.dictationCancel).toHaveBeenCalledWith("speech");
+    h.transport.dispose();
+  });
+  it("routes file operations through native and cancels downloads", async () => {
+    const h = harness();
+    expect(
+      (await h.transport.download("https://host.invalid/t3-local/api/assets/a")).fileUri,
+    ).toMatch(/^file:/);
+    await h.transport.upload(
+      "https://host.invalid/t3-local/api/attachments/a",
+      "file:///temporary/upload",
+      { mimeType: "image/png" },
+    );
+    expect(h.bridge.uploadFromFile).toHaveBeenCalled();
+    const late = deferred<Awaited<ReturnType<MagpieOmniBridge["downloadToTempFile"]>>>();
+    h.bridge.downloadToTempFile.mockImplementation(() => late.promise);
+    const pending = h.transport.download("https://host.invalid/t3-local/api/assets/a");
+    await settle();
+    const rejected = expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    h.transport.dispose();
+    await rejected;
+    expect(h.bridge.cancelFetch).toHaveBeenCalled();
+  });
+  it("projects initial props onto the frozen allowlist", () => {
+    const value = magpieHostState({
+      ...initial,
+      token: "synthetic-private",
+      cookie: "synthetic-private",
+    } as MagpieHostInitialProps);
+    expect(JSON.stringify(value)).not.toMatch(/token|cookie|synthetic-private/);
+    expect(value).toEqual(initial);
+  });
+});
+
+it("invalidates immediately while a new host is being verified", async () => {
+  const h = harness();
+  const pending = h.transport.fetch("https://host.invalid/t3-local/api/assets/a");
+  const rejected = expect(pending).rejects.toMatchObject({ name: "AbortError" });
+  await settle();
+  h.emit("hostStateChanged", null);
+  await rejected;
+  expect(h.transport.isActive()).toBe(false);
+  await expect(
+    h.transport.fetch("https://host.invalid/t3-local/api/assets/b"),
+  ).rejects.toMatchObject({ name: "AbortError" });
+  h.emit("hostStateChanged", { ...initial, generation: 2 });
+  expect(h.transport.isActive()).toBe(true);
+  h.transport.dispose();
+});
+
+it("drops a native response with a stale generation even before any host event", async () => {
+  const h = harness();
+  const pending = h.transport.fetch("https://host.invalid/t3-local/api/assets/a");
+  const rejected = expect(pending).rejects.toMatchObject({ name: "AbortError" });
+  await settle();
+  const request = h.calls[0]!;
+  h.response.resolve({
+    requestId: request.requestId,
+    hostId: initial.hostId,
+    generation: 0,
+    status: 200,
+    headers: {},
+    bodyBase64: btoa("stale"),
+  });
+  await rejected;
+  h.transport.dispose();
+});
+it("cancels an upload when its host is invalidated", async () => {
+  const h = harness();
+  const late = deferred<Awaited<ReturnType<typeof h.bridge.uploadFromFile>>>();
+  h.bridge.uploadFromFile.mockImplementation(() => late.promise);
+  const pending = h.transport.upload(
+    "https://host.invalid/t3-local/api/attachments/a",
+    "file:///temporary/a",
+  );
+  const rejected = expect(pending).rejects.toMatchObject({ name: "AbortError" });
+  await settle();
+  h.emit("hostStateChanged", null);
+  await rejected;
+  expect(h.bridge.cancelFetch).toHaveBeenCalled();
+  h.transport.dispose();
+});

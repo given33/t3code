@@ -3,6 +3,7 @@ export interface DeviceHubAccess {
   readonly wsBase: string;
   readonly query: Readonly<Record<string, string>>;
   readonly credentials: boolean;
+  readonly nativeSession?: { readonly hostId: string; readonly generation: number };
 }
 
 export const withDeviceHubQuery = (url: string, access: DeviceHubAccess): string => {
