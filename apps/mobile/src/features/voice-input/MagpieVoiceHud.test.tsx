@@ -43,6 +43,17 @@ vi.mock("react-native", () => {
     TextInput: ({ value }: { value: string }) => <textarea readOnly value={value} />,
   };
 });
+vi.mock("expo-haptics", () => ({ selectionAsync: vi.fn(async () => {}) }));
+vi.mock("react-native-reanimated", () => ({
+  default: { View: ({ children }: { children?: ReactNode }) => <div>{children}</div> },
+  useSharedValue: (value: number) => ({ value }),
+  useAnimatedStyle: (read: () => object) => read(),
+  withRepeat: (value: unknown) => value,
+  withTiming: (value: unknown) => value,
+  withDelay: (_delay: number, value: unknown) => value,
+  cancelAnimation: vi.fn(),
+  useReducedMotion: () => true,
+}));
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 59, left: 0, right: 0, bottom: 34 }),
 }));
@@ -134,7 +145,7 @@ it("keeps one responder through level and partial updates and inserts without su
   await event("final", "spoken draft");
   expect(insert).toHaveBeenCalledWith("spoken draft", false);
 });
-it("opens right-wing editing before changing the composer draft", async () => {
+it("fills and focuses the composer for right-wing editing", async () => {
   await hold();
   await act(async () =>
     mocks.gesture.onPanResponderMove(null, {
@@ -148,12 +159,6 @@ it("opens right-wing editing before changing the composer draft", async () => {
   );
   await act(async () => mocks.gesture.onPanResponderRelease());
   await event("final", "edit this");
-  expect(insert).not.toHaveBeenCalled();
-  expect(element.querySelector("textarea")?.value).toBe("edit this");
-  const button = [...element.querySelectorAll("button")].find(
-    (item) => item.textContent === "Insert",
-  )!;
-  await act(async () => button.click());
   expect(insert).toHaveBeenCalledWith("edit this", true);
 });
 it("cancels recording on a thread or generation change and dismisses pending edits", async () => {
@@ -175,4 +180,38 @@ it("cancels the native recording and rejects its late final when disabled", asyn
   await act(async () => oldListener?.({ requestId, type: "final", text: "late text" }));
   expect(insert).not.toHaveBeenCalled();
   expect(element.querySelector("textarea")).toBeNull();
+});
+
+it("shows a centered permission notice that disappears after 2.8 seconds", async () => {
+  await hold();
+  await act(async () =>
+    listener?.({ requestId: adapter.start.mock.lastCall![0].requestId, type: "permissionReady" }),
+  );
+  expect(element.textContent).toContain("Microphone access is ready");
+  await act(async () => vi.advanceTimersByTimeAsync(2800));
+  expect(element.textContent).not.toContain("Microphone access is ready");
+  expect(adapter.stop).not.toHaveBeenCalled();
+});
+
+it("uses the inline microphone state without a separate cancel bar", async () => {
+  await act(async () => {
+    mocks.gesture.onPanResponderGrant();
+    mocks.gesture.onPanResponderRelease();
+  });
+  expect(adapter.start).toHaveBeenCalledOnce();
+  expect(element.textContent).not.toContain("Cancel");
+  expect(element.textContent).not.toContain("Listening");
+  await act(async () => {
+    mocks.gesture.onPanResponderGrant();
+    mocks.gesture.onPanResponderRelease();
+  });
+  await event("final", "inline draft");
+  expect(insert).toHaveBeenCalledWith("inline draft", false);
+});
+it("only shows the remaining recording time during the final ten seconds", async () => {
+  await hold();
+  await act(async () => vi.advanceTimersByTimeAsync(49_000));
+  expect(element.textContent).not.toContain("seconds left");
+  await act(async () => vi.advanceTimersByTimeAsync(1_000));
+  expect(element.textContent).toContain("10 seconds left");
 });

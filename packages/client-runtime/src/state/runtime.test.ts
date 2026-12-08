@@ -69,6 +69,8 @@ import {
   createRuntimeCommand,
   environmentSessionGenerationAtom,
   executeAtomQuery,
+  reportAtomCommandResult,
+  isMobilePermissionDeniedCause,
   type QueryAnswerHandler,
 } from "./runtime.ts";
 
@@ -2067,4 +2069,47 @@ describe("persisted environment queries", () => {
       expect(AsyncResult.getOrElse(registry.get(harness.atom), () => null)).toBe("cached");
     }),
   );
+});
+
+describe("mobile policy defect reporting", () => {
+  it("silences pure permission failures without hiding mixed failures", () => {
+    const reporter = { error: vi.fn(), warn: vi.fn() };
+    const denied = Cause.fail("Mobile permission denied");
+    reportAtomCommandResult(AsyncResult.failure(denied), {}, reporter);
+    reportAtomCommandResult(AsyncResult.failure(Cause.combine(denied, denied)), {}, reporter);
+    reportAtomCommandResult(
+      AsyncResult.failure(Cause.fail(new Error("Mobile permission denied"))),
+      {},
+      reporter,
+    );
+    expect(reporter.warn).not.toHaveBeenCalled();
+    reportAtomCommandResult(
+      AsyncResult.failure(Cause.combine(denied, Cause.fail("real failure"))),
+      {},
+      reporter,
+    );
+    expect(reporter.warn).toHaveBeenCalledOnce();
+  });
+  it("silences only pure policy defects and still reports real or mixed failures", () => {
+    const reporter = { error: vi.fn(), warn: vi.fn() };
+    const denied = Cause.die("Mobile permission denied");
+    for (const cause of [denied, Cause.combine(denied, denied)]) {
+      expect(isMobilePermissionDeniedCause(cause)).toBe(true);
+      reportAtomCommandResult(AsyncResult.failure(cause), { reportFailure: false }, reporter);
+    }
+    expect(reporter.error).not.toHaveBeenCalled();
+    for (const cause of [
+      Cause.die(new Error("unexpected")),
+      Cause.combine(denied, Cause.die(new Error("unexpected"))),
+      Cause.combine(denied, Cause.fail("real failure")),
+      Cause.die(new Error("Mobile permission denied")),
+    ]) {
+      expect(isMobilePermissionDeniedCause(cause)).toBe(false);
+      reportAtomCommandResult(AsyncResult.failure(cause), { reportFailure: false }, reporter);
+    }
+    expect(reporter.error).toHaveBeenCalledTimes(4);
+    expect(reporter.warn).not.toHaveBeenCalled();
+    reportAtomCommandResult(AsyncResult.failure(Cause.fail("expected failure")), {}, reporter);
+    expect(reporter.warn).toHaveBeenCalledTimes(1);
+  });
 });

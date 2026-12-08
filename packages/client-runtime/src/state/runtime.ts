@@ -500,12 +500,30 @@ export function createRuntimeCommand<R, ER, W, A, E>(
   };
 }
 
+export function isMobilePermissionDeniedCause(cause: Cause.Cause<unknown>): boolean {
+  return (
+    cause.reasons.length > 0 &&
+    cause.reasons.every(
+      (reason) =>
+        (Cause.isDieReason(reason) && reason.defect === "Mobile permission denied") ||
+        (Cause.isFailReason(reason) &&
+          (reason.error === "Mobile permission denied" ||
+            (reason.error instanceof Error &&
+              reason.error.message === "Mobile permission denied"))),
+    )
+  );
+}
+
 export function reportAtomCommandResult(
   result: AtomCommandResult<unknown, unknown>,
   options: AtomCommandOptions = {},
   reporter: AtomCommandReporter = console,
 ): void {
-  if (AsyncResult.isSuccess(result) || Cause.hasInterruptsOnly(result.cause)) {
+  if (
+    AsyncResult.isSuccess(result) ||
+    Cause.hasInterruptsOnly(result.cause) ||
+    isMobilePermissionDeniedCause(result.cause)
+  ) {
     return;
   }
 

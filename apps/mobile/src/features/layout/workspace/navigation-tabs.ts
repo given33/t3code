@@ -1,3 +1,4 @@
+import { useMagpieEmbed } from "../../threads/MagpieEmbedContext";
 import { useAtomValue } from "@effect/atom-react";
 import { msg } from "gt-react-native";
 import { AsyncResult } from "effect/reactivity";
@@ -39,18 +40,21 @@ export function useNavigationTabOrder() {
   const saved = AsyncResult.isSuccess(preferences)
     ? preferences.value.navigationTabOrder
     : undefined;
-  return resolveWorkspaceTabOrder(saved);
+  const embedded = useMagpieEmbed().embeddedMode === "magpie-omni";
+  return resolveWorkspaceTabOrder(saved, embedded);
 }
 
 export function useHiddenNavigationTabs() {
+  const embedded = useMagpieEmbed().embeddedMode === "magpie-omni";
   const preferences = useAtomValue(mobilePreferencesAtom);
   const selected = useWorkspaceTabs()?.state.selectedTab ?? "threads";
   const saved = AsyncResult.isSuccess(preferences) ? preferences.value : undefined;
   return [
+    ...(embedded ? ["usage" as const] : []),
     ...(navigationCustomizationAvailable()
       ? resolveHiddenNavigationTabs(saved?.hiddenNavigationTabs)
       : []),
-    sharedSlotAbsentee(selected, saved?.sharedSlotTab),
+    ...(embedded ? [] : [sharedSlotAbsentee(selected, saved?.sharedSlotTab)]),
   ];
 }
 

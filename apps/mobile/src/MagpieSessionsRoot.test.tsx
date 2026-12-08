@@ -9,17 +9,45 @@ import type {
 const native = vi.hoisted(() => ({ bridge: null as MagpieOmniBridge | null }));
 vi.mock("./native/magpieBridge", () => ({ getMagpieOmniBridge: () => native.bridge }));
 vi.mock("../global.css", () => ({}));
+vi.mock("gt-react-native", () => {
+  const outsideProvider = () => {
+    throw new Error("GTContext was accessed outside of a <GTProvider>");
+  };
+  return {
+    msg: (text: string) => text,
+    T: outsideProvider,
+    useGT: outsideProvider,
+    useMessages: outsideProvider,
+    useLocale: outsideProvider,
+  };
+});
+vi.mock("./i18n/messages", () => ({ m: (text: string) => text }));
 vi.mock("react-native", () => ({
+  Pressable: ({
+    children,
+    onPress,
+    accessibilityLabel,
+  }: {
+    children?: ReactNode;
+    onPress: () => void;
+    accessibilityLabel: string;
+  }) => (
+    <button aria-label={accessibilityLabel} onClick={onPress}>
+      {children}
+    </button>
+  ),
   View: ({
     children,
     style,
     testID,
+    accessibilityRole,
   }: {
     children?: ReactNode;
     style?: object;
     testID?: string;
+    accessibilityRole?: "progressbar";
   }) => (
-    <div data-testid={testID} data-style={JSON.stringify(style)}>
+    <div data-testid={testID} data-style={JSON.stringify(style)} role={accessibilityRole}>
       {children}
     </div>
   ),
@@ -40,6 +68,7 @@ vi.mock("./native/native-layout-metrics", () => ({
 }));
 import MagpieSessionsRoot, {
   configureMagpieSessionsRoot,
+  useMagpieHostInitialProps,
   type MagpieSessionsSession,
 } from "./MagpieSessionsRoot";
 import { createMagpieNativeTransport } from "./connection/magpieNativeTransport";
@@ -62,6 +91,7 @@ const host: MagpieHostInitialProps = {
 function harness() {
   const listeners = new Map<keyof MagpieBridgeEvents, Set<(event: unknown) => void>>();
   const bridge = {
+    prepareWebSurface: vi.fn(async () => ({ url: "http://127.0.0.1:1234/__magpie_enter/fixture" })),
     getHostState: vi.fn(async (): Promise<MagpieHostInitialProps | null> => host),
     fetch: vi.fn(async (request) => ({ ...request, status: 200, headers: {}, bodyBase64: "" })),
     cancelFetch: vi.fn(async () => {}),
@@ -117,7 +147,7 @@ afterEach(async () => {
   native.bridge = null;
 });
 describe("Magpie embedded root host gate", () => {
-  it("waits for verified native state, consumes the inset once, immediately disposes on null and recreates only a newer generation", async () => {
+  it("opens from validated native props before the bridge reply, consumes the inset once, immediately disposes on null and recreates only a newer generation", async () => {
     const h = harness();
     native.bridge = h.bridge;
     let resolve!: (value: MagpieHostInitialProps | null) => void;
@@ -155,22 +185,28 @@ describe("Magpie embedded root host gate", () => {
         </MagpieEmbedProvider>
       ),
     });
-    await act(async () => root.render(<MagpieSessionsRoot {...host} />));
-    expect(element.querySelector('[data-testid="magpie-sessions-connecting"]')).not.toBeNull();
-    expect(created).toHaveLength(0);
-    await act(async () => resolve(host));
+    await expect(
+      act(async () => root.render(<MagpieSessionsRoot {...host} />)),
+    ).resolves.not.toThrow();
+    expect(element.querySelector('[data-testid="magpie-sessions-connecting"]')).toBeNull();
     expect(element.textContent).toContain("host:1:inset=49");
+    expect(created).toHaveLength(1);
+    await act(async () => resolve(host));
+    expect(created).toHaveLength(1);
     expect(
       JSON.parse(
         element.querySelector('[data-testid="magpie-sessions-frame"]')!.getAttribute("data-style")!,
       ),
     ).toEqual({ flex: 1 });
-    await act(async () => {
-      h.emit("hostStateChanged", null);
-      expect(created[0]!.dispose).toHaveBeenCalledOnce();
-      expect(created[0]!.transport.isActive()).toBe(false);
-    });
+    await expect(
+      act(async () => {
+        h.emit("hostStateChanged", null);
+        expect(created[0]!.dispose).toHaveBeenCalledOnce();
+        expect(created[0]!.transport.isActive()).toBe(false);
+      }),
+    ).resolves.not.toThrow();
     expect(element.textContent).not.toContain("host:1");
+    expect(element.querySelector('[role="progressbar"]')?.textContent).toBe("Connecting…");
     expect(element.querySelector('[data-testid="magpie-sessions-connecting"]')).not.toBeNull();
     await act(async () => h.emit("hostStateChanged", host));
     expect(created).toHaveLength(1);
@@ -198,7 +234,7 @@ describe("Magpie embedded root host gate", () => {
       h.emit("hostStateChanged", null);
       resolve(host);
     });
-    expect(createSession).not.toHaveBeenCalled();
+    expect(createSession).toHaveBeenCalledOnce();
     expect(element.textContent).not.toContain("old host");
   });
   it("rejects an invalid host before opening any transport", async () => {
@@ -207,9 +243,103 @@ describe("Magpie embedded root host gate", () => {
     h.bridge.getHostState.mockResolvedValue({ ...host, httpBaseUrl: "http://host.invalid" });
     const createSession = vi.fn(() => ({ dispose() {} }));
     configureMagpieSessionsRoot({ createSession, Sessions: () => <span>invalid</span> });
-    await act(async () => root.render(<MagpieSessionsRoot {...host} />));
+    await act(async () =>
+      root.render(<MagpieSessionsRoot {...host} httpBaseUrl="http://host.invalid" />),
+    );
     expect(createSession).not.toHaveBeenCalled();
     expect(element.querySelector('[data-testid="magpie-sessions-connecting"]')).not.toBeNull();
+  });
+  it("retires a provisional session when the first native snapshot has a different identity", async () => {
+    const h = harness();
+    native.bridge = h.bridge;
+    const createSession = vi.fn(() => ({ dispose: vi.fn() }));
+    configureMagpieSessionsRoot({
+      createSession,
+      Sessions: ({ host }) => <span>{host.hostId}</span>,
+    });
+    await act(async () => root.render(<MagpieSessionsRoot {...host} hostId="previous" />));
+    expect(createSession).toHaveBeenCalledTimes(2);
+    expect(createSession.mock.results[0]!.value?.dispose).toHaveBeenCalledOnce();
+    expect(element.textContent).toBe(host.hostId);
+  });
+  it("applies updated UIKit inset and color scheme props without recreating the verified session", async () => {
+    const h = harness();
+    native.bridge = h.bridge;
+    const nativeHost = { ...host, bottomTabInset: 0, colorScheme: undefined };
+    h.bridge.getHostState.mockResolvedValue(nativeHost);
+    const createSession = vi.fn((bridge: MagpieOmniBridge, next: MagpieHostInitialProps) => ({
+      dispose: vi.fn(),
+      next,
+    }));
+    function Content() {
+      const embed = useMagpieEmbed();
+      const currentHost = useMagpieHostInitialProps();
+      return (
+        <span>
+          inset={embed.bottomTabInset}|scheme={currentHost.colorScheme ?? "none"}|host=
+          {currentHost.hostId}
+        </span>
+      );
+    }
+    configureMagpieSessionsRoot({
+      createSession,
+      Sessions: ({ host: currentHost, session }) => (
+        <MagpieEmbedProvider
+          value={{ embeddedMode: "magpie-omni", bottomTabInset: currentHost.bottomTabInset }}
+        >
+          <Content />
+          <span data-testid="session-identity">
+            {session === createSession.mock.results[0]?.value ? "same" : "changed"}
+          </span>
+        </MagpieEmbedProvider>
+      ),
+    });
+    await act(async () => root.render(<MagpieSessionsRoot {...host} bottomTabInset={0} />));
+    expect(element.textContent).toContain("inset=0|scheme=none|host=host");
+    await act(async () =>
+      root.render(<MagpieSessionsRoot {...host} bottomTabInset={83} colorScheme="dark" />),
+    );
+    expect(element.textContent).toContain("inset=83|scheme=dark|host=host");
+    expect(element.textContent).toContain("same");
+    expect(createSession).toHaveBeenCalledOnce();
+    expect(createSession.mock.results[0]?.value?.dispose).not.toHaveBeenCalled();
+  });
+  it("keeps verified host identity when presentation props contain network or generation values", async () => {
+    const h = harness();
+    native.bridge = h.bridge;
+    const createSession = vi.fn((bridge: MagpieOmniBridge, next: MagpieHostInitialProps) => ({
+      dispose: vi.fn(),
+      next,
+    }));
+    configureMagpieSessionsRoot({
+      createSession,
+      Sessions: ({ host: currentHost }) => (
+        <span>
+          {currentHost.hostId}:{currentHost.generation}:{currentHost.httpBaseUrl}
+        </span>
+      ),
+    });
+    await act(async () => root.render(<MagpieSessionsRoot {...host} />));
+    const malicious = {
+      ...host,
+      hostId: "attacker",
+      generation: 999,
+      httpBaseUrl: "https://attacker.invalid/",
+      wsUrl: "wss://attacker.invalid/ws",
+    };
+    await act(async () => root.render(<MagpieSessionsRoot {...malicious} />));
+    expect(createSession).toHaveBeenCalledOnce();
+    expect(createSession).toHaveBeenCalledWith(
+      h.bridge,
+      expect.objectContaining({
+        hostId: host.hostId,
+        generation: host.generation,
+        httpBaseUrl: host.httpBaseUrl,
+        wsUrl: host.wsUrl,
+      }),
+    );
+    expect(element.textContent).toContain(`${host.hostId}:${host.generation}:${host.httpBaseUrl}`);
+    expect(element.textContent).not.toContain("attacker");
   });
 });
 it("adapts dictation code to error, forwards calls and detaches the native subscription", async () => {
@@ -294,4 +424,34 @@ it("materializes protected URLs via native download, rejects other origins and r
   await expect(
     localizeMagpieAssetUrl("https://host.invalid/t3-local/api/assets/image"),
   ).rejects.toThrow("unavailable");
+});
+
+it("recovers a render exception without needing the locale provider and disposes the failed session", async () => {
+  const h = harness();
+  native.bridge = h.bridge;
+  let broken = true;
+  const disposed = vi.fn();
+  configureMagpieSessionsRoot({
+    createSession: () => ({ dispose: disposed }),
+    Sessions: () => {
+      if (broken) throw new Error("test render failed");
+      return <span>recovered session</span>;
+    },
+  });
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    await act(async () => root.render(<MagpieSessionsRoot {...host} />));
+    expect(element.querySelector('[data-testid="magpie-sessions-recovery"]')).not.toBeNull();
+    broken = false;
+    await act(async () =>
+      element.querySelector<HTMLButtonElement>('[aria-label="Try again"]')!.click(),
+    );
+    expect(element.textContent).toContain("recovered session");
+    expect(element.querySelector('[data-testid="magpie-sessions-recovery"]')).toBeNull();
+    await act(async () => root.unmount());
+    expect(disposed).toHaveBeenCalled();
+    root = createRoot(element);
+  } finally {
+    logged.mockRestore();
+  }
 });

@@ -29,6 +29,8 @@ export interface MagpieEmbedConfig {
   onNotifyFirstPaint?: () => void;
 }
 
+export const MagpieBottomInsetHandledContext = createContext(false);
+
 const standalone: MagpieEmbedConfig = { embeddedMode: "standalone", bottomTabInset: 0 };
 const MagpieEmbedContext = createContext<MagpieEmbedConfig>(standalone);
 

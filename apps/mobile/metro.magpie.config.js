@@ -1,4 +1,6 @@
-﻿const path = require("node:path");
+﻿const fs = require("node:fs");
+const path = require("node:path");
+const { withUniwindConfig } = require("uniwind/metro");
 
 const forbiddenPackages = [
   "expo-widgets",
@@ -57,11 +59,51 @@ const replacements = new Map(
 );
 const generatedModules = new Map(
   [
-    ["@t3tools/mobile-third-party-licenses", "third-party-licenses"],
+    ["@t3tools/mobile-third-party-licenses", "third-party-licenses-magpie"],
     ["@t3tools/mobile-device-stream", "device-stream"],
     ["@t3tools/mobile-preview-stream", "preview-stream"],
   ].map(([name, directory]) => [name, path.join(__dirname, ".generated", directory, "index.js")]),
 );
+
+async function writeFileIfChanged(filePath, contents) {
+  try {
+    if ((await fs.promises.readFile(filePath, "utf8")) === contents) return;
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+  }
+  await fs.promises.writeFile(filePath, contents, "utf8");
+}
+
+async function generateMagpieThirdPartyLicenses() {
+  const source = await fs.promises.readFile(
+    path.join(__dirname, ".generated", "third-party-licenses", "index.js"),
+    "utf8",
+  );
+  const manifest = JSON.parse(source.replace(/^module\.exports = /, "").replace(/;\s*$/, ""));
+  const entries = manifest.entries.filter(
+    ({ name }) =>
+      !name.startsWith("@clerk/") &&
+      !forbiddenPackages.some((pkg) => name === pkg || name.startsWith(`${pkg}/`)),
+  );
+  const serialized = JSON.stringify({ ...manifest, entries });
+  if (/@clerk/i.test(serialized)) {
+    throw new Error("[Magpie bundle] Clerk reference remains in third-party licenses");
+  }
+  const directory = path.join(__dirname, ".generated", "third-party-licenses-magpie");
+  await fs.promises.mkdir(directory, { recursive: true });
+  await Promise.all([
+    writeFileIfChanged(path.join(directory, "index.js"), `module.exports = ${serialized};\n`),
+    writeFileIfChanged(path.join(directory, "package.json"), '{"main":"index.js"}\n'),
+  ]);
+}
+
+function uniwindPaths() {
+  const fromCwd = (name) => {
+    const relative = path.relative(process.cwd(), path.join(__dirname, name));
+    return relative.startsWith(".") ? relative : `./${relative}`;
+  };
+  return { cssEntryFile: fromCwd("global.css"), dtsFile: fromCwd("uniwind-types.d.ts") };
+}
 
 function withMagpieIsolation(config) {
   const previousResolve = config.resolver?.resolveRequest;
@@ -69,6 +111,12 @@ function withMagpieIsolation(config) {
   return {
     ...config,
     projectRoot,
+    transformer: config.transformer?.uniwind
+      ? {
+          ...config.transformer,
+          uniwind: { ...config.transformer.uniwind, ...uniwindPaths() },
+        }
+      : config.transformer,
     server: { ...config.server, unstable_serverRoot: projectRoot },
     resolver: {
       ...config.resolver,
@@ -96,6 +144,12 @@ function withMagpieIsolation(config) {
   };
 }
 
+// Uniwind's lazy graph hook captures its first CSS path before official async preparation.
+withUniwindConfig({ projectRoot: __dirname }, uniwindPaths());
+
 // Keep the official license, nested WebView and Uniwind preparation. Generated
 // package aliases resolve directly to the prepared scripts for the isolated app.
-module.exports = Promise.resolve(require("./metro.config.js")).then(withMagpieIsolation);
+module.exports = Promise.resolve(require("./metro.config.js")).then(async (config) => {
+  await generateMagpieThirdPartyLicenses();
+  return withMagpieIsolation(config);
+});

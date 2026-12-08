@@ -32,16 +32,27 @@ export function getThreadListV2RowAppearance(
   theme: MobileThemeVariables,
   sidebarPane: boolean,
   selected: boolean,
+  drawer = false,
+  card = true,
 ) {
-  const selectedBackgroundColor = theme["--color-thread-selected"];
+  const rowStyle = THREAD_LIST_V2_SIDEBAR_ROW_STYLE;
+  const selectedBackgroundColor = theme[drawer ? "--color-card" : "--color-thread-selected"];
   const style: ViewStyle | undefined = sidebarPane
     ? {
-        backgroundColor: selected ? selectedBackgroundColor : theme["--color-drawer"],
-        borderRadius: THREAD_LIST_V2_SIDEBAR_ROW_STYLE.borderRadius,
+        backgroundColor: selected
+          ? selectedBackgroundColor
+          : drawer
+            ? "transparent"
+            : theme["--color-drawer"],
+        borderRadius: rowStyle.borderRadius,
       }
     : undefined;
   const swipeContainerStyle: ViewStyle | undefined = sidebarPane
-    ? THREAD_LIST_V2_SIDEBAR_ROW_CONTAINER_STYLE
+    ? {
+        ...THREAD_LIST_V2_SIDEBAR_ROW_CONTAINER_STYLE,
+        borderRadius: rowStyle.borderRadius,
+        ...(drawer && card && { marginVertical: 2 }),
+      }
     : undefined;
 
   return {
@@ -62,7 +73,13 @@ export function getThreadListV2RowAppearance(
       ? "accent-drawer-foreground-muted"
       : "accent-foreground-tertiary",
     style,
-    cardStyle: sidebarPane ? { ...style, ...THREAD_LIST_V2_SIDEBAR_ROW_STYLE } : undefined,
+    cardStyle: sidebarPane
+      ? {
+          ...style,
+          ...rowStyle,
+          ...(drawer && selected && { borderWidth: 1, borderColor: theme["--color-border"] }),
+        }
+      : undefined,
     swipeContainerStyle,
     swipeBackgroundColor: theme[sidebarPane ? "--color-drawer" : "--color-screen"],
     providerIconSurfaceColor: sidebarPane
@@ -71,4 +88,40 @@ export function getThreadListV2RowAppearance(
         : theme["--color-drawer"]
       : theme["--color-screen"],
   };
+}
+
+export function threadListV2ProviderPlacement(
+  drawer: boolean,
+  metadata: {
+    readonly rawStatus: string;
+    readonly lastError?: string | null;
+    readonly environmentLabel?: string | null;
+    readonly hasPullRequest: boolean;
+    readonly hasSearchMatch: boolean;
+  },
+) {
+  const hasError =
+    (metadata.rawStatus === "failed" || metadata.rawStatus === "limited") &&
+    Boolean(metadata.lastError);
+  return drawer &&
+    !hasError &&
+    !metadata.environmentLabel &&
+    !metadata.hasPullRequest &&
+    !metadata.hasSearchMatch
+    ? "title"
+    : "metadata";
+}
+
+export function threadListV2EnvironmentLabel(
+  drawer: boolean,
+  connections: Readonly<Record<string, { environmentLabel?: string | null }>>,
+  environments: ReadonlyArray<{ environmentId: string; label: string }>,
+  id: string,
+) {
+  if (!drawer && Object.keys(connections).length <= 1) return null;
+  return (
+    connections[id]?.environmentLabel ??
+    (drawer ? environments.find((env) => env.environmentId === id)?.label : null) ??
+    null
+  );
 }

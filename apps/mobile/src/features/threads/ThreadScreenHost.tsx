@@ -1,6 +1,8 @@
+import { MagpieThreadDetailsWebView } from "./MagpieThreadDetailsWebView";
 import {
   createContext,
   useContext,
+  useEffect,
   useLayoutEffect,
   useState,
   useSyncExternalStore,
@@ -8,12 +10,28 @@ import {
 } from "react";
 import { View } from "react-native";
 
+import { MagpieBottomInsetHandledContext, useMagpieEmbed } from "./MagpieEmbedContext";
+import { useMagpieCanvasColor } from "./magpieTheme";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { ThreadDetailScreen, type ThreadDetailScreenProps } from "./ThreadDetailScreen";
 
+type RetainedDetails = React.ComponentProps<typeof MagpieThreadDetailsWebView>;
+
 type ThreadScreenContent =
-  | { readonly props: ThreadDetailScreenProps; readonly header?: ReactNode }
-  | { readonly fallback: ReactNode; readonly header?: ReactNode };
+  | {
+      readonly props: ThreadDetailScreenProps;
+      readonly header?: ReactNode;
+      readonly footer?: ReactNode;
+      readonly overlay?: ReactNode;
+      readonly details?: RetainedDetails;
+    }
+  | {
+      readonly fallback: ReactNode;
+      readonly header?: ReactNode;
+      readonly footer?: ReactNode;
+      readonly overlay?: ReactNode;
+      readonly details?: RetainedDetails;
+    };
 
 type Handler = (...args: never[]) => unknown;
 
@@ -68,9 +86,24 @@ function createThreadScreenStore() {
         ) as unknown as ThreadDetailScreenProps;
         const sameProps = shown !== null && shallowEqual(shown.props, props);
         // Unchanged props keep their identity, so only the header re-renders when it alone changed.
-        if (sameProps && shown.header === content.header) return;
-        next = { props: sameProps ? shown.props : props, header: content.header };
+        if (
+          sameProps &&
+          shown.header === content.header &&
+          shown.footer === content.footer &&
+          shown.overlay === content.overlay &&
+          shown.details === content.details
+        )
+          return;
+        next = {
+          props: sameProps ? shown.props : props,
+          header: content.header,
+          footer: content.footer,
+          overlay: content.overlay,
+          details: content.details,
+        };
       }
+      if (!content.details && current?.details)
+        next = { ...next, details: { ...current.details, visible: false } };
       current = next;
       for (const listener of listeners) listener();
     },
@@ -111,31 +144,67 @@ function shallowEqual(previous: object, next: object): boolean {
 
 const ThreadScreenContext = createContext<ReturnType<typeof createThreadScreenStore> | null>(null);
 
-function ThreadScreenOutlet() {
+function ThreadScreenOutlet({ allowDetails }: { readonly allowDetails: boolean }) {
   const store = useContext(ThreadScreenContext)!;
   const content = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const embed = useMagpieEmbed();
+  const inheritedBottomInsetHandled = useContext(MagpieBottomInsetHandledContext);
+  const hostKey = `${embed.hostId}:${embed.generation}`;
+  const [mountedDetailsHost, setMountedDetailsHost] = useState<string | null>(null);
+  if (allowDetails && content?.details?.visible && mountedDetailsHost !== hostKey)
+    setMountedDetailsHost(hostKey);
+  const screenProps = content && "props" in content ? content.props : null;
+  const detailsEnvironmentId = content?.details?.environmentId;
+  const detailsThreadId = content?.details?.threadId;
+  const canPrewarm = allowDetails && embed.embeddedMode === "magpie-omni" && screenProps !== null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Warm the retained native surface only after the primary thread has had time to paint.
+  useEffect(() => {
+    if (!canPrewarm || !detailsEnvironmentId || !detailsThreadId || mountedDetailsHost === hostKey)
+      return;
+    const timer = setTimeout(() => setMountedDetailsHost(hostKey), 50);
+    return () => clearTimeout(timer);
+  }, [canPrewarm, detailsEnvironmentId, detailsThreadId, hostKey, mountedDetailsHost]);
   if (content === null) return null;
-  const screenProps = "props" in content ? content.props : null;
   const fallback = "fallback" in content ? content.fallback : null;
   return (
     <>
       {content.header}
-      <ScreenContent surface="canvas">
-        {screenProps === null ? fallback : <ThreadDetailScreen {...screenProps} />}
-      </ScreenContent>
+      <MagpieBottomInsetHandledContext
+        value={inheritedBottomInsetHandled || Boolean(content.footer)}
+      >
+        <ScreenContent surface="canvas">
+          {screenProps === null ? fallback : <ThreadDetailScreen {...screenProps} />}
+        </ScreenContent>
+      </MagpieBottomInsetHandledContext>
+      {content.footer}
+      {allowDetails && content.details && mountedDetailsHost === hostKey ? (
+        <MagpieThreadDetailsWebView {...content.details} />
+      ) : null}
+      {content.overlay}
     </>
   );
 }
 
 // Controllers can change from draft to live without replacing the native screen,
 // the keyboard host, or the editor. Publish before paint to avoid an intermediate frame.
-export function ThreadScreenHost({ children }: { readonly children: ReactNode }) {
+export function ThreadScreenHost({
+  children,
+  allowDetails = true,
+}: {
+  readonly children: ReactNode;
+  readonly allowDetails?: boolean;
+}) {
   const [store] = useState(createThreadScreenStore);
+  const embedded = useMagpieEmbed().embeddedMode === "magpie-omni";
+  const canvas = useMagpieCanvasColor();
   return (
     <ThreadScreenContext.Provider value={store}>
       {children}
-      <View className="flex-1 bg-screen android:bg-header">
-        <ThreadScreenOutlet />
+      <View
+        className={embedded ? "flex-1" : "flex-1 bg-screen android:bg-header"}
+        style={embedded ? { backgroundColor: canvas } : undefined}
+      >
+        <ThreadScreenOutlet allowDetails={allowDetails} />
       </View>
     </ThreadScreenContext.Provider>
   );
@@ -144,12 +213,20 @@ export function ThreadScreenHost({ children }: { readonly children: ReactNode })
 /** Handler props reach the screen as stable functions; call them from handlers and effects only. */
 export function ThreadScreenBinding({
   header,
+  footer,
+  overlay,
+  details,
   ...props
-}: ThreadDetailScreenProps & { readonly header?: ReactNode }) {
+}: ThreadDetailScreenProps & {
+  readonly header?: ReactNode;
+  readonly footer?: ReactNode;
+  readonly overlay?: ReactNode;
+  readonly details?: RetainedDetails;
+}) {
   const store = useContext(ThreadScreenContext)!;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes the route's thread screen props to the external store the outlet reads
   useLayoutEffect(() => {
-    store.publish({ props, header });
+    store.publish({ props, header, footer, overlay, details });
   });
   return null;
 }

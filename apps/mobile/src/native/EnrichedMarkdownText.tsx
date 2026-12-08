@@ -1,3 +1,4 @@
+import { useMagpieEmbed } from "../features/threads/MagpieEmbedContext";
 import { FONT_FAMILIES } from "../lib/fontFamilies";
 import { markdownTables, serializeMarkdownTable } from "../features/threads/markdownTableClipboard";
 import { Pressable } from "react-native";
@@ -238,7 +239,24 @@ function codeBlockElement(
   return undefined;
 }
 
-export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
+export function MobileEnrichedMarkdownText(input: SelectableMarkdownTextProps) {
+  const embedded = useMagpieEmbed().embeddedMode === "magpie-omni";
+  const { themeAppearance: appearance } = useAppearancePreferences();
+  const textStyle = useMemo(
+    () =>
+      embedded
+        ? {
+            ...input.textStyle,
+            color: appearance === "dark" ? "#E5E5E5" : "#262626",
+            strongColor: appearance === "dark" ? "#FAFAFA" : "#171717",
+            mutedColor: appearance === "dark" ? "#A3A3A3" : "#737373",
+            linkColor: appearance === "dark" ? "#A3A3A3" : "#525252",
+            fileTextColor: appearance === "dark" ? "#D4D4D4" : "#404040",
+          }
+        : input.textStyle,
+    [input.textStyle, embedded, appearance],
+  );
+  const props = { ...input, textStyle };
   const { renderImage, resolveImageSource, fileEmbedLabel } = props;
   const gt = useGT();
   const { themeAppearance, mathRenderingEnabled } = useAppearancePreferences();

@@ -3,6 +3,8 @@ import { createContext, use } from "react";
 
 import { resolveMobileSideThreadPresentation } from "@t3tools/client-runtime/side-thread";
 
+import { useMagpieEmbed } from "./MagpieEmbedContext";
+
 import { useWorkspacePaneState } from "../layout/AdaptiveWorkspaceLayout";
 
 export type ThreadInspectorMode = "route" | "git" | "files" | "preview";
@@ -30,10 +32,25 @@ export function useOpenThreadInspector() {
   const navigation = useNavigation();
   const { fileInspector } = useWorkspacePaneState();
   const openInInspector = use(ThreadInspectorNavigationContext);
+  const embed = useMagpieEmbed();
   return (
     source: { readonly environmentId: string; readonly threadId: string },
     target: ThreadInspectorTarget,
   ) => {
+    if (
+      embed.embeddedMode === "magpie-omni" &&
+      target.type === "thread" &&
+      target.environmentId === source.environmentId
+    ) {
+      if (openInInspector) openInInspector(target);
+      else {
+        if (!isNearestThreadRoute(navigation.getState(), source)) return false;
+        navigation.dispatch(
+          StackActions.popTo("Thread", { ...source, inspector: target }, { merge: true }),
+        );
+      }
+      return true;
+    }
     const presentation = resolveMobileSideThreadPresentation({
       inspectorAvailable: fileInspector.supported,
     });

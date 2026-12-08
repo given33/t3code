@@ -151,7 +151,10 @@ export function settingsLinkPage() {
  */
 export async function launchWorkspaceURL(embed?: MagpieEmbedConfig): Promise<string | null> {
   if (!REMEMBERS) return null;
-  const metrics = firstNativeLayoutMetrics(NATIVE_METRICS_TIMEOUT_MS);
+  const metrics =
+    embed?.embeddedMode === "magpie-omni"
+      ? null
+      : firstNativeLayoutMetrics(NATIVE_METRICS_TIMEOUT_MS);
   await hydrateWorkspaceSelections();
   const remembered = selections.threads;
   const thread =
@@ -176,8 +179,10 @@ export async function launchWorkspaceURL(embed?: MagpieEmbedConfig): Promise<str
     !workspaceSelectionCheck.thread(thread)
   )
     return null;
+  const threadPath = `threads/${encodeURIComponent(thread.environmentId)}/${encodeURIComponent(thread.threadId)}`;
+  if (embed?.embeddedMode === "magpie-omni") return `magpieomni:///${threadPath}`;
   // createURL runs encodeURI over its path, which would encode each segment a second time.
-  return `${Linking.createURL("/")}threads/${encodeURIComponent(thread.environmentId)}/${encodeURIComponent(thread.threadId)}`;
+  return `${Linking.createURL("/")}${threadPath}`;
 }
 
 /** Whether the workspace shows its first detail page, directly above its list. */

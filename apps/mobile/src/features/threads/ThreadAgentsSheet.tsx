@@ -33,6 +33,7 @@ import { NATIVE_GLASS_SHEET_BG_CLASS } from "../../native/sheet-surface";
 import { subagentThreadTarget, type SubagentThreadTarget } from "./threadAgentsPresentation";
 import { useLinkedThreadReach } from "../../state/linkedThread";
 
+import { useMagpieEmbed } from "./MagpieEmbedContext";
 import { useOpenThreadInspector } from "./thread-inspector-navigation";
 import { useOpenLinkedThreadRead } from "./useOpenLinkedThread";
 
@@ -53,6 +54,7 @@ export function useThreadTurnSubagents(target: AgentsTarget | null): ThreadTurnS
 export function ThreadAgentsSheet({ route }: StaticScreenProps<AgentsTarget>) {
   const target = route.params;
   const navigation = useNavigation();
+  const embed = useMagpieEmbed();
   const openInspector = useOpenThreadInspector();
   const openLinkedRead = useOpenLinkedThreadRead();
   const insets = useSafeAreaInsets();
@@ -86,6 +88,24 @@ export function ThreadAgentsSheet({ route }: StaticScreenProps<AgentsTarget>) {
       })
     )
       return;
+    if (embed.embeddedMode === "magpie-omni" && child.environmentId === target.environmentId) {
+      // The parent route consumes this target into its RN pane after the sheet closes.
+      navigation.dispatch(
+        StackActions.popTo(
+          "Thread",
+          {
+            ...target,
+            inspector: {
+              type: "thread",
+              environmentId: child.environmentId,
+              threadId: child.threadId,
+            },
+          },
+          { merge: true },
+        ),
+      );
+      return;
+    }
     // Replace this leaf sheet so the child enters the workspace stack expected by Home's Back button.
     navigation.dispatch(
       StackActions.replace("Thread", {

@@ -1,3 +1,4 @@
+import { useMagpieEmbed } from "../features/threads/MagpieEmbedContext";
 import { modelChipIcon } from "../lib/contextChipIconSource";
 import { useMemo } from "react";
 import {
@@ -120,6 +121,7 @@ export function useEnrichedLinkVariants(
   fileHrefs: ReadonlySet<string>,
 ) {
   const { linkCustomization, skills, models, textStyle, fileEmbedLabel } = props;
+  const embedded = useMagpieEmbed().embeddedMode === "magpie-omni";
   const theme = useUniwindTheme();
   const links = useMemo(() => {
     const byUrl = new Map<string, MarkdownLinkCustomization>();
@@ -186,14 +188,16 @@ export function useEnrichedLinkVariants(
                     },
                   }),
               fontFamily: chipForeground ? FONT_FAMILIES.medium : textStyle.fontFamily,
-              color: chipForeground ?? link.color ?? textStyle.fileTextColor,
+              color: embedded
+                ? textStyle.fileTextColor
+                : (chipForeground ?? link.color ?? textStyle.fileTextColor),
               underline: false,
               backgroundColor: "transparent",
             },
           ];
         }),
       ),
-    [chipForegrounds, icons, links, textStyle],
+    [chipForegrounds, icons, links, textStyle, embedded],
   );
   const linkPillContent = useMemo<Record<string, LinkPillContent>>(
     () =>

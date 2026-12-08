@@ -1,5 +1,4 @@
 import { useMagpieEmbed } from "./MagpieEmbedContext";
-import { MagpieThreadDrawer } from "./MagpieThreadDrawer";
 import { useGT, useMessages } from "gt-react-native";
 import { useActiveNewTask } from "../../state/active-new-task";
 import { ThreadUndoNotice } from "../home/ThreadUndoNotice";
@@ -113,17 +112,17 @@ interface ThreadNavigationSidebarProps {
 }
 
 export function ThreadNavigationSidebar(props: ThreadNavigationSidebarProps) {
-  const embedded = useMagpieEmbed().embeddedMode === "magpie-omni";
   return (
     <ThreadPrDemandProvider visible={props.visible}>
       <WorkspaceSidebarColumn width={props.width}>
-        {embedded ? <MagpieThreadDrawer {...props} /> : <ThreadNavigationSidebarPane {...props} />}
+        <ThreadNavigationSidebarPane {...props} />
       </WorkspaceSidebarColumn>
     </ThreadPrDemandProvider>
   );
 }
 
 function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
+  const embedded = useMagpieEmbed().embeddedMode === "magpie-omni";
   const gt = useGT();
   const messages = useMessages();
   const floatingTabsEnabled = useAndroidFloatingTabs();
@@ -610,7 +609,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     </View>
   );
 
-  if (Platform.OS === "ios") {
+  if (embedded || Platform.OS === "ios") {
     return (
       <>
         {header}
@@ -630,11 +629,11 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
                 renderItem={renderListItem}
                 automaticallyAdjustsScrollIndicatorInsets
                 // The column lays the list under its bar, glass or solid; UIKit insets it past both.
-                contentInsetAdjustmentBehavior="automatic"
+                contentInsetAdjustmentBehavior={embedded ? "never" : "automatic"}
                 contentContainerStyle={[
                   styles.threadListContent,
                   {
-                    paddingBottom: Math.max(insets.bottom, 16) + 16,
+                    paddingBottom: embedded ? 12 : Math.max(insets.bottom, 16) + 16,
                     paddingTop: 6,
                   },
                 ]}

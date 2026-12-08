@@ -9,6 +9,7 @@ export type MagpieVoiceState = {
   text: string;
   level: number;
   error?: string;
+  notice?: "permissionReady";
 };
 const idle = (): MagpieVoiceState => ({
   phase: "idle",
@@ -30,6 +31,7 @@ export class MagpieVoiceSession {
   private holdStarted = false;
   private finalText: string | undefined;
   private disposed = false;
+  private revision = 0;
   private starting: Promise<void> = Promise.resolve();
   private unsubscribe: () => void;
   constructor(
@@ -39,6 +41,11 @@ export class MagpieVoiceSession {
   ) {
     this.unsubscribe = adapter.subscribe((event) => {
       if (event.requestId !== this.requestId) return;
+      if (event.type === "permissionReady") {
+        this.clear();
+        this.set({ ...idle(), notice: "permissionReady" });
+        return;
+      }
       if (event.type === "error") {
         this.fail(event.error ?? "Dictation failed");
         return;
@@ -90,6 +97,7 @@ export class MagpieVoiceSession {
   start(inline: boolean) {
     if (this.requestId || this.disposed) return;
     this.finalText = undefined;
+    this.revision++;
     const requestId = `magpie-voice-${Date.now()}-${++sequence}`;
     this.requestId = requestId;
     this.set({ ...idle(), phase: "starting", inline });
@@ -144,13 +152,15 @@ export class MagpieVoiceSession {
     if (requestId) void this.adapter.cancel(requestId).catch(() => undefined);
   }
   async cancel() {
+    const revision = ++this.revision;
     const requestId = this.requestId;
     this.clear();
     this.set(idle());
     if (requestId)
-      await this.adapter
-        .cancel(requestId)
-        .catch((error: unknown) => this.set({ phase: "error", error: String(error) }));
+      await this.adapter.cancel(requestId).catch((error: unknown) => {
+        if (!this.disposed && this.revision === revision)
+          this.set({ phase: "error", error: String(error) });
+      });
   }
   dispose() {
     this.disposed = true;

@@ -1,3 +1,4 @@
+import { useMagpieEmbed } from "../features/threads/MagpieEmbedContext";
 import { useAtomValue } from "@effect/atom-react";
 import { Atom } from "effect/reactivity";
 import { useLocale, useMessages } from "gt-react-native";
@@ -38,6 +39,11 @@ function snapshotAtom(locale: string, resolve: MessageResolver) {
 }
 
 export function SubscriptionUsageCoordinator() {
+  const embedded = useMagpieEmbed().embeddedMode === "magpie-omni";
+  return embedded ? null : <StandaloneSubscriptionUsageCoordinator />;
+}
+
+function StandaloneSubscriptionUsageCoordinator() {
   const {
     themeMode,
     themeAppearance,

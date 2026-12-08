@@ -1,0 +1,318 @@
+import { useMagpiePanelMotion } from "./magpiePanelMotion";
+import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  Animated,
+  PanResponder,
+  Pressable,
+  ScrollView,
+  View,
+  useWindowDimensions,
+} from "react-native";
+import type { OrchestrationV2Subagent } from "@t3tools/contracts";
+import type { RouteProp } from "@react-navigation/native";
+import { deriveSubagentElapsedMs } from "@t3tools/shared/orchestrationTiming";
+import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useGT, useMessages } from "gt-react-native";
+import { AppText as Text } from "../../components/ui/AppText";
+import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
+import { MagpieBottomInsetHandledContext, useMagpieEmbed } from "./MagpieEmbedContext";
+import { InspectorContentScope } from "./thread-inspector-preview";
+import { ThreadPreviewRoute } from "./thread-preview-route";
+import { ThreadInspectorNavigationContext } from "./thread-inspector-navigation";
+import { useMagpieCanvasColor } from "./magpieTheme";
+import { MagpiePanelIcon } from "./MagpiePanelIcon";
+import { magpieSubagentGroups } from "./magpieSubagentNavigation";
+import { useVisibleSecondClock } from "./use-visible-second-clock";
+
+export type MagpiePaneTerminal = {
+  readonly threadId: string;
+  readonly enabled: boolean;
+  readonly visible: boolean;
+  readonly toggle: () => void;
+};
+
+export function MagpieSubagentSidePane(props: {
+  readonly environmentId: string;
+  readonly childThreadId: string;
+  readonly parentThreadId?: string;
+  readonly parentTitle?: string;
+  readonly subagents: readonly OrchestrationV2Subagent[];
+  readonly onSelect: (id: string) => void;
+  readonly onMaximize: () => void;
+  readonly onClose: () => void;
+  readonly renderThread: (
+    route: RouteProp<{ Thread: { environmentId: string; threadId: string } }, "Thread">,
+    onTerminal: (controls: MagpiePaneTerminal) => void,
+  ) => ReactNode;
+}) {
+  const gt = useGT();
+  const messages = useMessages();
+  const canvas = useMagpieCanvasColor();
+  const embed = useMagpieEmbed();
+  const insets = useSafeAreaInsets();
+  const width = useWindowDimensions().width * 0.88;
+  const [menu, setMenu] = useState(false);
+  const [terminal, setTerminal] = useState({ threadId: "", enabled: false, visible: false });
+  const terminalControl = useRef<MagpiePaneTerminal | null>(null);
+  const onTerminal = useCallback((controls: MagpiePaneTerminal) => {
+    terminalControl.current = controls;
+    setTerminal((previous) =>
+      previous.threadId === controls.threadId &&
+      previous.enabled === controls.enabled &&
+      previous.visible === controls.visible
+        ? previous
+        : { threadId: controls.threadId, enabled: controls.enabled, visible: controls.visible },
+    );
+  }, []);
+  const groups = useMemo(() => magpieSubagentGroups(props.subagents), [props.subagents]);
+  const agents = groups.flatMap((group) => group.agents);
+  const index = agents.findIndex((agent) => agent.childThreadId === props.childThreadId);
+  const now = useVisibleSecondClock(
+    agents.some((agent) => ["running", "pending", "waiting"].includes(agent.status)),
+  );
+  const { offset: translateX, close: closeMotion, settle } = useMagpiePanelMotion(true, width);
+  const onClose = props.onClose;
+  const close = useCallback(() => closeMotion(onClose), [closeMotion, onClose]);
+
+  const pan = useMemo(
+    () =>
+      PanResponder.create({
+        onMoveShouldSetPanResponder: (_, gesture) =>
+          gesture.dx > 12 && gesture.dx > Math.abs(gesture.dy) * 1.5,
+        onPanResponderGrant: () => translateX.stopAnimation(),
+        onPanResponderMove: (_, gesture) => translateX.setValue(Math.max(0, gesture.dx)),
+        onPanResponderRelease: (_, gesture) => {
+          if (gesture.dx > width * 0.22 || (gesture.dx > 20 && gesture.vx > 0.6)) close();
+          else settle();
+        },
+        onPanResponderTerminate: settle,
+      }),
+    [close, translateX, width, settle],
+  );
+  const select = (id: string) => {
+    setMenu(false);
+    props.onSelect(id);
+  };
+  const button = (
+    label: string,
+    icon: AppSymbolName | "details" | "terminal",
+    onPress: () => void,
+    disabled = false,
+  ) => (
+    <Pressable
+      key={label}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ disabled }}
+      disabled={disabled}
+      onPress={onPress}
+      hitSlop={4}
+      style={{
+        width: 28,
+        height: 36,
+        alignItems: "center",
+        justifyContent: "center",
+        opacity: disabled ? 0.28 : 1,
+      }}
+    >
+      {icon === "details" || icon === "terminal" ? (
+        <MagpiePanelIcon kind={icon} />
+      ) : (
+        <SymbolView name={icon} size={18} tintColorClassName="accent-foreground" />
+      )}
+    </Pressable>
+  );
+  return (
+    <View
+      style={{
+        position: "absolute",
+        top: 0,
+        right: 0,
+        left: 0,
+        bottom: Math.max(insets.bottom, embed?.bottomTabInset ?? 0),
+        zIndex: 30,
+      }}
+    >
+      <Pressable
+        testID="magpie-subagent-backdrop"
+        accessibilityLabel={gt("Close subagent")}
+        onPress={close}
+        style={{ position: "absolute", inset: 0, backgroundColor: "rgba(0,0,0,0.18)" }}
+      />
+      <Animated.View
+        testID="magpie-subagent-panel"
+        accessibilityViewIsModal
+        onAccessibilityEscape={close}
+        {...pan.panHandlers}
+        className="border-l border-border"
+        style={{
+          position: "absolute",
+          right: 0,
+          top: 0,
+          bottom: 0,
+          width: "88%",
+          backgroundColor: canvas,
+          transform: [{ translateX }],
+          boxShadow: "-6px 0px 24px rgba(0,0,0,0.10)",
+        }}
+      >
+        <View
+          testID="magpie-subagent-toolbar"
+          className="flex-row items-center border-b border-border px-2"
+          style={{ paddingTop: insets.top, height: 52 + insets.top, gap: 2 }}
+        >
+          <SymbolView name="robot" size={16} tintColorClassName="accent-foreground" />
+          <Text
+            numberOfLines={1}
+            className="min-w-0 flex-1"
+            style={{ fontSize: 14, fontWeight: "500" }}
+          >
+            {agents[index]?.title ?? gt("Subagent")}
+          </Text>
+          {button(
+            gt("Previous subagent"),
+            "chevron.left",
+            () => {
+              const id = agents[index - 1]?.childThreadId;
+              if (id) select(id);
+            },
+            index <= 0,
+          )}
+          {button(
+            gt("Next subagent"),
+            "chevron.right",
+            () => {
+              const id = agents[index + 1]?.childThreadId;
+              if (id) select(id);
+            },
+            index < 0 || index >= agents.length - 1,
+          )}
+          {button(gt("Maximize thread"), "arrow.up.left.and.arrow.down.right", props.onMaximize)}
+          {button(gt("Agents"), "details", () => setMenu((value) => !value))}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={gt("Terminal")}
+            accessibilityState={{
+              disabled: terminal.threadId !== props.childThreadId || !terminal.enabled,
+            }}
+            disabled={terminal.threadId !== props.childThreadId || !terminal.enabled}
+            onPress={() => terminalControl.current?.toggle()}
+            hitSlop={4}
+            style={{
+              width: 28,
+              height: 36,
+              alignItems: "center",
+              justifyContent: "center",
+              opacity: terminal.threadId !== props.childThreadId || !terminal.enabled ? 0.28 : 1,
+            }}
+          >
+            <MagpiePanelIcon kind="terminal" />
+          </Pressable>
+          {button(gt("Close subagent"), "sidebar.right", close)}
+        </View>
+        {props.parentTitle ? (
+          <View testID="magpie-subagent-context" className="gap-2 border-b border-border px-3 py-3">
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={gt("Open parent")}
+              onPress={close}
+              className="flex-row items-center gap-2"
+            >
+              <SymbolView name="robot" size={14} tintColorClassName="accent-foreground" />
+              <Text numberOfLines={1} className="min-w-0 flex-1 text-xs text-foreground-muted">
+                {gt("Parent thread")} ? {props.parentTitle}
+              </Text>
+            </Pressable>
+            {agents[index] && deriveSubagentElapsedMs(agents[index]!, now) !== null ? (
+              <Text className="text-xs text-foreground-muted">
+                {gt("Worked for {duration}", {
+                  duration: formatDuration(deriveSubagentElapsedMs(agents[index]!, now)!, messages),
+                })}
+              </Text>
+            ) : null}
+          </View>
+        ) : null}
+        <View
+          testID="magpie-subagent-body"
+          className="flex-1"
+          style={{ flex: 1, minHeight: 0, backgroundColor: canvas }}
+        >
+          <MagpieBottomInsetHandledContext value={true}>
+            <ThreadInspectorNavigationContext
+              value={(target) => {
+                if (target.type === "thread" && target.environmentId === props.environmentId) {
+                  if (target.threadId === props.parentThreadId) close();
+                  else select(target.threadId);
+                }
+              }}
+            >
+              <InspectorContentScope>
+                <ThreadPreviewRoute
+                  environmentId={props.environmentId}
+                  threadId={props.childThreadId}
+                >
+                  {(route) => props.renderThread(route, onTerminal)}
+                </ThreadPreviewRoute>
+              </InspectorContentScope>
+            </ThreadInspectorNavigationContext>
+          </MagpieBottomInsetHandledContext>
+        </View>
+        {menu ? (
+          <View
+            testID="magpie-subagent-switcher"
+            className="absolute inset-x-2 rounded-xl border border-border p-2"
+            style={{
+              top: 52 + insets.top,
+              maxHeight: "65%",
+              backgroundColor: canvas,
+              boxShadow: "0px 6px 24px rgba(0,0,0,0.18)",
+            }}
+          >
+            <ScrollView>
+              {groups.map((group) => (
+                <View key={group.id}>
+                  <Text className="px-2 py-1 text-xs text-foreground-muted">{group.title}</Text>
+                  {group.agents.map((agent) => {
+                    const elapsed = deriveSubagentElapsedMs(agent, now);
+                    return (
+                      <Pressable
+                        key={agent.childThreadId}
+                        accessibilityRole="button"
+                        accessibilityLabel={agent.title}
+                        accessibilityState={{
+                          selected: agent.childThreadId === props.childThreadId,
+                        }}
+                        onPress={() => select(agent.childThreadId!)}
+                        className="flex-row items-center gap-2 rounded-lg px-2 py-3"
+                      >
+                        <View
+                          className={
+                            agent.status === "failed"
+                              ? "bg-destructive"
+                              : ["running", "waiting", "pending"].includes(agent.status)
+                                ? "bg-success"
+                                : "bg-foreground-muted"
+                          }
+                          style={{ width: 6, height: 6, borderRadius: 3 }}
+                        />
+                        <Text numberOfLines={1} className="min-w-0 flex-1 text-sm">
+                          {agent.title}
+                        </Text>
+                        {elapsed !== null ? (
+                          <Text className="text-xs text-foreground-muted">
+                            {formatDuration(elapsed, messages)}
+                          </Text>
+                        ) : null}
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              ))}
+            </ScrollView>
+          </View>
+        ) : null}
+      </Animated.View>
+    </View>
+  );
+}

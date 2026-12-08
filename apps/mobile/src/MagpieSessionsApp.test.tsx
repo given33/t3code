@@ -6,9 +6,11 @@ const mocks = vi.hoisted(() => ({
   disposeRuntime: vi.fn(async () => {}),
   disposeRegistry: vi.fn(),
   replaceRuntime: vi.fn(async () => {}),
-  launch: vi.fn<(embed: unknown) => Promise<string | null>>(),
+  hydrate: vi.fn<() => Promise<void>>(),
+  open: vi.fn(),
   navigation: vi.fn(),
   appearance: vi.fn(),
+  embed: vi.fn(),
   installs: Array.from({ length: 6 }, () => vi.fn()),
   releases: Array.from({ length: 6 }, () => vi.fn()),
   notifyFirstPaint: vi.fn(async () => {}),
@@ -57,7 +59,11 @@ vi.mock("./state/use-composer-drafts", () => ({
 vi.mock("./lib/useUiRuntimeMemoryWarningGc", () => ({
   installUiRuntimeMemoryWarningGc: () => mocks.installs[0]!(),
 }));
-vi.mock("./state/threads", () => ({ environmentThreadShells: {}, threadEnvironment: {} }));
+vi.mock("./state/threads", () => ({
+  environmentThreadShells: {},
+  threadEnvironment: {},
+  startOpeningEnvironmentThread: mocks.open,
+}));
 vi.mock("./state/shell", () => ({ environmentShell: {} }));
 vi.mock("./state/atom-registry.magpie", () => ({
   replaceMagpieAtomRegistry: () => ({ dispose: mocks.disposeRegistry }),
@@ -70,8 +76,14 @@ vi.mock("./lib/useMobileNavigationTheme", () => ({
   useMobileNavigationTheme: () => ({ dark: true }),
 }));
 vi.mock("./features/layout/workspace/workspace-selection-store", () => ({
-  launchWorkspaceURL: mocks.launch,
+  hydrateWorkspaceSelections: mocks.hydrate,
   recordWorkspaceSelections: vi.fn(),
+}));
+vi.mock("./features/threads/MagpieEmbedContext", () => ({
+  MagpieEmbedProvider: (props: { value: unknown; children?: ReactNode }) => {
+    mocks.embed(props.value);
+    return props.children;
+  },
 }));
 vi.mock("./lib/rootNavigation", () => ({
   attachRootNavigation: vi.fn(),
@@ -126,6 +138,7 @@ const host: MagpieHostInitialProps = {
 let root: Root, element: HTMLDivElement;
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.hydrate.mockResolvedValue(undefined);
   mocks.disposed = false;
   mocks.frames = [];
   mocks.installs.forEach((install, i) => install.mockReturnValue(mocks.releases[i]));
@@ -143,15 +156,11 @@ afterEach(async () => {
   await act(async () => root.unmount());
   element.remove();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
-it("gates navigation on launchWorkspaceURL(embed), enters the thread without Home, mounts the portal and cleans all generation services", async () => {
-  let resolve!: (url: string | null) => void;
-  mocks.launch.mockImplementation(
-    () =>
-      new Promise((done) => {
-        resolve = done;
-      }),
-  );
+it("opens the thread synchronously while storage is pending and cleans the generation services", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  mocks.hydrate.mockReturnValue(new Promise(() => {}));
   const bridge = {
     notifyFirstPaint: mocks.notifyFirstPaint,
     notifyRouteChanged: mocks.notifyRouteChanged,
@@ -160,20 +169,12 @@ it("gates navigation on launchWorkspaceURL(embed), enters the thread without Hom
   await act(async () =>
     root.render(<MagpieSessionsApp host={host} bridge={bridge} session={session} />),
   );
-  expect(mocks.navigation).not.toHaveBeenCalled();
-  expect(element.textContent).toContain("Connecting");
+  expect(element.textContent).toContain("Thread navigator");
   expect(element.textContent).toContain("overlay");
-  expect(mocks.launch).toHaveBeenCalledWith(
-    expect.objectContaining({
-      embeddedMode: "magpie-omni",
-      initialThreadId: "thread",
-      bottomTabInset: 49,
-    }),
-  );
+  expect(mocks.open).toHaveBeenCalledExactlyOnceWith("env", "thread");
   expect(mocks.appearance).toHaveBeenCalledWith(
     expect.objectContaining({ hostColorScheme: "dark" }),
   );
-  await act(async () => resolve("t3code-dev:///threads/env/thread"));
   expect(mocks.navigation).toHaveBeenCalledWith(
     expect.objectContaining({
       initialState: { routes: [{ name: "Thread", params: { path: "/threads/env/thread" } }] },
@@ -188,25 +189,21 @@ it("gates navigation on launchWorkspaceURL(embed), enters the thread without Hom
   expect(mocks.notifyFirstPaint).not.toHaveBeenCalled();
   await act(async () => {
     mocks.frames.shift()!(0);
-    mocks.frames.shift()!(1);
+    mocks.navigation.mock.lastCall![0].onReady();
   });
   expect(mocks.notifyFirstPaint).toHaveBeenCalledExactlyOnceWith({ hostId: "host", generation: 1 });
-  session.dispose();
-  session.dispose();
+  await act(async () => {
+    session.dispose();
+    session.dispose();
+  });
   expect(mocks.disposed).toBe(true);
   expect(mocks.disposeRegistry).toHaveBeenCalledOnce();
   expect(mocks.disposeRuntime).toHaveBeenCalledOnce();
   for (const install of mocks.installs) expect(install).toHaveBeenCalledOnce();
   for (const release of mocks.releases) expect(release).toHaveBeenCalledOnce();
 });
-it("ignores late launch completion after the session is disposed", async () => {
-  let resolve!: (url: string | null) => void;
-  mocks.launch.mockImplementation(
-    () =>
-      new Promise((done) => {
-        resolve = done;
-      }),
-  );
+it("ignores a delayed frame after the session is disposed", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const bridge = {
     notifyFirstPaint: mocks.notifyFirstPaint,
     notifyRouteChanged: mocks.notifyRouteChanged,
@@ -215,8 +212,86 @@ it("ignores late launch completion after the session is disposed", async () => {
   await act(async () =>
     root.render(<MagpieSessionsApp host={host} bridge={bridge} session={session} />),
   );
-  session.dispose();
-  await act(async () => resolve("t3code-dev:///threads/env/thread"));
-  expect(mocks.navigation).not.toHaveBeenCalled();
+  await act(async () => session.dispose());
+  act(() => {
+    mocks.frames.shift()!(0);
+    vi.advanceTimersByTime(50);
+  });
+  expect(element.textContent).not.toContain("Thread navigator");
   expect(mocks.notifyFirstPaint).not.toHaveBeenCalled();
+});
+
+it("opens default navigation without a thread and reports paint at 50ms if frames stall", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const bridge = {
+    notifyFirstPaint: mocks.notifyFirstPaint,
+    notifyRouteChanged: mocks.notifyRouteChanged,
+  } as unknown as MagpieOmniBridge;
+  const session = createMagpieSessionsSession(bridge, { ...host, initialThreadId: undefined });
+  await act(async () =>
+    root.render(<MagpieSessionsApp host={host} bridge={bridge} session={session} />),
+  );
+  expect(mocks.navigation).toHaveBeenCalledWith(
+    expect.objectContaining({ initialState: undefined }),
+  );
+  expect(mocks.disposed).toBe(false);
+  expect(mocks.disposeRegistry).not.toHaveBeenCalled();
+  expect(mocks.disposeRuntime).not.toHaveBeenCalled();
+  await act(async () => {
+    vi.advanceTimersByTime(50);
+    expect(mocks.notifyFirstPaint).toHaveBeenCalledOnce();
+    mocks.frames.shift()!(0);
+  });
+  expect(mocks.notifyFirstPaint).toHaveBeenCalledExactlyOnceWith({ hostId: "host", generation: 1 });
+});
+
+it("updates embed layout and appearance props without rebuilding the session", async () => {
+  const bridge = {
+    notifyFirstPaint: mocks.notifyFirstPaint,
+    notifyRouteChanged: mocks.notifyRouteChanged,
+  } as unknown as MagpieOmniBridge;
+  const session = createMagpieSessionsSession(bridge, host);
+  await act(async () =>
+    root.render(<MagpieSessionsApp host={host} bridge={bridge} session={session} />),
+  );
+  const updatedHost = { ...host, bottomTabInset: 83, colorScheme: "dark" as const };
+  await act(async () =>
+    root.render(<MagpieSessionsApp host={updatedHost} bridge={bridge} session={session} />),
+  );
+  expect(mocks.embed).toHaveBeenLastCalledWith(expect.objectContaining({ bottomTabInset: 83 }));
+  expect(mocks.appearance).toHaveBeenLastCalledWith(
+    expect.objectContaining({ hostColorScheme: "dark" }),
+  );
+  expect(mocks.hydrate).toHaveBeenCalledOnce();
+  for (const install of mocks.installs) expect(install).toHaveBeenCalledOnce();
+  expect(mocks.disposed).toBe(false);
+  expect(mocks.disposeRegistry).not.toHaveBeenCalled();
+  expect(mocks.disposeRuntime).not.toHaveBeenCalled();
+});
+
+it("renders the connecting view after a disposed session is rendered again", async () => {
+  const bridge = {
+    notifyFirstPaint: mocks.notifyFirstPaint,
+    notifyRouteChanged: mocks.notifyRouteChanged,
+  } as unknown as MagpieOmniBridge;
+  const session = createMagpieSessionsSession(bridge, host);
+  await act(async () =>
+    root.render(<MagpieSessionsApp host={host} bridge={bridge} session={session} />),
+  );
+  const appearanceCalls = mocks.appearance.mock.calls.length;
+  await act(async () => session.dispose());
+  expect(element.textContent).toContain("Connecting");
+  expect(element.textContent).not.toContain("Thread navigator");
+  expect(mocks.appearance).toHaveBeenCalledTimes(appearanceCalls);
+  await act(async () =>
+    root.render(
+      <MagpieSessionsApp
+        host={{ ...host, bottomTabInset: 83, colorScheme: "light" }}
+        bridge={bridge}
+        session={session}
+      />,
+    ),
+  );
+  expect(element.textContent).toContain("Connecting");
+  expect(mocks.appearance).toHaveBeenCalledTimes(appearanceCalls);
 });

@@ -1,0 +1,220 @@
+import { act, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { describe, expect, it, vi } from "vite-plus/test";
+import { OpeningThreadLoadingScreen, usePrewarmRecentThreads } from "./ThreadRouteScreen";
+const mocks = vi.hoisted(() => ({
+  embeddedMode: "magpie-omni" as string | undefined,
+  branded: vi.fn(),
+  native: vi.fn(),
+  shells: new Map<string, { id: string; updatedAt: import("effect/DateTime").Utc }>(),
+  open: vi.fn(),
+}));
+vi.mock("react-native", () => ({
+  View: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+}));
+vi.mock("./magpieTheme", () => ({ useMagpieCanvasColor: () => "#FFFFFF" }));
+vi.mock("./MagpieThreadDetailsWebView", () => ({}));
+vi.mock("./MagpieTerminalDrawer", () => ({}));
+vi.mock("./MagpieSubagentSidePane", () => ({}));
+vi.mock("./MagpieEmbedContext", () => ({
+  useMagpieEmbed: () => ({ embeddedMode: mocks.embeddedMode }),
+}));
+vi.mock("./ThreadHeader", () => ({ MagpieThreadHeader: () => <header data-inline-header /> }));
+vi.mock("../../components/ui/AppBar", () => ({
+  AppBar: () => {
+    mocks.native();
+    return <header data-native-header />;
+  },
+}));
+vi.mock("../../components/ui/AppActivityIndicator", () => ({
+  AppActivityIndicator: () => <div role="progressbar" />,
+}));
+vi.mock("../../components/LoadingScreen", () => ({
+  LoadingScreen: ({ message }: { message: string }) => {
+    mocks.branded();
+    return <div data-brand>{message}</div>;
+  },
+}));
+vi.mock("./ThreadScreenHost", () => ({
+  ThreadScreenFallback: ({ children, header }: { children: ReactNode; header: ReactNode }) => (
+    <div>
+      {header}
+      {children}
+    </div>
+  ),
+}));
+vi.mock("../../components/ui/Dialog", () => ({}));
+vi.mock("@t3tools/client-runtime/errors", () => ({}));
+vi.mock("./useRememberThreadProject", () => ({}));
+vi.mock("../../native/useOpenPullRequest", () => ({}));
+vi.mock("../../lib/commandMetadata", () => ({}));
+vi.mock("../../lib/projectThreadStartTurn", () => ({}));
+vi.mock("./use-worktree-setup", () => ({}));
+vi.mock("@t3tools/client-runtime/worktree-setup", () => ({}));
+vi.mock("@react-navigation/native", () => ({}));
+vi.mock("effect/Option", async (original) => original());
+vi.mock("@t3tools/contracts", () => ({}));
+vi.mock("@t3tools/shared/projectScripts", () => ({}));
+vi.mock("../../components/ui/ScreenScrollView", () => ({}));
+vi.mock("../../state/workspace", () => ({}));
+vi.mock("../../state/shell", () => ({}));
+vi.mock("../../state/new-task-draft-key", () => ({}));
+vi.mock("../../state/pending-thread-creation", () => ({}));
+vi.mock("../../state/recover-failed-thread-draft", () => ({}));
+vi.mock("../../state/query", () => ({}));
+vi.mock("../../state/use-vcs-action-state", () => ({}));
+vi.mock("../../state/vcs", () => ({}));
+vi.mock("../../components/ui/EmptyState", () => ({}));
+vi.mock("../../lib/scopedEntities", () => ({}));
+vi.mock("../../lib/useDelayedStatus", () => ({}));
+vi.mock("./floating-working-status", () => ({}));
+vi.mock("@t3tools/client-runtime/environment", () => ({}));
+vi.mock("../../state/entities", () => ({}));
+vi.mock("../../native/native-glass", () => ({}));
+vi.mock("../connection/connectionTone", () => ({}));
+vi.mock("../connection/environmentStatusText", () => ({}));
+vi.mock("../../state/use-remote-environment-registry", () => ({}));
+vi.mock("../../state/use-terminal-session", () => ({}));
+vi.mock("../../lib/uuid", () => ({}));
+vi.mock("@t3tools/client-runtime/state/runtime", () => ({}));
+vi.mock("../../state/session", () => ({}));
+vi.mock("../../state/use-thread-detail", () => ({}));
+vi.mock("../../state/use-thread-selection", () => ({}));
+vi.mock("./GitActionProgressOverlay", () => ({}));
+vi.mock("../terminal/terminalMenu", () => ({}));
+vi.mock("../terminal/terminalLaunchContext", () => ({}));
+vi.mock("./ThreadDetailScreen", () => ({}));
+vi.mock("./thread-route-state", () => ({}));
+vi.mock("./NewTaskDraftRouteScreen", () => ({}));
+vi.mock("./git/GitOverviewSheet", () => ({}));
+vi.mock("../../state/use-atom-command", () => ({}));
+vi.mock("../../state/use-selected-thread-git-actions", () => ({}));
+vi.mock("../../state/use-selected-thread-git-state", () => ({}));
+vi.mock("../../state/use-selected-thread-requests", () => ({}));
+vi.mock("../../state/use-selected-thread-worktree", () => ({}));
+vi.mock("../../state/use-thread-composer-state", () => ({}));
+vi.mock("@t3tools/client-runtime/state/thread-relationships", () => ({}));
+vi.mock("@t3tools/client-runtime/state/thread-workflows", () => ({}));
+vi.mock("../../state/threads", () => ({
+  environmentThreadShells: { environmentThreadIndexAtom: (env: string) => env },
+  retainPrewarmedEnvironmentThreads: mocks.open,
+}));
+vi.mock("@effect/atom-react", async () => ({
+  RegistryContext: (await import("react")).createContext({
+    get: () => mocks.shells,
+    subscribe: () => () => {},
+  }),
+}));
+vi.mock("@t3tools/client-runtime/state/threads", () => ({}));
+vi.mock("./threadContentPresentation", () => ({}));
+vi.mock("../layout/AdaptiveWorkspaceLayout", () => ({}));
+vi.mock("../files/thread-file-navigator-pane", () => ({}));
+vi.mock("../layout/workspace-inspector-sheet", () => ({}));
+vi.mock("../layout/inspector-panes", () => ({}));
+vi.mock("./thread-route-hydration", () => ({}));
+vi.mock("./usePrewarmThreadSubagents", () => ({}));
+vi.mock("./resume-thread", () => ({}));
+vi.mock("../layout/workspace/useAndroidWorkspaceNavigation", () => ({
+  useWorkspaceBackNavigation: () => vi.fn(),
+}));
+vi.mock("../settings/settings-navigation", () => ({}));
+vi.mock("./thread-inspector-header", () => ({}));
+vi.mock("./thread-inspector-preview", () => ({}));
+vi.mock("./useStartSideChat", () => ({}));
+vi.mock("./useThreadStatusAnnouncements", () => ({}));
+vi.mock("./thread-inspector-navigation", () => ({}));
+vi.mock("../layout/workspace/useSelectWorkspaceDetail", () => ({}));
+
+describe("thread opening fallback", () => {
+  it.each([true, false])(
+    "uses the lightweight inline fallback only in Magpie (embedded %s)",
+    (embedded) => {
+      vi.clearAllMocks();
+      mocks.embeddedMode = embedded ? "magpie-omni" : undefined;
+      vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+      using _globals = { [Symbol.dispose]: () => vi.unstubAllGlobals() };
+      const container = document.createElement("div");
+      const root = createRoot(container);
+      using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
+      act(() => root.render(<OpeningThreadLoadingScreen />));
+      if (embedded) {
+        expect(mocks.native).not.toHaveBeenCalled();
+        expect(mocks.branded).not.toHaveBeenCalled();
+        expect(container.querySelector("[data-brand]")).toBeNull();
+        expect(container.textContent).not.toContain("Opening thread");
+        expect(container.querySelector("[data-inline-header]")).not.toBeNull();
+        expect(container.querySelector('[role="progressbar"]')).not.toBeNull();
+      } else {
+        expect(mocks.native).toHaveBeenCalledOnce();
+        expect(mocks.branded).toHaveBeenCalledOnce();
+      }
+    },
+  );
+});
+
+function RecentHarness(props: Parameters<typeof usePrewarmRecentThreads>[0]) {
+  usePrewarmRecentThreads(props);
+  return null;
+}
+it("prewarms the most recent eight after readiness, staggers them and cancels on scope changes", async () => {
+  const { EnvironmentId, ThreadId } =
+    await vi.importActual<typeof import("@t3tools/contracts")>("@t3tools/contracts");
+  const DateTime = await import("effect/DateTime");
+  vi.useFakeTimers();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  mocks.open.mockClear();
+  using _cleanup = {
+    [Symbol.dispose]: () => {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    },
+  };
+  const root = createRoot(document.createElement("div"));
+  using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
+  mocks.shells = new Map(
+    Array.from({ length: 10 }, (_, i) => [
+      String(i),
+      { id: String(i), updatedAt: DateTime.makeUnsafe(i) },
+    ]),
+  );
+  const render = (enabled = true, env = "env") =>
+    act(() =>
+      root.render(
+        <RecentHarness
+          enabled={enabled}
+          environmentId={EnvironmentId.make(env)}
+          threadId={ThreadId.make("9")}
+        />,
+      ),
+    );
+  const release = vi.fn();
+  mocks.open.mockReturnValue(release);
+  render(false);
+  act(() => vi.advanceTimersByTime(1000));
+  expect(mocks.open).not.toHaveBeenCalled();
+  render();
+  act(() => vi.advanceTimersByTime(49));
+  expect(mocks.open).not.toHaveBeenCalled();
+  act(() => vi.advanceTimersByTime(1));
+  expect(mocks.open).toHaveBeenCalledExactlyOnceWith(
+    "env",
+    ["8", "7", "6", "5"],
+    8,
+    expect.anything(),
+  );
+  act(() => vi.advanceTimersByTime(40));
+  expect(mocks.open).toHaveBeenLastCalledWith(
+    "env",
+    ["8", "7", "6", "5", "4", "3", "2", "1"],
+    8,
+    expect.anything(),
+  );
+  act(() => vi.advanceTimersByTime(4000));
+  expect(release).not.toHaveBeenCalled();
+  render(true, "other");
+  expect(release).toHaveBeenCalledOnce();
+  act(() => vi.advanceTimersByTime(150));
+  act(() => root.render(null));
+  expect(release).toHaveBeenCalledTimes(2);
+  expect(vi.getTimerCount()).toBe(0);
+});

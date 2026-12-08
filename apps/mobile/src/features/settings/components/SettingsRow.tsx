@@ -1,3 +1,5 @@
+import { useMagpieEmbed } from "../../threads/MagpieEmbedContext";
+import { MagpieWorkspaceDrawerContext } from "../../layout/workspace/MagpieWorkspaceDrawerScope";
 import { useNavigation, useRoute } from "@react-navigation/native";
 import { use, type ComponentProps } from "react";
 import { Platform } from "react-native";
@@ -21,6 +23,8 @@ export function SettingsRow(props: {
   readonly onPress?: () => void;
 }) {
   const navigation = useNavigation();
+  const drawer = use(MagpieWorkspaceDrawerContext);
+  const embed = useMagpieEmbed();
   const sidebar = use(SettingsSidebarContext);
   // The Settings list opens pages in place of the detail column; a page's own rows push below.
   const inList = ["Home", "Settings"].includes(useRoute().name);
@@ -36,7 +40,8 @@ export function SettingsRow(props: {
   };
   const onPress = () => {
     if (props.target) {
-      if (inList) openSettings(navigation, props.target);
+      if (inList && !drawer && embed.embeddedMode !== "magpie-omni")
+        openSettings(navigation, props.target);
       else navigation.navigate(props.target);
     } else if (props.fullScreenTarget) {
       navigation.navigate(props.fullScreenTarget);

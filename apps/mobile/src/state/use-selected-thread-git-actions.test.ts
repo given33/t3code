@@ -1,3 +1,4 @@
+import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
 import { AuthOrchestrationOperateScope, AuthSourceControlWriteScope } from "@t3tools/contracts";
 import type { VcsListRefsResult } from "@t3tools/contracts";
 import { resolveAutoFeatureBranchName } from "@t3tools/shared/git";
@@ -24,10 +25,19 @@ const state = vi.hoisted(() => ({
   results: [] as { type: string; description?: string }[],
   afterGitAction: undefined as (() => void) | undefined,
   statusRefreshes: 0,
+  refreshResult: null as AtomCommandResult<{ refName: string }, unknown> | null,
+  pendingError: vi.fn(),
+  onRefreshed: null as ((result: AtomCommandResult<unknown, unknown>) => void) | null,
   readRefs: vi.fn(),
   cachedRefs: [] as VcsListRefsResult["refs"],
 }));
 
+vi.mock("@t3tools/client-runtime/state/vcs", () => ({
+  createVcsStatusRevalidationAtomFamily: (options: { onRefreshed: typeof state.onRefreshed }) => {
+    state.onRefreshed = options.onRefreshed;
+    return () => ({});
+  },
+}));
 vi.mock("react", () => ({
   useCallback: (callback: unknown) => callback,
   useMemo: (factory: () => unknown) => factory(),
@@ -58,7 +68,7 @@ vi.mock("./use-atom-command", () => ({ useAtomCommand: (command: unknown) => com
 vi.mock("./atom-registry", () => ({ appAtomRegistry: {} }));
 vi.mock("./use-remote-environment-registry", () => ({
   environmentConnectedAtom: () => null,
-  setPendingConnectionError: () => {},
+  setPendingConnectionError: state.pendingError,
 }));
 vi.mock("./use-vcs-action-state", () => ({
   showGitActionResult: (result: { type: string; description?: string }) =>
@@ -89,7 +99,7 @@ vi.mock("./vcs", () => ({
     readRefs: state.readRefs,
     refreshStatus: async () => {
       state.statusRefreshes += 1;
-      return AsyncResult.success({ refName: state.branch });
+      return state.refreshResult ?? AsyncResult.success({ refName: state.branch });
     },
     switchRef: async ({ input }: { input: { refName: string } }) => {
       state.branch = input.refName;
@@ -148,6 +158,37 @@ describe("thread Git mutation permissions", () => {
     state.results = [];
     state.afterGitAction = undefined;
     state.statusRefreshes = 0;
+    state.refreshResult = null;
+    state.pendingError.mockClear();
+  });
+
+  it("silences policy-only background revalidation while preserving real and mixed errors", () => {
+    state.onRefreshed!(AsyncResult.failure(Cause.die("Mobile permission denied")));
+    expect(state.pendingError).not.toHaveBeenCalled();
+    const unexpected = Cause.die(new Error("unexpected"));
+    for (const cause of [
+      unexpected,
+      Cause.combine(Cause.die("Mobile permission denied"), unexpected),
+    ]) {
+      state.onRefreshed!(AsyncResult.failure(cause));
+    }
+    expect(state.pendingError).toHaveBeenCalledTimes(2);
+    expect(state.pendingError.mock.calls.every(([message]) => message !== null)).toBe(true);
+    state.onRefreshed!(AsyncResult.success(undefined));
+    expect(state.pendingError).toHaveBeenLastCalledWith(null);
+  });
+
+  it("silences only quiet policy refreshes and preserves manual operation errors", async () => {
+    const actions = useSelectedThreadGitActions();
+    state.refreshResult = AsyncResult.failure(Cause.die("Mobile permission denied"));
+    await actions.refreshSelectedThreadGitStatus({ quiet: true });
+    expect(state.pendingError).not.toHaveBeenCalled();
+    await actions.refreshSelectedThreadGitStatus();
+    expect(state.pendingError).toHaveBeenCalledOnce();
+    state.pendingError.mockClear();
+    state.refreshResult = AsyncResult.failure(Cause.die(new Error("unexpected")));
+    await actions.refreshSelectedThreadGitStatus({ quiet: true });
+    expect(state.pendingError).toHaveBeenCalledOnce();
   });
 
   it.each([false, true])(

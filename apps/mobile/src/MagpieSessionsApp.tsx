@@ -1,3 +1,4 @@
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { RegistryContext } from "@effect/atom-react";
 import {
   createPathConfigForStaticNavigation,
@@ -6,7 +7,7 @@ import {
   type InitialState,
   type NavigationState,
 } from "@react-navigation/native";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { StatusBar, View } from "react-native";
 import * as Dialog from "./components/ui/Dialog";
 import { OverlayPortalHost } from "./components/ui/OverlayPortal";
@@ -15,7 +16,7 @@ import { attachMagpieSessionTransport } from "./connection/magpieSession";
 import { createMagpieEmbedConfig } from "./connection/magpieEmbedConfig";
 import { installPermissionUpdateNotice } from "./features/connection/permissionUpdateNotice";
 import {
-  launchWorkspaceURL,
+  hydrateWorkspaceSelections,
   recordWorkspaceSelections,
 } from "./features/layout/workspace/workspace-selection-store";
 import {
@@ -41,7 +42,11 @@ import { replaceMagpieAtomRegistry } from "./state/atom-registry.magpie";
 import { installComposerAttachmentUploads } from "./state/composer-attachment-uploads";
 import { environmentShell } from "./state/shell";
 import { installThreadOutboxDelivery } from "./state/threadOutboxDelivery";
-import { environmentThreadShells, threadEnvironment } from "./state/threads";
+import {
+  environmentThreadShells,
+  startOpeningEnvironmentThread,
+  threadEnvironment,
+} from "./state/threads";
 import { subscribeComposerDraftModelReconciliation } from "./state/use-composer-drafts";
 
 const Navigation = createStaticNavigation(RootStack);
@@ -55,11 +60,19 @@ function makeSession(bridge: MagpieOmniBridge, host: MagpieHostInitialProps) {
   const managedRuntime = runtime;
   const embed = createMagpieEmbedConfig(bridge, host, transport);
   const cleanups = new Set<() => void>();
+  const disposedListeners = new Set<() => void>();
   let disposed = false;
   return {
     transport,
     registry,
     embed,
+    isDisposed: () => disposed,
+    subscribeDisposed(listener: () => void) {
+      disposedListeners.add(listener);
+      return () => {
+        disposedListeners.delete(listener);
+      };
+    },
     own(cleanup: () => void) {
       let active = true;
       const release = () => {
@@ -76,6 +89,8 @@ function makeSession(bridge: MagpieOmniBridge, host: MagpieHostInitialProps) {
       if (disposed) return;
       disposed = true;
       transport.dispose();
+      const listeners = [...disposedListeners];
+      for (const listener of listeners) listener();
       for (const cleanup of [...cleanups].reverse()) cleanup();
       detach();
       registry.dispose();
@@ -98,26 +113,49 @@ export default function MagpieSessionsApp(props: {
 }) {
   const session = sessions.get(props.session);
   if (!session) throw new Error("Magpie session was not initialized.");
+  const sessionDisposed = useSyncExternalStore(session.subscribeDisposed, session.isDisposed);
+  if (sessionDisposed) return <MagpieConnectingView />;
+  return <MagpieSessionProviders host={props.host} session={session} />;
+}
+function MagpieSessionProviders(props: {
+  readonly host: MagpieHostInitialProps;
+  readonly session: ReturnType<typeof makeSession>;
+}) {
+  const embed = useMemo(
+    () => ({ ...props.session.embed, bottomTabInset: props.host.bottomTabInset }),
+    [props.session.embed, props.host.bottomTabInset],
+  );
   return (
-    <RegistryContext.Provider value={session.registry}>
-      <MagpieEmbedProvider value={session.embed}>
+    <RegistryContext.Provider value={props.session.registry}>
+      <MagpieEmbedProvider value={embed}>
         <AppearancePreferencesProvider
           {...(props.host.colorScheme ? { hostColorScheme: props.host.colorScheme } : {})}
         >
           <I18nProvider>
-            <SessionsContent session={session} />
+            <SessionsContent session={props.session} />
           </I18nProvider>
         </AppearancePreferencesProvider>
       </MagpieEmbedProvider>
     </RegistryContext.Provider>
   );
 }
+function buildInitialMagpieState(
+  embed: ReturnType<typeof createMagpieEmbedConfig>,
+): InitialState | undefined {
+  const { environmentId, initialThreadId } = embed;
+  if (!environmentId || !initialThreadId) return undefined;
+  startOpeningEnvironmentThread(environmentId as EnvironmentId, initialThreadId as ThreadId);
+  return getStateFromPath(
+    `/threads/${encodeURIComponent(environmentId)}/${encodeURIComponent(initialThreadId)}`,
+    pathConfig,
+  );
+}
 function SessionsContent({ session }: { readonly session: ReturnType<typeof makeSession> }) {
   const theme = useMobileNavigationTheme();
-  const [launch, setLaunch] = useState<{ state: InitialState | undefined } | null>(null);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- register generation-scoped runtime services and resolve the initial navigation before mounting the navigator
+  const [initialState] = useState(() => buildInitialMagpieState(session.embed));
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own native runtime listeners and registry subscriptions for the mounted session.
   useEffect(() => {
-    let active = true;
+    void hydrateWorkspaceSelections();
     const releases = [
       installUiRuntimeMemoryWarningGc,
       installAppearanceRuntime,
@@ -133,47 +171,45 @@ function SessionsContent({ session }: { readonly session: ReturnType<typeof make
           pendingThreadIdsAtom: threadEnvironment.pendingThreadIdsAtom,
         }),
     ].map((install) => session.own(install()));
-    void launchWorkspaceURL(session.embed)
-      .then((url) => {
-        if (!active || !session.transport.isActive()) return;
-        const path = url ? new URL(url).pathname : null;
-        setLaunch({ state: path ? getStateFromPath(path, pathConfig) : undefined });
-      })
-      .catch(() => {
-        if (active) session.dispose();
-      });
     return () => {
-      active = false;
       for (const release of releases.reverse()) release();
     };
   }, [session]);
-  const frame = useRef<number | undefined>(undefined);
+  const paint = useRef<{ cancel: () => void } | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Cancel pending native frame and fallback timer when the surface unmounts.
+  useEffect(() => () => paint.current?.cancel(), []);
   const onStateChange = (state: NavigationState | undefined) =>
     notifySessionNavigation(session, state);
   const onReady = () => {
     flushRootNavigationQueue();
     onStateChange(rootNavigationRef.getRootState());
-    frame.current = requestAnimationFrame(() => {
-      frame.current = requestAnimationFrame(() => session.embed.onNotifyFirstPaint?.());
+    if (paint.current || session.isDisposed()) return;
+    let notified = false;
+    const notify = () => {
+      if (notified || session.isDisposed()) return;
+      notified = true;
+      cancel();
+      session.embed.onNotifyFirstPaint?.();
+    };
+    const frame = requestAnimationFrame(notify);
+    const fallback = setTimeout(notify, 50);
+    const cancel = session.own(() => {
+      notified = true;
+      cancelAnimationFrame(frame);
+      clearTimeout(fallback);
     });
-    session.own(() => {
-      if (frame.current !== undefined) cancelAnimationFrame(frame.current);
-    });
+    paint.current = { cancel };
   };
   return (
     <View style={{ flex: 1 }}>
       <StatusBar barStyle={theme.dark ? "light-content" : "dark-content"} />
-      {launch ? (
-        <Navigation
-          ref={attachRootNavigation}
-          initialState={launch.state}
-          theme={theme}
-          onReady={onReady}
-          onStateChange={onStateChange}
-        />
-      ) : (
-        <MagpieConnectingView />
-      )}
+      <Navigation
+        ref={attachRootNavigation}
+        initialState={initialState}
+        theme={theme}
+        onReady={onReady}
+        onStateChange={onStateChange}
+      />
       <Dialog.Host />
       <OverlayPortalHost />
       <ThreadArrangementHost />

@@ -11,8 +11,13 @@ const harness = vi.hoisted(() => ({
   getState: (): unknown => undefined,
   getRoute: (): unknown => undefined,
   inspectorSupported: true,
+  embedded: false,
 }));
 
+vi.mock("../../state/threads", () => ({ startOpeningEnvironmentThread: vi.fn() }));
+vi.mock("./MagpieEmbedContext", () => ({
+  useMagpieEmbed: () => ({ embeddedMode: harness.embedded ? "magpie-omni" : "standalone" }),
+}));
 vi.mock("react-native", () => ({ Platform: { OS: "ios" } }));
 vi.mock("../layout/AdaptiveWorkspaceLayout", () => ({
   useWorkspacePaneState: () => ({ fileInspector: { supported: harness.inspectorSupported } }),
@@ -40,7 +45,13 @@ const { StackRouter, StackActions } = requireNavigation("@react-navigation/route
   StackActions: typeof import("@react-navigation/native").StackActions;
 };
 
-function setup(fromAgents: boolean, fullscreen = false, inspectorSupported = true) {
+function setup(
+  fromAgents: boolean,
+  fullscreen = false,
+  inspectorSupported = true,
+  embedded = false,
+) {
+  harness.embedded = embedded;
   harness.inspectorSupported = inspectorSupported;
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const router = StackRouter({});
@@ -392,3 +403,17 @@ it("keeps a focused inspector registered across renders and updates its content"
   expect(activeRender).toBeUndefined();
   expect(listeners.focus.size + listeners.blur.size).toBe(0);
 });
+
+it.each([false, true])(
+  "embedded phones preserve the parent route when opening an agent (sheet=%s)",
+  (fromAgents) => {
+    using screen = setup(fromAgents, false, false, true);
+    const target = { type: "thread", ...screen.source, threadId: "child" } as const;
+    expect(screen.open(target)).toBe(true);
+    expect(screen.state.routes.map((route) => route.name)).toEqual(["Home", "Thread"]);
+    expect(screen.state.routes.at(-1)).toMatchObject({
+      key: screen.parentKey,
+      params: { ...screen.source, inspector: target },
+    });
+  },
+);

@@ -1,15 +1,25 @@
-import { act, type ReactNode } from "react";
+import { MagpieEmbedProvider, MagpieBottomInsetHandledContext } from "./MagpieEmbedContext";
+import { act, use, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import type { ThreadDetailScreenProps } from "./ThreadDetailScreen";
-import { ThreadScreenBinding, ThreadScreenHost } from "./ThreadScreenHost";
+import { ThreadScreenBinding, ThreadScreenHost, ThreadScreenFallback } from "./ThreadScreenHost";
 
 const screen = vi.hoisted(() => ({
   renders: 0,
+  bottomHandled: false,
+  details: vi.fn(),
   props: null as null | Record<string, unknown>,
 }));
 
+vi.mock("./MagpieThreadDetailsWebView", () => ({
+  MagpieThreadDetailsWebView: (props: unknown) => {
+    screen.details(props);
+    return <aside>Retained details</aside>;
+  },
+}));
+vi.mock("./magpieTheme", () => ({ useMagpieCanvasColor: () => "#FFFFFF" }));
 vi.mock("react-native", () => ({
   View: ({ children }: { children: ReactNode }) => <div>{children}</div>,
 }));
@@ -18,6 +28,7 @@ vi.mock("../../components/ui/ScreenContent", () => ({
 }));
 vi.mock("./ThreadDetailScreen", () => ({
   ThreadDetailScreen: (props: Record<string, unknown>) => {
+    screen.bottomHandled = use(MagpieBottomInsetHandledContext);
     screen.renders += 1;
     screen.props = props;
     return null;
@@ -79,6 +90,57 @@ describe("ThreadScreenHost", () => {
     expect(screen.props?.selectedThreadFeed).toEqual(["a", "b", "c"]);
   });
 
+  it("publishes drawer and overlay outside the thread body without leaking them into its props", () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    using _globals = { [Symbol.dispose]: () => vi.unstubAllGlobals() };
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
+    act(() =>
+      root.render(
+        <ThreadScreenHost>
+          <ThreadScreenBinding
+            {...({
+              selectedThread: { environmentId: "env", id: "a" },
+            } as unknown as ThreadDetailScreenProps)}
+            header={<header>Header</header>}
+            footer={<footer>Terminal</footer>}
+            overlay={<aside>Child</aside>}
+          />
+        </ThreadScreenHost>,
+      ),
+    );
+    expect(container.textContent).toBe("HeaderTerminalChild");
+    expect(screen.bottomHandled).toBe(true);
+    expect(screen.props).not.toHaveProperty("footer");
+    expect(screen.props).not.toHaveProperty("overlay");
+    act(() =>
+      root.render(
+        <ThreadScreenHost>
+          <ThreadScreenBinding
+            {...({
+              selectedThread: { environmentId: "env", id: "a" },
+            } as unknown as ThreadDetailScreenProps)}
+          />
+        </ThreadScreenHost>,
+      ),
+    );
+    expect(screen.bottomHandled).toBe(false);
+    act(() =>
+      root.render(
+        <MagpieBottomInsetHandledContext value={true}>
+          <ThreadScreenHost>
+            <ThreadScreenBinding
+              {...({
+                selectedThread: { environmentId: "env", id: "child" },
+              } as unknown as ThreadDetailScreenProps)}
+            />
+          </ThreadScreenHost>
+        </MagpieBottomInsetHandledContext>,
+      ),
+    );
+    expect(screen.bottomHandled).toBe(true);
+  });
   it("keeps a handler taken on one thread bound to that thread", () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     using _globals = { [Symbol.dispose]: () => vi.unstubAllGlobals() };
@@ -101,4 +163,136 @@ describe("ThreadScreenHost", () => {
     const sendOnB = screen.props!.onSendMessage as () => string;
     expect(sendOnB()).toBe("from b");
   });
+});
+
+it("retains the lazy details surface across a covered thread loading fallback", () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const root = createRoot(document.createElement("div"));
+  const close = vi.fn();
+  const detail = { environmentId: "env", threadId: "a", visible: true, onClose: close };
+  try {
+    screen.details.mockClear();
+    act(() =>
+      root.render(
+        <ThreadScreenHost>
+          <ThreadScreenBinding
+            {...({
+              selectedThread: { environmentId: "env", id: "a" },
+            } as unknown as ThreadDetailScreenProps)}
+            details={detail}
+          />
+        </ThreadScreenHost>,
+      ),
+    );
+    expect(screen.details).toHaveBeenLastCalledWith(detail);
+    act(() =>
+      root.render(
+        <ThreadScreenHost>
+          <ThreadScreenFallback>Loading</ThreadScreenFallback>
+        </ThreadScreenHost>,
+      ),
+    );
+    expect(screen.details).toHaveBeenLastCalledWith({ ...detail, visible: false });
+    act(() =>
+      root.render(
+        <ThreadScreenHost>
+          <ThreadScreenBinding
+            {...({
+              selectedThread: { environmentId: "env", id: "b" },
+            } as unknown as ThreadDetailScreenProps)}
+            details={{ ...detail, threadId: "b" }}
+          />
+        </ThreadScreenHost>,
+      ),
+    );
+    expect(screen.details).toHaveBeenLastCalledWith({ ...detail, threadId: "b" });
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("prewarms hidden details at idle, opens immediately on demand, and cancels on fallback", () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  using _cleanup = {
+    [Symbol.dispose]: () => {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    },
+  };
+  const root = createRoot(document.createElement("div"));
+  using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
+  const details = { environmentId: "env", threadId: "a", visible: false, onClose: vi.fn() };
+  const draw = (visible: boolean, fallback = false, generation = 1) =>
+    act(() =>
+      root.render(
+        <MagpieEmbedProvider
+          value={{ embeddedMode: "magpie-omni", hostId: "host", generation, bottomTabInset: 0 }}
+        >
+          <ThreadScreenHost key={generation}>
+            {fallback ? (
+              <ThreadScreenFallback>Loading</ThreadScreenFallback>
+            ) : (
+              <ThreadScreenBinding
+                {...({
+                  selectedThread: { environmentId: "env", id: "a" },
+                } as unknown as ThreadDetailScreenProps)}
+                details={{ ...details, visible }}
+              />
+            )}
+          </ThreadScreenHost>
+        </MagpieEmbedProvider>,
+      ),
+    );
+  screen.details.mockClear();
+  draw(false);
+  act(() => vi.advanceTimersByTime(49));
+  expect(screen.details).not.toHaveBeenCalled();
+  act(() => vi.advanceTimersByTime(1));
+  expect(screen.details).toHaveBeenLastCalledWith(details);
+  screen.details.mockClear();
+  draw(false, false, 2);
+  act(() => vi.advanceTimersByTime(100));
+  draw(true, false, 2);
+  expect(screen.details).toHaveBeenLastCalledWith({ ...details, visible: true });
+  screen.details.mockClear();
+  draw(false, false, 3);
+  draw(false, true, 3);
+  act(() => vi.advanceTimersByTime(1000));
+  expect(screen.details).not.toHaveBeenCalled();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("never mounts or prewarms a WebView inside a native subagent preview", () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  screen.details.mockClear();
+  const root = createRoot(document.createElement("div"));
+  const details = { environmentId: "env", threadId: "child", visible: true, onClose: vi.fn() };
+  try {
+    act(() =>
+      root.render(
+        <MagpieEmbedProvider
+          value={{ embeddedMode: "magpie-omni", hostId: "host", generation: 1, bottomTabInset: 0 }}
+        >
+          <ThreadScreenHost allowDetails={false}>
+            <ThreadScreenBinding
+              {...({
+                selectedThread: { environmentId: "env", id: "child" },
+                selectedThreadFeed: [],
+              } as unknown as ThreadDetailScreenProps)}
+              details={details}
+            />
+          </ThreadScreenHost>
+        </MagpieEmbedProvider>,
+      ),
+    );
+    act(() => vi.advanceTimersByTime(1000));
+    expect(screen.details).not.toHaveBeenCalled();
+  } finally {
+    act(() => root.unmount());
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
 });

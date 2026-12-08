@@ -1,0 +1,805 @@
+import * as DateTime from "effect/DateTime";
+import { act, type ComponentProps, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { describe, expect, it, vi } from "vite-plus/test";
+const mocks = vi.hoisted(() => ({
+  web: null as null | Record<string, unknown>,
+  surface: null as null | Record<string, unknown>,
+  inject: vi.fn(),
+  open: vi.fn(),
+  locale: "en",
+  scheme: "light" as "light" | "dark",
+  state: { hostId: "host", environmentId: "env", generation: 4 },
+  prepare: vi.fn(async (_request: unknown) => ({
+    url: `http://127.0.0.1:1234/__magpie_enter/${"a".repeat(43)}?to=%2Fenv%2Fthread`,
+  })),
+}));
+vi.mock("../../native/magpieBridge", () => ({
+  getMagpieOmniBridge: () => ({ prepareWebSurface: mocks.prepare }),
+}));
+vi.mock("../../connection/magpieSession", () => ({
+  requireMagpieSessionTransport: () => ({ getHostState: () => mocks.state, isActive: () => true }),
+}));
+vi.mock("react-native", () => ({
+  AccessibilityInfo: {
+    isReduceMotionEnabled: async () => true,
+    addEventListener: () => ({ remove() {} }),
+  },
+  Animated: {
+    Value: class {
+      value: number;
+      constructor(value: number) {
+        this.value = value;
+      }
+      stopAnimation() {}
+      setValue(value: number) {
+        this.value = value;
+      }
+    },
+    timing: (value: { value: number }, options: { toValue: number }) => ({
+      start: (done?: (state: { finished: boolean }) => void) => {
+        value.value = options.toValue;
+        done?.({ finished: true });
+      },
+    }),
+    spring: (value: { value: number }, options: { toValue: number }) => ({
+      start: (done?: (state: { finished: boolean }) => void) => {
+        value.value = options.toValue;
+        done?.({ finished: true });
+      },
+    }),
+    View: ({
+      children,
+      style,
+      ...props
+    }: {
+      children?: ReactNode;
+      style?: object;
+      testID?: string;
+    }) => {
+      if (props.testID === "magpie-thread-details") mocks.surface = { style, ...props };
+      return <div style={{ ...style, transform: undefined }}>{children}</div>;
+    },
+  },
+  View: ({
+    children,
+    style,
+    ...props
+  }: {
+    children?: ReactNode;
+    style?: object;
+    testID?: string;
+  }) => {
+    if (props.testID === "magpie-thread-details") mocks.surface = { style, ...props };
+    const domStyle = style ? { ...style, transform: undefined } : undefined;
+    return <div style={domStyle}>{children}</div>;
+  },
+  Pressable: ({
+    children,
+    accessibilityLabel,
+    onPress,
+  }: {
+    children?: ReactNode;
+    accessibilityLabel: string;
+    onPress: () => void;
+  }) => (
+    <button aria-label={accessibilityLabel} onClick={onPress}>
+      {children}
+    </button>
+  ),
+}));
+vi.mock("react-native-webview", async () => ({
+  WebView: (await import("react")).forwardRef((props, ref) => {
+    (ref as { current: unknown }).current = { injectJavaScript: mocks.inject };
+    mocks.web = props as Record<string, unknown>;
+    return <div data-webview />;
+  }),
+}));
+vi.mock("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 59, bottom: 34 }),
+}));
+vi.mock("gt-react-native", () => ({
+  useGT: () => (text: string) => text,
+  useLocale: () => mocks.locale,
+}));
+vi.mock("../../components/ui/AppText", () => ({
+  AppText: ({ children }: { children: ReactNode }) => <span>{children}</span>,
+}));
+vi.mock("../../components/ui/AppActivityIndicator", () => ({
+  AppActivityIndicator: () => <span>Loading</span>,
+}));
+vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("../../native/useOpenPullRequest", () => ({ useOpenPullRequest: () => mocks.open }));
+vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
+  useAppearancePreferences: () => ({ themeAppearance: mocks.scheme }),
+}));
+vi.mock("./MagpieEmbedContext", () => ({
+  useMagpieEmbed: () => ({ ...mocks.state, bottomTabInset: 96 }),
+}));
+vi.mock("./magpieTheme", () => ({
+  useMagpieCanvasColor: () => (mocks.scheme === "dark" ? "#0A0A0A" : "#FFFFFF"),
+}));
+import { MagpieThreadDetailsWebView } from "./MagpieThreadDetailsWebView";
+import {
+  allowsDetailsNavigation,
+  detailsCoordinatorScript,
+  detailsThemeScript,
+  prepareThreadDetailsSurface,
+  threadDetailsPath,
+} from "./magpieThreadDetailsWebViewBridge";
+type WebProps = ComponentProps<typeof import("react-native-webview").WebView>;
+const web = () => mocks.web as WebProps;
+async function render(
+  visible = true,
+  extra: Partial<ComponentProps<typeof MagpieThreadDetailsWebView>> = {},
+) {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.clearAllMocks();
+  mocks.scheme = "light";
+  mocks.locale = "en";
+  mocks.state = { hostId: "host", environmentId: "env", generation: 4 };
+  const container = document.createElement("div"),
+    root = createRoot(container),
+    close = vi.fn();
+  let route = { environmentId: "env", threadId: "thread", visible };
+  const draw = () =>
+    root.render(<MagpieThreadDetailsWebView {...route} onClose={close} {...extra} />);
+  await act(async () => draw());
+  return {
+    container,
+    close,
+    rerender: (next: Partial<typeof route> = {}) => {
+      route = { ...route, ...next };
+      return act(draw);
+    },
+    [Symbol.dispose]() {
+      act(() => root.unmount());
+      vi.unstubAllGlobals();
+    },
+  };
+}
+function coordinator(clicksBeforeCard = 1, extraHTML = "") {
+  vi.useFakeTimers();
+  const initialURL = window.location.href;
+  const initialPushState = history.pushState,
+    initialReplaceState = history.replaceState;
+  document.body.innerHTML = `<main data-thread-panel-toggle><button>Details</button></main>${extraHTML}`;
+  history.replaceState(null, "", "/env/thread");
+  const run = (script: string) =>
+    new Function(
+      "window",
+      "document",
+      "history",
+      "location",
+      "MutationObserver",
+      "requestAnimationFrame",
+      "getComputedStyle",
+      "KeyboardEvent",
+      "PopStateEvent",
+      script,
+    )(
+      window,
+      document,
+      history,
+      location,
+      MutationObserver,
+      window.requestAnimationFrame,
+      getComputedStyle,
+      KeyboardEvent,
+      PopStateEvent,
+    );
+  const messages: { type: string; mode?: string; ready?: boolean }[] = [];
+  const frames: FrameRequestCallback[] = [];
+  const animation = vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+    frames.push(callback);
+    return frames.length;
+  });
+  const rects = vi.spyOn(HTMLElement.prototype, "getClientRects").mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    return [{ width: this.hasAttribute("data-zero-size") ? 0 : 100, height: 100 }] as never;
+  });
+  Object.assign(window, {
+    ReactNativeWebView: { postMessage: (value: string) => messages.push(JSON.parse(value)) },
+  });
+  const click = vi.fn(() => {
+    if (click.mock.calls.length < clicksBeforeCard) return;
+    const popup = document.createElement("div");
+    popup.dataset.slot = "popover-positioner";
+    popup.innerHTML =
+      '<div data-slot="popover-popup" role="dialog"><section data-thread-details-card>Official details</section></div>';
+    document.body.appendChild(popup);
+  });
+  document.querySelector("button")!.addEventListener("click", click);
+  run(detailsCoordinatorScript("/env/thread"));
+  return {
+    messages,
+    click,
+    run,
+    async flush() {
+      await Promise.resolve();
+      for (const frame of frames.splice(0)) frame(0);
+      await Promise.resolve();
+    },
+    [Symbol.dispose]() {
+      run(
+        "window.__MAGPIE_WEB_DETAILS__?.dispose();delete window.__MAGPIE_WEB_DETAILS__;delete window.ReactNativeWebView;",
+      );
+      animation.mockRestore();
+      rects.mockRestore();
+      history.pushState = initialPushState;
+      history.replaceState = initialReplaceState;
+      history.replaceState(null, "", initialURL);
+      document.body.replaceChildren();
+      document.documentElement.classList.remove(
+        "magpie-booting",
+        "magpie-thread-route",
+        "magpie-details",
+        "magpie-feature",
+        "dark",
+      );
+      vi.useRealTimers();
+    },
+  };
+}
+describe("Magpie thread details WebView", () => {
+  it("prepares a generation scoped local surface with encoded delegated thread IDs", async () => {
+    await prepareThreadDetailsSurface("env", "delegate%3Achild:1");
+    expect(mocks.prepare).toHaveBeenLastCalledWith({
+      hostId: "host",
+      generation: 4,
+      routePath: "/env/delegate%253Achild%3A1",
+    });
+    expect(threadDetailsPath("env space", "child:1")).toBe("/env%20space/child%3A1");
+  });
+  it("injects the initial theme, updates it, tracks feature mode, returns and closes", async () => {
+    using screen = await render();
+    expect(web().injectedJavaScriptBeforeContentLoaded).toContain('theme-appearance-mode","light"');
+    expect((screen.container.firstElementChild as HTMLElement).style.bottom).toBe("96px");
+    mocks.scheme = "dark";
+    screen.rerender();
+    expect(mocks.inject).toHaveBeenLastCalledWith(detailsThemeScript("dark"));
+    act(() =>
+      web().onMessage?.({
+        nativeEvent: { data: JSON.stringify({ type: "viewState", mode: "feature", ready: true }) },
+      } as never),
+    );
+    expect(screen.container.textContent).not.toContain("Thread");
+    expect(screen.container.textContent).toContain("返回详情");
+    act(() =>
+      screen.container
+        .querySelector<HTMLButtonElement>('[aria-label="Back to thread details"]')!
+        .click(),
+    );
+    expect(mocks.inject).toHaveBeenLastCalledWith(
+      "window.__MAGPIE_WEB_DETAILS__?.backToDetails();true;",
+    );
+    act(() =>
+      web().onMessage?.({
+        nativeEvent: { data: '{"type":"viewState","mode":"details","ready":true}' },
+      } as never),
+    );
+    expect(screen.container.querySelector('[aria-label="Back to thread details"]')).toBeNull();
+    act(() => web().onMessage?.({ nativeEvent: { data: '{"type":"dismiss"}' } } as never));
+    expect(screen.close).toHaveBeenCalledOnce();
+  });
+  it("always sends Fabric a transform array across visibility transitions", async () => {
+    using screen = await render(false);
+    for (const visible of [false, true, false, true]) {
+      await act(async () => screen.rerender({ visible }));
+      expect(mocks.surface).toMatchObject({
+        style: { transform: [{ translateY: { value: visible ? 0 : 36 } }] },
+      });
+    }
+  });
+  it("retains the same web document when hidden and changes thread routes without another native surface", async () => {
+    using screen = await render();
+    const mounted = screen.container.querySelector("[data-webview]");
+    const initialSource = web().source;
+    act(() =>
+      web().onMessage?.({
+        nativeEvent: { data: '{"type":"viewState","mode":"details","ready":true}' },
+      } as never),
+    );
+    await act(async () => screen.rerender({ visible: false }));
+    expect(mocks.surface).toMatchObject({
+      style: { opacity: 0, zIndex: -1, transform: [{ translateY: { value: 36 } }] },
+      pointerEvents: "none",
+      accessibilityViewIsModal: false,
+      accessibilityElementsHidden: true,
+      importantForAccessibility: "no-hide-descendants",
+    });
+    expect(mocks.surface?.style).not.toHaveProperty("display");
+    expect(mocks.inject).toHaveBeenLastCalledWith(
+      "window.__MAGPIE_WEB_DETAILS__?.backToDetails();true;",
+    );
+    screen.rerender({ visible: true, threadId: "second:child" });
+    expect(screen.container.querySelector("[data-webview]")).toBe(mounted);
+    expect(web().source).toEqual(initialSource);
+    expect(mocks.prepare).toHaveBeenCalledOnce();
+    expect(mocks.inject).toHaveBeenLastCalledWith(
+      'window.__MAGPIE_WEB_DETAILS__?.setRoute("/env/second%3Achild");true;',
+    );
+    mocks.state = { ...mocks.state, generation: 5 };
+    await act(async () => screen.rerender());
+    expect(screen.container.querySelector("[data-webview]")).not.toBe(mounted);
+    expect(mocks.prepare).toHaveBeenCalledTimes(2);
+    mocks.state = { ...mocks.state, hostId: "other" };
+    await act(async () => screen.rerender());
+    expect(mocks.prepare).toHaveBeenCalledTimes(3);
+  });
+  it("only times out while visible and cancels the deadline when ready or hidden", async () => {
+    vi.useFakeTimers();
+    try {
+      using screen = await render(false);
+      act(() => web().onLoadEnd?.({} as never));
+      act(() => vi.advanceTimersByTime(25000));
+      expect(screen.container.querySelector("[data-webview]")).not.toBeNull();
+      expect(vi.getTimerCount()).toBe(0);
+
+      screen.rerender({ visible: true });
+      act(() => vi.advanceTimersByTime(19999));
+      expect(screen.container.querySelector('[aria-label="Retry"]')).toBeNull();
+      act(() => vi.advanceTimersByTime(1));
+      expect(screen.container.querySelector('[aria-label="Retry"]')).not.toBeNull();
+      act(() => screen.container.querySelector<HTMLButtonElement>('[aria-label="Retry"]')!.click());
+      await act(async () => {});
+      act(() => web().onLoadEnd?.({} as never));
+      screen.rerender({ visible: false });
+      act(() => vi.advanceTimersByTime(25000));
+      expect(vi.getTimerCount()).toBe(0);
+      screen.rerender({ visible: true });
+      act(() => vi.advanceTimersByTime(19000));
+      act(() =>
+        web().onMessage?.({
+          nativeEvent: { data: '{"type":"viewState","mode":"details","ready":true}' },
+        } as never),
+      );
+      expect(vi.getTimerCount()).toBe(0);
+      act(() => vi.advanceTimersByTime(25000));
+      expect(screen.container.textContent).not.toContain("Thread");
+      expect(screen.container.querySelector('[aria-label="Retry"]')).toBeNull();
+      screen.rerender({ visible: false });
+      screen.rerender({ visible: true });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it("merges the web language before boot, handles corrupt settings, and updates the Chinese title", async () => {
+    using screen = await render();
+    localStorage.setItem(
+      "t3code:client-settings:v1",
+      JSON.stringify({ fontSize: 18, language: "en" }),
+    );
+    const storage = vi.fn();
+    window.addEventListener("storage", storage);
+    try {
+      new Function(detailsThemeScript("dark", "zh-Hans-CN"))();
+      expect(JSON.parse(localStorage.getItem("t3code:client-settings:v1")!)).toEqual({
+        fontSize: 18,
+        language: "zh",
+        sideThreadOpenTarget: "main",
+      });
+      expect(storage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          key: "t3code:client-settings:v1",
+          newValue: '{"fontSize":18,"language":"zh","sideThreadOpenTarget":"main"}',
+        }),
+      );
+      localStorage.setItem("t3code:client-settings:v1", "invalid");
+      new Function(detailsThemeScript("light", "pt-PT"))();
+      expect(JSON.parse(localStorage.getItem("t3code:client-settings:v1")!)).toEqual({
+        language: "pt-BR",
+        sideThreadOpenTarget: "main",
+      });
+      mocks.locale = "zh-Hans";
+      screen.rerender();
+      expect(screen.container.textContent).not.toContain("会话详情");
+      expect(mocks.inject).toHaveBeenLastCalledWith(detailsThemeScript("light", "zh-Hans"));
+      expect(web().injectedJavaScriptBeforeContentLoaded).toContain("t3code:client-settings:v1");
+    } finally {
+      window.removeEventListener("storage", storage);
+      localStorage.clear();
+      document.documentElement.classList.remove("dark");
+    }
+  });
+  it("changes the coordinator route and returns to the new thread after visiting a feature", async () => {
+    using page = coordinator();
+    await page.flush();
+    page.run('window.__MAGPIE_WEB_DETAILS__.setRoute("/env/other")');
+    await page.flush();
+    expect(location.pathname).toBe("/env/other");
+    history.pushState(null, "", "/env/other/files");
+    page.run("window.__MAGPIE_WEB_DETAILS__.backToDetails()");
+    await page.flush();
+    expect(location.pathname).toBe("/env/other");
+    expect(page.messages.at(-1)).toMatchObject({ mode: "details", ready: true });
+  });
+  it("intercepts external navigation and retries HTTP, process and native loading errors", async () => {
+    using screen = await render();
+    const shouldLoad = web().onShouldStartLoadWithRequest!;
+    expect(shouldLoad({ url: "https://github.com/example/repo/pull/1" } as never)).toBe(false);
+    expect(mocks.open).toHaveBeenCalledWith("https://github.com/example/repo/pull/1");
+    expect(shouldLoad({ url: "http://127.0.0.1:4321/" } as never)).toBe(false);
+    for (const handler of ["onHttpError", "onContentProcessDidTerminate", "onError"] as const) {
+      act(() => (web()[handler] as () => void)());
+      expect(screen.container.textContent).toContain("无法加载会话详情，请重试");
+      await act(async () =>
+        screen.container.querySelector<HTMLButtonElement>('[aria-label="Retry"]')!.click(),
+      );
+      expect(screen.container.querySelector("[data-webview]")).not.toBeNull();
+    }
+    expect(mocks.prepare).toHaveBeenCalledTimes(4);
+  });
+  it("keeps the native loading mask until readiness, with a bounded and disposable fallback", async () => {
+    vi.useFakeTimers();
+    try {
+      using screen = await render();
+      expect(screen.container.textContent).toContain("Thread");
+      act(() => web().onLoadEnd?.({} as never));
+      expect(screen.container.textContent).toContain("Thread");
+      act(() =>
+        web().onMessage?.({
+          nativeEvent: { data: '{"type":"viewState","mode":"details","ready":false}' },
+        } as never),
+      );
+      await act(async () => vi.advanceTimersByTimeAsync(19999));
+      expect(screen.container.textContent).toContain("Thread");
+      act(() =>
+        web().onMessage?.({
+          nativeEvent: { data: '{"type":"viewState","mode":"details","ready":true}' },
+        } as never),
+      );
+      expect(screen.container.textContent).not.toContain("Thread");
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+    vi.useFakeTimers();
+    try {
+      using screen = await render();
+      act(() => web().onLoadEnd?.({} as never));
+      await act(async () => vi.advanceTimersByTimeAsync(20000));
+      expect(screen.container.textContent).not.toContain("Thread");
+      await act(async () =>
+        screen.container.querySelector<HTMLButtonElement>('[aria-label="Retry"]')!.click(),
+      );
+      // A visible retry owns its deadline as soon as the new surface URL resolves.
+      expect(vi.getTimerCount()).toBe(1);
+      expect(screen.container.textContent).toContain("Thread");
+      act(() => web().onLoadEnd?.({} as never));
+    } finally {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount()).toBe(0);
+      vi.useRealTimers();
+    }
+  });
+  it("opens details despite keepMounted closed sheets and retries pre-hydration clicks", async () => {
+    using page = coordinator(2, '<div data-slot="sheet-popup" data-closed role="dialog"></div>');
+    expect(document.documentElement.classList.contains("magpie-booting")).toBe(true);
+    await page.flush();
+    expect(page.click).toHaveBeenCalledTimes(1);
+    expect(page.messages.at(-1)).toMatchObject({ mode: "details", ready: false });
+    await vi.advanceTimersByTimeAsync(49);
+    await page.flush();
+    expect(page.click).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await page.flush();
+    await page.flush();
+    expect(page.click).toHaveBeenCalledTimes(2);
+    expect(page.messages.at(-1)).toMatchObject({ mode: "details", ready: true });
+    expect(document.documentElement.classList.contains("magpie-booting")).toBe(false);
+    await vi.advanceTimersByTimeAsync(20000);
+    await page.flush();
+    expect(page.click).toHaveBeenCalledTimes(2);
+  });
+  it("bounds hydration retries, releases the boot mask and resets retries on back", async () => {
+    using page = coordinator(Infinity);
+    await page.flush();
+    for (let attempt = 1; attempt < 140; attempt++) {
+      await vi.advanceTimersByTimeAsync(50);
+      await page.flush();
+    }
+    expect(page.click).toHaveBeenCalledTimes(140);
+    await vi.advanceTimersByTimeAsync(20000);
+    await page.flush();
+    expect(page.click).toHaveBeenCalledTimes(140);
+    expect(document.documentElement.classList.contains("magpie-booting")).toBe(false);
+    page.run("window.__MAGPIE_WEB_DETAILS__.backToDetails()");
+    await page.flush();
+    expect(page.click).toHaveBeenCalledTimes(141);
+  });
+  it("ignores closed, hidden, transparent and zero-size feature panels", async () => {
+    using page = coordinator();
+    await page.flush();
+    await page.flush();
+    for (const attrs of [
+      "hidden",
+      "data-closed",
+      "data-ending-style",
+      'aria-hidden="true"',
+      'data-state="closed"',
+      'style="display:none"',
+      'style="visibility:hidden"',
+      'style="opacity:0"',
+      "data-zero-size",
+    ]) {
+      const holder = document.createElement("div");
+      holder.innerHTML = `<div data-slot="sheet-popup" ${attrs}></div>`;
+      document.body.appendChild(holder);
+      await page.flush();
+      expect(page.messages.at(-1), attrs).toMatchObject({ mode: "details", ready: true });
+      holder.remove();
+    }
+    for (const attrs of ["hidden", "data-closed", 'aria-hidden="true"']) {
+      const holder = document.createElement("div");
+      holder.innerHTML = `<div ${attrs}><div data-slot="dialog-popup"></div></div>`;
+      document.body.appendChild(holder);
+      await page.flush();
+      expect(page.messages.at(-1)?.mode).toBe("details");
+      holder.remove();
+    }
+  });
+  it("layers Base UI overlays above details and hides duplicate chat only on the original route", async () => {
+    using page = coordinator();
+    await page.flush();
+    await page.flush();
+    const root = document.documentElement;
+    expect(root.classList.contains("magpie-thread-route")).toBe(true);
+    expect(getComputedStyle(document.body).visibility).toBe("hidden");
+    expect(getComputedStyle(document.querySelector("[data-thread-details-card]")!).zIndex).toBe(
+      "40",
+    );
+    expect(
+      getComputedStyle(document.querySelector('[data-slot="popover-positioner"]')!).zIndex,
+    ).toBe("auto");
+    const card = getComputedStyle(document.querySelector("[data-thread-details-card]")!);
+    expect(card.top).toBe("6px");
+    expect(card.right).toBe("12px");
+    expect(card.height).toBe("auto");
+    expect(card.borderRadius).not.toBe("0px");
+    for (const [slot, zIndex, mode] of [
+      ["popover-backdrop", "130", "details"],
+      ["popover-positioner", "130", "details"],
+      ["popover-popup", "130", "details"],
+      ["menu-positioner", "130", "details"],
+      ["menu-popup", "130", "details"],
+      ["tooltip-positioner", "130", "details"],
+      ["toast-viewport", "130", "details"],
+      ["sheet-backdrop", "60", "details"],
+      ["sheet-viewport", "60", "details"],
+      ["sheet-popup", "60", "feature"],
+      ["dialog-backdrop", "80", "details"],
+      ["dialog-viewport", "80", "details"],
+      ["dialog-popup", "80", "dialog"],
+    ]) {
+      const overlay = document.createElement("div");
+      overlay.dataset.slot = slot;
+      if (slot === "sheet-popup" || slot === "dialog-popup") overlay.setAttribute("role", "dialog");
+      document.body.appendChild(overlay);
+      await page.flush();
+      expect(getComputedStyle(overlay).visibility).toBe("visible");
+      expect(getComputedStyle(overlay).zIndex).toBe(zIndex);
+      expect(page.messages.at(-1)?.mode).toBe(mode);
+      overlay.remove();
+      await page.flush();
+    }
+    for (const [attribute, value, zIndex, mode] of [
+      ["data-right-panel-sheet", "", "60", "feature"],
+      ["role", "dialog", "80", "dialog"],
+      ["role", "alertdialog", "80", "dialog"],
+      ["role", "menu", "130", "details"],
+      ["role", "listbox", "130", "details"],
+    ] as const) {
+      const overlay = document.createElement("div");
+      overlay.setAttribute(attribute, value);
+      document.body.appendChild(overlay);
+      await page.flush();
+      expect(getComputedStyle(overlay).visibility).toBe("visible");
+      expect(getComputedStyle(overlay).zIndex).toBe(zIndex);
+      expect(page.messages.at(-1)?.mode).toBe(mode);
+      overlay.remove();
+      await page.flush();
+    }
+    for (const path of ["/pull-requests", "/issues", "/settings/appearance"]) {
+      window.history.pushState(null, "", path);
+      await page.flush();
+      expect(page.messages.at(-1)).toMatchObject({ mode: "feature", ready: true });
+      expect(root.classList.contains("magpie-thread-route")).toBe(false);
+      expect(root.classList.contains("magpie-details")).toBe(false);
+      expect(getComputedStyle(document.body).visibility).toBe("visible");
+      page.run("window.__MAGPIE_WEB_DETAILS__.backToDetails()");
+      await page.flush();
+      expect(window.location.pathname).toBe("/env/thread");
+      expect(page.messages.at(-1)?.mode).toBe("details");
+    }
+    for (const slot of ["sheet-popup", "dialog-popup", "popover-popup"]) {
+      const overlay = document.createElement("div");
+      overlay.dataset.slot = slot;
+      overlay.innerHTML = `<button data-slot="${slot.replace("popup", "close")}">Close</button>`;
+      overlay.querySelector("button")!.addEventListener("click", () => overlay.remove());
+      document.body.appendChild(overlay);
+      await page.flush();
+      page.run("window.__MAGPIE_WEB_DETAILS__.backToDetails()");
+      await page.flush();
+      expect(overlay.isConnected).toBe(false);
+      expect(page.messages.at(-1)?.mode).toBe("details");
+    }
+    expect(page.click).toHaveBeenCalledOnce();
+    page.run(detailsThemeScript("dark"));
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
+    page.run(detailsThemeScript("light"));
+    expect(document.documentElement.classList.contains("dark")).toBe(false);
+  });
+  it("limits origins and coordinates real feature panels and history", () => {
+    const surface = "http://127.0.0.1:1234/enter";
+    expect(allowsDetailsNavigation("http://127.0.0.1:1234/env/child", surface)).toBe(true);
+    for (const url of ["http://127.0.0.1:1235/", "https://example.invalid", "javascript:alert(1)"])
+      expect(allowsDetailsNavigation(url, surface)).toBe(false);
+    expect(allowsDetailsNavigation("about:blank", surface)).toBe(true);
+    const script = detailsCoordinatorScript("/env/thread");
+    expect(script).toContain("[data-thread-details-card]");
+    expect(script).toContain("MutationObserver");
+    expect(script).toContain("backToDetails");
+    expect(script).toContain('"pushState","replaceState"');
+  });
+});
+
+it("keeps details and dialogs transparent and expands only a feature toolbar", async () => {
+  using screen = await render();
+  const host = screen.container.firstElementChild as HTMLElement;
+  expect(host.style.top).toBe("111px");
+  expect(host.style.backgroundColor).toBe("transparent");
+  expect(web().style).toEqual({ flex: 1, backgroundColor: "transparent" });
+  expect(web().containerStyle).toEqual({ backgroundColor: "transparent" });
+  expect(screen.container.querySelector('[aria-label="Refresh"]')).toBeNull();
+  act(() =>
+    web().onMessage?.({
+      nativeEvent: { data: '{"type":"viewState","mode":"dialog","ready":true}' },
+    } as never),
+  );
+  expect(host.style.top).toBe("0px");
+  expect(host.style.backgroundColor).toBe("transparent");
+  expect(screen.container.querySelector('[aria-label="Refresh"]')).toBeNull();
+});
+it("dismisses blank space once and lets an open submenu close without dismissing details", async () => {
+  using page = coordinator();
+  await page.flush();
+  await page.flush();
+  const card = document.querySelector("[data-thread-details-card]")!;
+  card.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+  expect(page.messages.some((message) => "type" in message && message.type === "dismiss")).toBe(
+    false,
+  );
+  const menu = document.createElement("div");
+  menu.dataset.slot = "menu-popup";
+  menu.setAttribute("role", "dialog");
+  document.body.appendChild(menu);
+  await page.flush();
+  expect(page.messages.at(-1)?.mode).toBe("details");
+  const blank = document.querySelector("[data-magpie-details-dismiss]")!;
+  blank.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true }));
+  menu.remove();
+  await page.flush();
+  blank.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+  expect(page.messages.some((message) => "type" in message && message.type === "dismiss")).toBe(
+    false,
+  );
+  const underlay = vi.fn();
+  document.body.addEventListener("click", underlay, { once: true });
+  blank.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true }));
+  blank.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+  expect(
+    page.messages.filter((message) => "type" in message && message.type === "dismiss"),
+  ).toHaveLength(1);
+  expect(underlay).not.toHaveBeenCalled();
+  document.body.removeEventListener("click", underlay);
+});
+
+it("bridges delegate links, thread list items and router jumps without navigating the web thread", async () => {
+  using page = coordinator();
+  await page.flush();
+  for (const value of ["thread:delegated-task:task-a", "/threads/child-b", "/env/child-c"]) {
+    const link = document.createElement("a");
+    link.setAttribute("href", value);
+    document.querySelector("[data-thread-details-card]")!.appendChild(link);
+    link.click();
+    expect(page.messages.at(-1)).toMatchObject({
+      type: "openSubagent",
+      threadId: value.split("/").at(-1),
+    });
+    expect(location.pathname).toBe("/env/thread");
+    link.remove();
+  }
+  history.pushState(null, "", "/env/thread%3Adelegated-task%3Aworkflow");
+  expect(page.messages.at(-1)).toMatchObject({
+    type: "openSubagent",
+    threadId: "thread:delegated-task:workflow",
+  });
+  expect(location.pathname).toBe("/env/thread");
+});
+it("shows immediate native thread fields and opens a child before the web reports ready", async () => {
+  const open = vi.fn();
+  using screen = await render(true, {
+    onOpenSubagent: open,
+    summary: {
+      title: "Instant parent",
+      cwd: "/workspace",
+      branch: "topic",
+      worktreePath: "/worktree",
+      status: "Working",
+      subagents: [
+        {
+          id: "child",
+          childThreadId: "child",
+          title: "Instant child",
+          prompt: "",
+          model: null,
+          result: null,
+          status: "running",
+          startedAt: null,
+          completedAt: null,
+          updatedAt: DateTime.makeUnsafe(0),
+        },
+      ] as never,
+    },
+  });
+  for (const value of [
+    "Instant parent",
+    "/workspace",
+    "topic",
+    "/worktree",
+    "Working",
+    "Instant child",
+  ])
+    expect(screen.container.textContent).toContain(value);
+  act(() =>
+    screen.container.querySelector<HTMLButtonElement>('[aria-label="Instant child"]')!.click(),
+  );
+  expect(screen.close).toHaveBeenCalledOnce();
+  expect(open).toHaveBeenCalledExactlyOnceWith("child");
+  act(() =>
+    web().onMessage?.({
+      nativeEvent: { data: '{"type":"openSubagent","threadId":"workflow-child"}' },
+    } as never),
+  );
+  expect(screen.close).toHaveBeenCalledTimes(2);
+  expect(open).toHaveBeenLastCalledWith("workflow-child");
+  act(() =>
+    web().onMessage?.({
+      nativeEvent: { data: '{"type":"viewState","mode":"details","ready":true}' },
+    } as never),
+  );
+  expect(screen.container.textContent).not.toContain("Instant parent");
+});
+
+it("shows current native information while a retained web surface changes routes and ignores stale readiness", async () => {
+  using screen = await render();
+  act(() =>
+    web().onMessage?.({
+      nativeEvent: {
+        data: '{"type":"viewState","mode":"details","route":"/env/thread","ready":true}',
+      },
+    } as never),
+  );
+  expect(screen.container.textContent).not.toContain("Thread");
+  screen.rerender({ threadId: "next" });
+  expect(screen.container.textContent).toContain("Thread");
+  act(() =>
+    web().onMessage?.({
+      nativeEvent: {
+        data: '{"type":"viewState","mode":"details","route":"/env/thread","ready":true}',
+      },
+    } as never),
+  );
+  expect(screen.container.textContent).toContain("Thread");
+  act(() =>
+    web().onMessage?.({
+      nativeEvent: {
+        data: '{"type":"viewState","mode":"details","route":"/env/next","ready":true}',
+      },
+    } as never),
+  );
+  expect(screen.container.textContent).not.toContain("Thread");
+});

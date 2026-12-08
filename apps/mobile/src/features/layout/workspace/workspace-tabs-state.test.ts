@@ -15,6 +15,11 @@ import {
   type WorkspaceTabsState,
 } from "./workspace-tabs-state";
 
+it("removes Usage from embedded navigation without changing standalone order", () => {
+  expect(resolveWorkspaceTabOrder(undefined, true)).toEqual(["threads", "pullRequests", "issues"]);
+  expect(resolveWorkspaceTabOrder(undefined)).toContain("usage");
+});
+
 describe("compact list clearance", () => {
   it.each([
     { bottomInset: 34, keyboardHeight: 300, clearance: 380 },

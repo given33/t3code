@@ -1,5 +1,6 @@
 import { msg } from "gt-react-native";
 import type { ViewStyle } from "react-native";
+import { getThreadListV2RowAppearance as getDrawerAppearance } from "./thread-list-v2-row-appearance.ts";
 
 import { m, type MessageResolver } from "../../i18n/messages";
 import type { MobileThemeVariables } from "../../lib/mobileTheme";
@@ -34,7 +35,10 @@ export function getThreadListV2RowAppearance(
   theme: MobileThemeVariables,
   sidebarPane: boolean,
   selected: boolean,
+  drawer = false,
+  card = true,
 ) {
+  if (drawer) return getDrawerAppearance(theme, sidebarPane, selected, true, card);
   const selectedBackgroundColor = theme["--color-thread-selected"];
   const backgroundColor = theme[sidebarPane ? "--color-drawer" : "--color-screen"];
   const style: ViewStyle = {
@@ -67,3 +71,8 @@ export function getThreadListV2RowAppearance(
     providerIconSurfaceColor: selected ? selectedBackgroundColor : backgroundColor,
   };
 }
+
+export {
+  threadListV2ProviderPlacement,
+  threadListV2EnvironmentLabel,
+} from "./thread-list-v2-row-appearance.ts";

@@ -939,7 +939,7 @@ export const RootStack = RootStackConfig.with(function AdaptiveRootStack({ Navig
           ...(title === undefined ? {} : { title }),
           ...(embed.embeddedMode === "magpie-omni" &&
           (route.name === "Thread" || route.name === "Home")
-            ? { headerShown: false }
+            ? { headerShown: false, headerBackVisible: false }
             : {}),
           ...(Platform.OS === "android"
             ? {

@@ -2,7 +2,10 @@ import { useAtomMount } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 
 import { EnvironmentProject, EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
+import {
+  isMobilePermissionDeniedCause,
+  type AtomCommandResult,
+} from "@t3tools/client-runtime/state/runtime";
 import {
   createVcsStatusRevalidationAtomFamily,
   type GitActionRequestInput,
@@ -54,10 +57,12 @@ function refreshFailureMessage(cause: Cause.Cause<unknown>): string {
 const selectedThreadStatusRevalidation = createVcsStatusRevalidationAtomFamily({
   refreshStatus: vcsEnvironment.refreshStatus,
   connected: environmentConnectedAtom,
-  onRefreshed: (result) =>
+  onRefreshed: (result) => {
+    if (AsyncResult.isFailure(result) && isMobilePermissionDeniedCause(result.cause)) return;
     setPendingConnectionError(
       AsyncResult.isFailure(result) ? refreshFailureMessage(result.cause) : null,
-    ),
+    );
+  },
 });
 
 /**
@@ -171,6 +176,7 @@ export function useSelectedThreadGitActions(repository?: GitRepositoryTarget) {
           execute,
         );
     if (AsyncResult.isFailure(result)) {
+      if (options?.quiet && isMobilePermissionDeniedCause(result.cause)) return null;
       setPendingConnectionError(refreshFailureMessage(result.cause));
       return null;
     }

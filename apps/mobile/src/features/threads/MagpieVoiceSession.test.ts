@@ -22,7 +22,7 @@ function setup() {
     adapter,
     inserted,
     event: (
-      type: "partial" | "final" | "level" | "error",
+      type: "partial" | "final" | "level" | "error" | "permissionReady",
       extra: { text?: string; level?: number; error?: string } = {},
     ) =>
       listener?.({ requestId: adapter.start.mock.calls[0]?.[0]?.requestId ?? "", type, ...extra }),
@@ -30,6 +30,41 @@ function setup() {
 }
 afterEach(() => vi.useRealTimers());
 describe("Magpie dictation state machine", () => {
+  it("ends a permission-only gesture immediately and releases every timer", async () => {
+    const { session, adapter, event, inserted } = setup();
+    session.start(true);
+    event("permissionReady");
+    expect(session.state).toMatchObject({ phase: "idle", notice: "permissionReady" });
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(70_000);
+    expect(adapter.stop).not.toHaveBeenCalled();
+    expect(inserted).not.toHaveBeenCalled();
+    session.start(true);
+    expect(adapter.start).toHaveBeenCalledTimes(2);
+    session.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("ignores a late cancellation failure after a new recording starts", async () => {
+    const { session, adapter } = setup();
+    let rejectCancel: (error: Error) => void = () => {};
+    adapter.cancel.mockImplementationOnce(
+      () =>
+        new Promise<void>((_, reject) => {
+          rejectCancel = reject;
+        }),
+    );
+    session.start(true);
+    const cancelled = session.cancel();
+    session.start(true);
+    await Promise.resolve();
+    rejectCancel(new Error("old request disconnected"));
+    await cancelled;
+    expect(session.state.phase).toBe("recording");
+    session.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("starts a hold at exactly 125ms and inserts only on release", async () => {
     const { session, adapter, inserted, event } = setup();
     session.press();

@@ -95,7 +95,43 @@ function base64(bytes: Uint8Array): string {
   return btoa(text);
 }
 function unbase64(value: string): Uint8Array<ArrayBuffer> {
-  return Uint8Array.from(atob(value), (char) => char.charCodeAt(0));
+  const text = atob(value);
+  const bytes = new Uint8Array(text.length);
+  for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i);
+  return bytes;
+}
+
+function canonicalRequestPath(path: string, websocket: boolean): boolean {
+  const threadRoute =
+    !websocket &&
+    /^\/api\/orchestration\/threads\/([^/]+)(?:\/(?:transcript|bounded|history))?$/.exec(path);
+  try {
+    if (threadRoute) {
+      const segment = threadRoute[1]!;
+      if (/%(?:2f|5c|00|2e)|%25(?:2f|5c|00|2e|25)/i.test(segment)) return false;
+      const decoded = decodeURIComponent(segment);
+      if (!decoded || decoded === "." || decoded === ".." || /[/\\?#\x00-\x1f\x7f]/.test(decoded))
+        return false;
+      if (decoded.includes("%")) {
+        if (/%(?![\da-f]{2})/i.test(decoded)) return false;
+        decodeURIComponent(decoded);
+        for (const escape of decoded.matchAll(/%([\da-f]{2})/gi)) {
+          if (/[/\\.?#%\x00-\x1f\x7f]/.test(String.fromCharCode(parseInt(escape[1]!, 16))))
+            return false;
+        }
+      }
+      return true;
+    }
+    const decoded = decodeURIComponent(path);
+    return (
+      !/%(?:2f|5c|25)/i.test(path) &&
+      !/[\\\x00-\x1f\x7f]/.test(decoded) &&
+      !decoded.includes("//") &&
+      !decoded.split("/").some((part) => part === "." || part === "..")
+    );
+  } catch {
+    return false;
+  }
 }
 
 export function createMagpieNativeTransport(
@@ -122,14 +158,17 @@ export function createMagpieNativeTransport(
     const base = new URL(state.httpBaseUrl);
     const url = new URL(raw, base);
     const prefix = base.pathname.replace(/\/+$/, "");
-    const path = decodeURIComponent(url.pathname);
+    const path = url.pathname;
+    const relativePath = path.slice(prefix.length);
     if (
       url.protocol !== (websocket ? "wss:" : "https:") ||
       url.host !== base.host ||
       url.username ||
       url.password ||
       url.hash ||
-      /%(?:2f|5c|25)/i.test(raw) ||
+      !canonicalRequestPath(relativePath, websocket) ||
+      /%(?:2f|5c|25)/i.test(url.search) ||
+      /(?:^|\/)(?:\.|%2e){1,2}(?:\/|[?#]|$)/i.test(raw) ||
       raw.includes("\\") ||
       (prefix && path !== prefix && !path.startsWith(`${prefix}/`)) ||
       [...url.searchParams.keys()].some((key) =>
@@ -215,8 +254,10 @@ export function createMagpieNativeTransport(
   const fetchNative: typeof globalThis.fetch = async (input, init) => {
     const session = (init as MagpieNativeRequestInit | undefined)?.magpieNativeSession ?? handle();
     if (!current(session)) throw cancelled();
+    const url = boundUrl(
+      typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+    );
     const request = new Request(input, { ...init, credentials: "omit", redirect: "error" });
-    const url = boundUrl(request.url);
     const headers = safeHeaders(request.headers);
     const bytes = ["GET", "HEAD"].includes(request.method)
       ? undefined
@@ -239,7 +280,11 @@ export function createMagpieNativeTransport(
       if (responseHeaders.has(key.toLowerCase())) safeResponseHeaders[key] = value;
     }
     return new Response(
-      [101, 204, 205, 304].includes(result.status) ? null : unbase64(result.bodyBase64),
+      [101, 204, 205, 304].includes(result.status)
+        ? null
+        : typeof result.bodyText === "string"
+          ? result.bodyText
+          : unbase64(result.bodyBase64),
       {
         status: result.status,
         headers: safeResponseHeaders,

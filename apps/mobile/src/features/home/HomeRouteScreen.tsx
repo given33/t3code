@@ -1,6 +1,8 @@
+import { MagpieWorkspaceDrawerContext } from "../layout/workspace/MagpieWorkspaceDrawerScope";
+import { useMagpieEmbed } from "../threads/MagpieEmbedContext";
 import { uuidv4 } from "../../lib/uuid";
 import { ThreadUndoNotice } from "./ThreadUndoNotice";
-import { use } from "react";
+import { use, useEffect, useEffectEvent } from "react";
 import { NativePrimaryColumnContext } from "../../native/v5-workspace-context";
 import { useNavigation } from "@react-navigation/native";
 import { useMemo, useState } from "react";
@@ -43,6 +45,8 @@ import { WorkspaceListHeader } from "../layout/workspace/WorkspaceListHeader";
 import { buildHomeListFilterMenuItems, homeListFilterEnvironments } from "./home-list-filter-menu";
 
 export function HomeRouteScreen() {
+  const drawer = use(MagpieWorkspaceDrawerContext);
+  const embed = useMagpieEmbed();
   const gt = useGT();
   const m = useMessages();
   const nativePrimaryColumn = use(NativePrimaryColumnContext);
@@ -65,6 +69,10 @@ export function HomeRouteScreen() {
     Platform.OS === "android"
       ? primarySidebarSearchQuery
       : (workspace?.state.tabs.threads.query ?? localSearchQuery);
+  const openEnvironmentSettings = (target: "SettingsEnvironmentNew" | "SettingsEnvironments") => {
+    if (drawer || embed.embeddedMode === "magpie-omni") navigation.navigate(target);
+    else openSettings(navigation, target);
+  };
   const setSearchQuery = (query: string) => {
     if (Platform.OS === "android") setPrimarySidebarSearchQuery(query);
     else if (workspace) workspace.dispatch({ type: "query", query, tab: "threads" });
@@ -150,11 +158,37 @@ export function HomeRouteScreen() {
   const selectedProjectKey =
     resolveHomeProjectFilterScope(projectScopes, projects, listOptions)?.key ?? null;
 
+  const enterEmbeddedThread = useEffectEvent(() => {
+    const latest = threads
+      .filter((thread) => String(thread.environmentId) === embed.environmentId)
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
+    if (latest) handleSelectThread(latest);
+    else startNewTask();
+  });
+  const enterEmbeddedHome = embed.embeddedMode === "magpie-omni" && !drawer;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Leaves the standalone Home route after the embedded host's initial shell has synchronized.
+  useEffect(() => {
+    if (
+      enterEmbeddedHome &&
+      visible &&
+      catalogState.hasLoadedShellSnapshot &&
+      !catalogState.hasPendingShellSnapshot
+    )
+      enterEmbeddedThread();
+  }, [
+    enterEmbeddedHome,
+    visible,
+    catalogState.hasLoadedShellSnapshot,
+    catalogState.hasPendingShellSnapshot,
+  ]);
+
+  if (enterEmbeddedHome) return null;
+
   if (layout.usesSplitView && !nativePrimaryColumn) {
     return (
       <WorkspaceListEmptyDetail
         hasConnections={catalogState.hasConnections}
-        onAddConnection={() => openSettings(navigation, "SettingsEnvironmentNew")}
+        onAddConnection={() => openEnvironmentSettings("SettingsEnvironmentNew")}
         onStartNewTask={startNewTask}
       />
     );
@@ -165,7 +199,7 @@ export function HomeRouteScreen() {
       <>
         <WorkspaceListHeader
           accessibilityLabel={gt("T3 Code, Threads")}
-          onOpenEnvironments={() => openSettings(navigation, "SettingsEnvironments")}
+          onOpenEnvironments={() => openEnvironmentSettings("SettingsEnvironments")}
           search={{
             value: searchQuery,
             onChangeText: setSearchQuery,
@@ -191,7 +225,7 @@ export function HomeRouteScreen() {
         <HomeScreen
           catalogState={catalogState}
           environments={environments}
-          onAddConnection={() => openSettings(navigation, "SettingsEnvironmentNew")}
+          onAddConnection={() => openEnvironmentSettings("SettingsEnvironmentNew")}
           onArchiveThread={archiveThread}
           onDeleteThread={confirmDeleteThread}
           onSettleThread={settleThread}

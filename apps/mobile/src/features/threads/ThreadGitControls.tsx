@@ -113,7 +113,7 @@ export type ThreadGitControlsProps = ThreadGitMenuProps & {
   readonly onRunProjectScript: (script: ProjectScript) => Promise<void>;
 };
 
-function useThreadGitControlModel(props: ThreadGitMenuProps) {
+export function useThreadGitControlModel(props: ThreadGitMenuProps) {
   const navigation = useNavigation();
   const gt = useGT();
   const messages = useMessages();
@@ -265,6 +265,7 @@ function useThreadGitControlModel(props: ThreadGitMenuProps) {
   };
 
   return {
+    canWriteSourceControl,
     currentBranchLabel,
     isRepo,
     openGitInspector,
@@ -273,6 +274,8 @@ function useThreadGitControlModel(props: ThreadGitMenuProps) {
     quickActionHint,
     quickActionIcon,
     runQuickAction,
+    runActionWithPrompt,
+    openExistingPr,
   };
 }
 

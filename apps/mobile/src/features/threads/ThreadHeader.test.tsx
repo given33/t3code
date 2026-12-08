@@ -1,0 +1,244 @@
+import { act, type ReactNode, type ContextType, type ComponentProps } from "react";
+import { createRoot } from "react-dom/client";
+import { NavigationContext, NavigationRouteContext } from "@react-navigation/native";
+import { describe, expect, it, vi } from "vite-plus/test";
+import { ThreadHeader } from "./ThreadHeader";
+
+const mocks = vi.hoisted(() => ({
+  embed: { embeddedMode: "magpie-omni" as string | undefined, permissions: { terminal: false } },
+  insets: { top: 0, right: 0, bottom: 0, left: 0 },
+  canvas: "#FFFFFF",
+  sidebar: vi.fn(),
+  back: vi.fn(),
+  setOptions: vi.fn(),
+  nativeBar: vi.fn(),
+  menu: vi.fn(),
+  details: vi.fn(),
+  terminal: vi.fn(),
+}));
+vi.mock("@react-navigation/native", async () => {
+  const { createContext } = await import("react");
+  return { NavigationContext: createContext(null), NavigationRouteContext: createContext(null) };
+});
+vi.mock("./MagpiePanelIcon", () => ({ MagpiePanelIcon: () => <i /> }));
+vi.mock("react-native", () => ({
+  View: ({ children, style }: { children?: ReactNode; style?: object }) => (
+    <div style={style}>{children}</div>
+  ),
+  Pressable: ({
+    children,
+    accessibilityLabel,
+    onPress,
+    style,
+    disabled,
+  }: {
+    children?: ReactNode;
+    accessibilityLabel: string;
+    onPress: () => void;
+    style?: object;
+    disabled?: boolean;
+  }) => (
+    <button disabled={disabled} aria-label={accessibilityLabel} onClick={onPress} style={style}>
+      {children}
+    </button>
+  ),
+}));
+vi.mock("../../components/ui/AppText", () => ({
+  AppText: ({ children, style }: { children: ReactNode; style?: object }) => (
+    <span style={style}>{children}</span>
+  ),
+}));
+vi.mock("../../components/ui/AppSymbol", () => ({
+  SymbolView: ({ name }: { name: string }) => <i data-symbol={name} />,
+}));
+vi.mock("../../components/ui/Menu", () => ({
+  Menu: (props: {
+    children: ReactNode;
+    accessibilityLabel: string;
+    actions: unknown[];
+    onPressAction: (event: { nativeEvent: { event: string } }) => void;
+  }) => {
+    mocks.menu(props);
+    return <button aria-label={props.accessibilityLabel}>{props.children}</button>;
+  },
+}));
+vi.mock("../../components/ui/AppBar", () => ({
+  AppBar: () => {
+    mocks.nativeBar();
+    return <div data-native-bar />;
+  },
+}));
+vi.mock("../../native/StackHeader", () => ({ useScreenOptionsWriter: () => mocks.setOptions }));
+vi.mock("./magpieTheme", () => ({ useMagpieCanvasColor: () => mocks.canvas }));
+vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => mocks.insets }));
+vi.mock("./MagpieEmbedContext", () => ({ useMagpieEmbed: () => mocks.embed }));
+vi.mock("../layout/AdaptiveWorkspaceLayout", () => ({
+  useAdaptiveWorkspaceLayout: () => ({
+    togglePrimarySidebar: mocks.sidebar,
+    toggleAuxiliaryPane: vi.fn(),
+    startNewTask: vi.fn(),
+  }),
+  useWorkspacePaneState: () => ({ panes: { auxiliaryPaneVisible: false } }),
+}));
+vi.mock("../layout/workspace/useAndroidWorkspaceNavigation", () => ({
+  useWorkspaceBackNavigation: () => mocks.back,
+}));
+vi.mock("./ThreadGitControls", () => ({
+  useThreadGitMenuDefinition: () => null,
+  threadTerminalMenu: () => null,
+}));
+
+function setup(previous: "Home" | "Thread" | null, onReturnToThread?: () => void, cwd = false) {
+  vi.clearAllMocks();
+  mocks.embed.embeddedMode = "magpie-omni";
+  mocks.insets = { top: 0, right: 0, bottom: 0, left: 0 };
+  mocks.canvas = "#FFFFFF";
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const route = { key: "current", name: "Thread" };
+  const navigation = {
+    addListener: () => () => {},
+    getState: () => ({ routes: previous ? [{ key: "previous", name: previous }, route] : [route] }),
+  } as unknown as NonNullable<ContextType<typeof NavigationContext>>;
+  const props = {
+    title: "Parent or child",
+    subtitle: "",
+    gitControls: { canOpenFiles: true, canOpenTerminal: true },
+    hasThreadCwd: cwd,
+    onToggleThreadDetails: mocks.details,
+    onToggleTerminalDrawer: mocks.terminal,
+    inspectorMode: null,
+    onOpenFilesInspector: vi.fn(),
+    onReturnToThread,
+  } as unknown as ComponentProps<typeof ThreadHeader>;
+  const render = () =>
+    act(() =>
+      root.render(
+        <NavigationContext value={navigation}>
+          <NavigationRouteContext value={route}>
+            <ThreadHeader {...props} />
+          </NavigationRouteContext>
+        </NavigationContext>,
+      ),
+    );
+  render();
+  return {
+    container,
+    render,
+    props,
+    [Symbol.dispose]() {
+      act(() => root.unmount());
+      vi.unstubAllGlobals();
+    },
+  };
+}
+
+describe("Magpie thread navigation", () => {
+  it.each([
+    { top: 0, canvas: "#FFFFFF", background: "rgb(255, 255, 255)" },
+    { top: 59, canvas: "#FFFFFF", background: "rgb(255, 255, 255)" },
+    { top: 0, canvas: "#0A0A0A", background: "rgb(10, 10, 10)" },
+    { top: 59, canvas: "#0A0A0A", background: "rgb(10, 10, 10)" },
+  ])("keeps the $canvas header below a $top-point safe area", ({ top, canvas, background }) => {
+    using screen = setup(null);
+    mocks.insets.top = top;
+    mocks.canvas = canvas;
+    screen.render();
+    const header = screen.container.querySelector<HTMLButtonElement>(
+      '[aria-label="Open sidebar"]',
+    )!.parentElement!;
+    expect(header.style.paddingTop).toBe(`${top}px`);
+    expect(header.style.height).toBe(`${52 + top}px`);
+    expect(header.style.backgroundColor).toBe(background);
+  });
+  it("shows exactly three right actions, connects toggles, and keeps files in More", () => {
+    using screen = setup(null, undefined, true);
+    mocks.embed.permissions.terminal = true;
+    screen.render();
+    const labels = [...screen.container.querySelectorAll("button")].map((button) =>
+      button.getAttribute("aria-label"),
+    );
+    expect(labels).toEqual([
+      "Open sidebar",
+      "Toggle thread details",
+      "Toggle terminal drawer",
+      "More actions",
+    ]);
+    act(() =>
+      screen.container
+        .querySelector<HTMLButtonElement>('[aria-label="Toggle thread details"]')!
+        .click(),
+    );
+    act(() =>
+      screen.container
+        .querySelector<HTMLButtonElement>('[aria-label="Toggle terminal drawer"]')!
+        .click(),
+    );
+    expect(mocks.details).toHaveBeenCalledOnce();
+    expect(mocks.terminal).toHaveBeenCalledOnce();
+    const menu = mocks.menu.mock.lastCall![0];
+    expect(menu.actions).toContainEqual(
+      expect.objectContaining({ id: "files-0", title: "Open files" }),
+    );
+    act(() => menu.onPressAction({ nativeEvent: { event: "files-0" } }));
+    expect(screen.props.onOpenFilesInspector).toHaveBeenCalledOnce();
+  });
+  it.each(["policy", "cwd"] as const)("disables the terminal for %s", (reason) => {
+    using screen = setup(null, undefined, reason !== "cwd");
+    mocks.embed.permissions.terminal = reason !== "policy";
+    screen.render();
+    expect(
+      screen.container.querySelector<HTMLButtonElement>('[aria-label="Toggle terminal drawer"]')!
+        .disabled,
+    ).toBe(true);
+  });
+  it.each([null, "Home"] as const)(
+    "shows only Sidebar for a root thread with previous route %s",
+    (previous) => {
+      using screen = setup(previous);
+      expect(screen.container.querySelector('[data-symbol="chevron.left"]')).toBeNull();
+      const button = screen.container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Open sidebar"]',
+      )!;
+      act(() => button.click());
+      expect(mocks.sidebar).toHaveBeenCalledOnce();
+      expect(mocks.back).not.toHaveBeenCalled();
+      expect(mocks.setOptions).toHaveBeenCalledWith({
+        headerShown: false,
+        headerBackVisible: false,
+      });
+      expect(mocks.nativeBar).not.toHaveBeenCalled();
+    },
+  );
+  it("shows only an inline Back button for a pushed thread", () => {
+    using screen = setup("Thread");
+    expect(screen.container.querySelector('[data-symbol="sidebar.left"]')).toBeNull();
+    const back = screen.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Return to chat"]',
+    )!;
+    expect(back.style.width).toBe("32px");
+    expect(back.parentElement?.style.gap).toBe("8px");
+    expect(back.parentElement?.style.flexDirection).toBe("row");
+    act(() => back.click());
+    expect(mocks.back).toHaveBeenCalledOnce();
+    expect(mocks.sidebar).not.toHaveBeenCalled();
+    expect(mocks.setOptions).toHaveBeenCalledWith({ headerShown: false, headerBackVisible: false });
+  });
+  it("honors an explicit return handler even without a Thread below", () => {
+    const onReturn = vi.fn();
+    using screen = setup(null, onReturn);
+    act(() => screen.container.querySelector<HTMLButtonElement>("button")!.click());
+    expect(onReturn).toHaveBeenCalledOnce();
+    expect(mocks.sidebar).not.toHaveBeenCalled();
+    expect(mocks.back).not.toHaveBeenCalled();
+  });
+  it("preserves the official AppBar outside Magpie", () => {
+    using screen = setup(null);
+    mocks.embed.embeddedMode = undefined;
+    mocks.setOptions.mockClear();
+    screen.render();
+    expect(mocks.nativeBar).toHaveBeenCalled();
+    expect(mocks.setOptions).not.toHaveBeenCalled();
+  });
+});

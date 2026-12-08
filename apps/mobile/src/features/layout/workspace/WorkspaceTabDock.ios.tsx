@@ -1,3 +1,5 @@
+import { use } from "react";
+import { MagpieWorkspaceDrawerContext } from "./MagpieWorkspaceDrawerScope";
 import { selectedNavigationTab, visibleNavigationTabs } from "./navigation-tab-order";
 import { requireNativeView } from "expo";
 import { View, useWindowDimensions, type NativeSyntheticEvent, type ViewProps } from "react-native";
@@ -28,20 +30,36 @@ const NativeSidebarTabBar = requireNativeView<
  * The workspace tab bar wherever it's drawn. A sidebar column hosts it so it slides with the
  * column; over a page the window hosts it at the column's width, so both draw the same bar.
  */
-export function WorkspaceTabDock(props: { readonly placement: "column" | "window" }) {
+export function WorkspaceTabDock(props: {
+  readonly placement: "column" | "window";
+  readonly compact?: boolean;
+  readonly showsCompose?: boolean;
+}) {
   const workspace = useWorkspaceTabs()!;
-  const { layout } = useAdaptiveWorkspaceLayout();
+  const adaptive = useAdaptiveWorkspaceLayout();
+  const { layout } = adaptive;
   const deviceType = useDeviceType();
   const { width: windowWidth } = useWindowDimensions();
   const order = useNavigationTabOrder();
   const hidden = useHiddenNavigationTabs();
-  const tabs = [...visibleNavigationTabs(order, hidden), "settings" as const];
+  const drawer = use(MagpieWorkspaceDrawerContext);
+  const tabs = [
+    ...visibleNavigationTabs(order, hidden).filter(
+      (tab) => !drawer || (tab !== "usage" && tab !== "workflows"),
+    ),
+    "settings" as const,
+  ];
   const selectTab = useSelectWorkspaceTab();
   const { colors, colorScheme } = useControlTheme();
   const compose = useWorkspaceCompose();
   // Floating tabs carry compose beside them, and keep its room when it's gone so the tabs hold still.
-  const compact = useFloatingWorkspaceTabs();
-  const onCompose = compact ? compose?.onPress : undefined;
+  const floating = useFloatingWorkspaceTabs();
+  const compact = props.compact ?? floating;
+  const onCompose = props.showsCompose
+    ? (compose?.onPress ?? (() => adaptive.startNewTask()))
+    : compact
+      ? compose?.onPress
+      : undefined;
   const width =
     props.placement === "column"
       ? undefined

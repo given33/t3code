@@ -33,6 +33,7 @@ function harness() {
   const calls: MagpieBridgeFetchRequest[] = [];
   const response = deferred<MagpieBridgeFetchResponse>();
   const bridge = {
+    prepareWebSurface: vi.fn(async () => ({ url: "http://127.0.0.1:1234/__magpie_enter/fixture" })),
     getHostState: vi.fn(async () => initial),
     fetch: vi.fn((request: MagpieBridgeFetchRequest) => {
       calls.push(request);
@@ -193,6 +194,84 @@ describe("Magpie native transport", () => {
     expect(h.bridge.fetch).not.toHaveBeenCalled();
     h.transport.dispose();
   });
+  it("preserves delegated thread escapes on all four audited read routes with and without a prefix", async () => {
+    for (const prefix of ["", "/t3-local"]) {
+      const h = harness();
+      h.transport.updateHost({
+        ...initial,
+        generation: 2,
+        httpBaseUrl: "https://host.invalid" + prefix + "/",
+        wsUrl: "wss://host.invalid" + prefix + "/ws",
+      });
+      h.bridge.fetch.mockImplementation(async (request) => ({
+        ...request,
+        status: 200,
+        headers: {},
+        bodyBase64: "",
+      }));
+      for (const suffix of ["", "/history", "/transcript", "/bounded"]) {
+        for (const method of ["GET", "HEAD"]) {
+          const url =
+            "https://host.invalid" +
+            prefix +
+            "/api/orchestration/threads/thread%3Adelegated-task%3Acommand%253Amcp%253Aabc" +
+            suffix;
+          await h.transport.fetch(url, { method });
+          expect(h.bridge.fetch).toHaveBeenLastCalledWith(expect.objectContaining({ url, method }));
+        }
+      }
+      h.transport.dispose();
+    }
+  });
+  it("rejects unsafe escape layers, invalid IDs, unaudited routes and websocket exceptions", async () => {
+    const h = harness();
+    h.bridge.fetch.mockImplementation(async (request) => ({
+      ...request,
+      status: 200,
+      headers: {},
+      bodyBase64: "",
+    }));
+    const root = "https://host.invalid/t3-local/api/orchestration/threads/";
+    for (const segment of [
+      "a%252f",
+      "a%255C",
+      "a%252e",
+      "a%2500",
+      "a%2525",
+      "%",
+      "%ZZ",
+      "%25",
+      "%25ZZ",
+      "..",
+      ".",
+      "a%253F",
+      "a%2523",
+      "a%251f",
+      "a%257f",
+      "a%25C0%25AF",
+      "a%2f",
+      "a%5c",
+      "a%00",
+      "a%2e",
+    ]) {
+      await expect(h.transport.fetch(root + segment + "/history")).rejects.toThrow();
+    }
+    for (const path of [
+      "/api/projects/a%253Ab",
+      "/api/orchestration/threads/a%253Ab/other",
+      "/api/orchestration/threads/a%253Ab/history?token=synthetic",
+    ]) {
+      await expect(h.transport.fetch("https://host.invalid/t3-local" + path)).rejects.toThrow();
+    }
+    expect(() =>
+      h.transport.createSocket(
+        "wss://host.invalid/t3-local/api/orchestration/threads/a%253Ab/history",
+      ),
+    ).toThrow();
+    expect(h.bridge.fetch).not.toHaveBeenCalled();
+    expect(h.bridge.wsOpen).not.toHaveBeenCalled();
+    h.transport.dispose();
+  });
   it("cancels WSS and dictation and discards old generation events", async () => {
     const h = harness();
     const messages: string[] = [];
@@ -310,4 +389,20 @@ it("cancels an upload when its host is invalidated", async () => {
   await rejected;
   expect(h.bridge.cancelFetch).toHaveBeenCalled();
   h.transport.dispose();
+});
+
+it("passes UTF-8 bodyText without base64 decoding and retains binary fallback", async () => {
+  for (const body of [
+    { bodyBase64: "not valid base64!", bodyText: '{"text":"\u4f60\u597d"}' },
+    { bodyBase64: btoa(String.fromCharCode(0, 128, 255)) },
+  ]) {
+    const h = harness();
+    const pending = h.transport.fetch("https://host.invalid/t3-local/api/orchestration/threads");
+    await settle();
+    h.response.resolve({ ...h.calls[0]!, status: 200, headers: {}, ...body });
+    const response = await pending;
+    if ("bodyText" in body) expect(await response.text()).toBe(body.bodyText);
+    else expect([...new Uint8Array(await response.arrayBuffer())]).toEqual([0, 128, 255]);
+    h.transport.dispose();
+  }
 });

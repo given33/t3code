@@ -1,3 +1,5 @@
+import { useMagpieEmbed } from "../../features/threads/MagpieEmbedContext";
+import { useMagpieCanvasColor } from "../../features/threads/magpieTheme";
 import type { ReactNode } from "react";
 import { Platform, View, type LayoutChangeEvent } from "react-native";
 
@@ -29,6 +31,15 @@ export function ScreenContent({
   readonly onLayout?: (event: LayoutChangeEvent) => void;
 }) {
   const { layout } = useAdaptiveWorkspaceLayout();
+  const embedded = useMagpieEmbed().embeddedMode === "magpie-omni";
+  const canvas = useMagpieCanvasColor();
+  if (embedded && surface === "canvas") {
+    return (
+      <View className="flex-1" style={{ backgroundColor: canvas }} onLayout={onLayout}>
+        {children}
+      </View>
+    );
+  }
   if (Platform.OS !== "android") {
     return onLayout ? (
       <View className="flex-1" onLayout={onLayout}>

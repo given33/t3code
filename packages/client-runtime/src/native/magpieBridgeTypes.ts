@@ -33,6 +33,7 @@ export interface MagpieBridgeFetchResponse extends MagpieSessionHandle {
   readonly status: number;
   readonly headers: Readonly<Record<string, string>>;
   readonly bodyBase64: string;
+  readonly bodyText?: string;
 }
 export interface MagpieBridgeDownloadRequest extends MagpieSessionHandle {
   readonly requestId: string;
@@ -81,6 +82,11 @@ export interface MagpieBridgeEvents {
   readonly dictationEvent: MagpieBridgeDictationEvent;
 }
 export interface MagpieOmniBridge {
+  prepareWebSurface(request: {
+    readonly hostId: string;
+    readonly generation: number;
+    readonly routePath: string;
+  }): Promise<{ readonly url: string }>;
   getHostState(): Promise<MagpieHostInitialProps | null>;
   fetch(request: MagpieBridgeFetchRequest): Promise<MagpieBridgeFetchResponse>;
   cancelFetch(requestId: string): Promise<void>;

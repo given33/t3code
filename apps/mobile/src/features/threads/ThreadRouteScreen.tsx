@@ -1,3 +1,6 @@
+import { MagpieTerminalDrawer } from "./MagpieTerminalDrawer";
+import { MagpieSubagentSidePane, type MagpiePaneTerminal } from "./MagpieSubagentSidePane";
+import { useMagpieCanvasColor } from "./magpieTheme";
 import * as Dialog from "../../components/ui/Dialog";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { useRememberThreadProject } from "./useRememberThreadProject";
@@ -9,6 +12,7 @@ import { worktreeSetupAgentStarted } from "@t3tools/client-runtime/worktree-setu
 import { AppBar } from "../../components/ui/AppBar";
 import {
   StackActions,
+  useIsFocused,
   useNavigation,
   useRoute,
   type StaticScreenProps,
@@ -16,19 +20,24 @@ import {
 import {
   createContext,
   use,
+  useCallback,
   useEffect,
   useEffectEvent,
+  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
 } from "react";
 import { useGT, useMessages } from "gt-react-native";
 import * as Option from "effect/Option";
+import * as DateTime from "effect/DateTime";
+import { RegistryContext } from "@effect/atom-react";
 import {
   AuthOrchestrationOperateScope,
   AuthTerminalOperateScope,
   AuthTerminalReadScope,
   DEFAULT_SERVER_SETTINGS,
+  DEFAULT_TERMINAL_ID,
   EnvironmentId,
   isProviderNativeSubagentThread,
   MessageId,
@@ -97,7 +106,11 @@ import { useSelectedThreadWorktree } from "../../state/use-selected-thread-workt
 import { useThreadComposerState } from "../../state/use-thread-composer-state";
 import { resolveMergeBackTargetThreadId } from "@t3tools/client-runtime/state/thread-relationships";
 import { resolveLatestMergeBackRun } from "@t3tools/client-runtime/state/thread-workflows";
-import { threadEnvironment } from "../../state/threads";
+import {
+  threadEnvironment,
+  environmentThreadShells,
+  retainPrewarmedEnvironmentThreads,
+} from "../../state/threads";
 import {
   EMPTY_ENVIRONMENT_THREAD_STATE,
   threadErrorText,
@@ -121,7 +134,11 @@ import {
   threadRouteIsHydrating,
   threadRouteOpensDraft,
 } from "./thread-route-hydration";
-import { ThreadHeader } from "./ThreadHeader";
+import { MagpieThreadHeader, ThreadHeader } from "./ThreadHeader";
+import { useMagpieEmbed } from "./MagpieEmbedContext";
+import { usePrewarmThreadSubagents } from "./usePrewarmThreadSubagents";
+import { View } from "react-native";
+import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { resumeThread } from "./resume-thread";
 import {
   useAndroidWorkspaceBack,
@@ -135,6 +152,71 @@ import { useThreadStatusAnnouncements } from "./useThreadStatusAnnouncements";
 import type { ThreadInspectorMode, ThreadInspectorTarget } from "./thread-inspector-navigation";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 
+export function usePrewarmRecentThreads(props: {
+  readonly environmentId: EnvironmentId | null;
+  readonly threadId: ThreadId | null;
+  readonly enabled: boolean;
+}) {
+  const { environmentId, threadId, enabled } = props;
+  const registry = use(RegistryContext);
+  const retained = useRef<{
+    environmentId: EnvironmentId;
+    registry: typeof registry;
+    ids: readonly ThreadId[];
+    release: () => void;
+  } | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keep warm atom mounts across thread switches and release them when their environment or registry goes away.
+  useEffect(() => {
+    return () => {
+      const lease = retained.current;
+      if (lease?.environmentId === environmentId && lease.registry === registry) {
+        lease.release();
+        retained.current = null;
+      }
+    };
+  }, [environmentId, registry]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Subscribe to recent thread changes and cancel pending prewarm timers when the focused route changes.
+  useEffect(() => {
+    if (!enabled || environmentId === null || threadId === null) return;
+    let unsubscribe: (() => void) | undefined;
+    let batch: ReturnType<typeof setTimeout> | undefined;
+    let target: readonly ThreadId[] | undefined;
+    const index = environmentThreadShells.environmentThreadIndexAtom(environmentId);
+    const retain = (ids: ThreadId[]) => {
+      retained.current = {
+        environmentId,
+        registry,
+        ids,
+        release: retainPrewarmedEnvironmentThreads(environmentId, ids, 8, registry),
+      };
+    };
+    const update = () => {
+      const recent = [...registry.get(index).values()]
+        .filter((thread) => thread.id !== threadId)
+        .sort((a, b) => DateTime.toEpochMillis(b.updatedAt) - DateTime.toEpochMillis(a.updatedAt))
+        .slice(0, 8)
+        .map((thread) => thread.id);
+      if (target && recent.length === target.length && recent.every((id, i) => id === target![i]))
+        return;
+      target = recent;
+      const previous = retained.current?.ids ?? [];
+      clearTimeout(batch);
+      const first = recent.filter((id, i) => i < 4 || previous.includes(id));
+      retain(first);
+      if (first.length < recent.length) batch = setTimeout(() => retain(recent), 40);
+    };
+    const timer = setTimeout(() => {
+      unsubscribe = registry.subscribe(index, update);
+      update();
+    }, 50);
+    return () => {
+      clearTimeout(timer);
+      clearTimeout(batch);
+      unsubscribe?.();
+    };
+  }, [enabled, environmentId, threadId, registry]);
+}
+
 function firstRouteParam(value: string | string[] | undefined): string | null {
   const first = Array.isArray(value) ? value[0] : value;
   return first === undefined || first.trim().length === 0 ? null : first;
@@ -144,15 +226,20 @@ const RECONNECT_ERROR_DELAY_MS = 5_000;
 
 // The inspector pane's bar belongs to ThreadInspectorHeader; the fallback must not draw its own.
 const InspectorHeaderShownContext = createContext(false);
+const ReturnToThreadContext = createContext<(() => void) | undefined>(undefined);
 
-function ThreadRouteFallbackLayout(props: { readonly children: ReactNode }) {
+export function ThreadRouteFallbackLayout(props: { readonly children: ReactNode }) {
   const gt = useGT();
   const goBack = useWorkspaceBackNavigation();
   const inspectorHeaderShown = use(InspectorHeaderShownContext);
+  const onReturnToThread = use(ReturnToThreadContext);
+  const embed = useMagpieEmbed();
   return (
     <ThreadScreenFallback
       header={
-        inspectorHeaderShown ? undefined : (
+        inspectorHeaderShown ? undefined : embed.embeddedMode === "magpie-omni" ? (
+          <MagpieThreadHeader title={gt("Thread")} onReturnToThread={onReturnToThread} />
+        ) : (
           <AppBar title={gt("Thread")} onBackToList={goBack} hideBottomBorder />
         )
       }
@@ -162,11 +249,19 @@ function ThreadRouteFallbackLayout(props: { readonly children: ReactNode }) {
   );
 }
 
-function OpeningThreadLoadingScreen() {
+export function OpeningThreadLoadingScreen() {
   const gt = useGT();
+  const embed = useMagpieEmbed();
+  const canvas = useMagpieCanvasColor();
   return (
     <ThreadRouteFallbackLayout>
-      <LoadingScreen message={gt("Opening thread…")} messagePlacement="above-spinner" embedded />
+      {embed.embeddedMode === "magpie-omni" ? (
+        <View className="flex-1 items-center justify-center" style={{ backgroundColor: canvas }}>
+          <AppActivityIndicator size="small" />
+        </View>
+      ) : (
+        <LoadingScreen message={gt("Opening thread…")} messagePlacement="above-spinner" embedded />
+      )}
     </ThreadRouteFallbackLayout>
   );
 }
@@ -181,6 +276,8 @@ type ThreadRouteScreenRouteProps = StaticScreenProps<{
 
 interface ThreadRouteScreenProps extends ThreadRouteScreenRouteProps {
   readonly inspectorPresentation?: ThreadInspectorPresentation;
+  readonly hideInspectorHeader?: boolean;
+  readonly onPaneTerminal?: (controls: MagpiePaneTerminal) => void;
   readonly onReturnToThread?: () => void;
   readonly renderInspector?: () => ReactNode;
 }
@@ -240,15 +337,19 @@ function UnavailableThreadDraftRedirect(props: { readonly environmentId: Environ
 
 export function ThreadRouteScreen(props: ThreadRouteScreenProps) {
   return (
-    <ThreadScreenHost>
-      {props.route.params?.draft ? (
-        <NewTaskDraftRouteScreen
-          key={draftRouteIdentity(props.route.params.draft)}
-          route={{ ...props.route, params: props.route.params.draft }}
-        />
-      ) : (
-        <LiveThreadRouteController {...props} />
-      )}
+    <ThreadScreenHost allowDetails={props.inspectorPresentation === undefined}>
+      <ReturnToThreadContext value={props.onReturnToThread}>
+        <InspectorHeaderShownContext value={props.hideInspectorHeader === true}>
+          {props.route.params?.draft ? (
+            <NewTaskDraftRouteScreen
+              key={draftRouteIdentity(props.route.params.draft)}
+              route={{ ...props.route, params: props.route.params.draft }}
+            />
+          ) : (
+            <LiveThreadRouteController {...props} />
+          )}
+        </InspectorHeaderShownContext>
+      </ReturnToThreadContext>
     </ThreadScreenHost>
   );
 }
@@ -279,6 +380,18 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
       ? null
       : scopedThreadKey(selectedThread.environmentId, selectedThread.id);
   const selectedThreadDetailState = useSelectedThreadDetailState();
+  const embed = useMagpieEmbed();
+  const isFocused = useIsFocused();
+  usePrewarmRecentThreads({
+    environmentId,
+    threadId: threadIdRaw ? ThreadId.make(threadIdRaw) : null,
+    enabled:
+      embed.embeddedMode === "magpie-omni" &&
+      props.inspectorPresentation === undefined &&
+      isFocused &&
+      selectedThreadKey === routeThreadKey &&
+      selectedThreadDetailState.status === "live",
+  });
   const detailError = selectedThreadDetailState.error;
   const [errorBeforeConnected, setErrorBeforeConnected] = useState(() =>
     routeConnectionState === "connected" ? Option.none<string>() : detailError,
@@ -289,10 +402,12 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
   const withInspectorHeader = (content: ReactNode) =>
     props.inspectorPresentation ? (
       <InspectorHeaderShownContext value>
-        <ThreadInspectorHeader
-          title={selectedThread?.title ?? gt("Thread")}
-          {...props.inspectorPresentation}
-        />
+        {!props.hideInspectorHeader ? (
+          <ThreadInspectorHeader
+            title={selectedThread?.title ?? gt("Thread")}
+            {...props.inspectorPresentation}
+          />
+        ) : null}
         {content}
       </InspectorHeaderShownContext>
     ) : (
@@ -392,6 +507,41 @@ function ThreadRouteContent(
   );
   const selectedThreadDetailState = props.selectedThreadDetailState;
   const selectedThreadDetail = Option.getOrNull(selectedThreadDetailState.data);
+  const embed = useMagpieEmbed();
+  const [detailsVisible, setDetailsVisible] = useState(false);
+  const [terminalId, setTerminalId] = useState<string | null>(null);
+  const terminalDismiss = useRef<(() => void) | null>(null);
+  const registerTerminalDismiss = useCallback((dismiss: (() => void) | null) => {
+    terminalDismiss.current = dismiss;
+  }, []);
+  const closeTerminal = () => {
+    if (terminalDismiss.current) terminalDismiss.current();
+    else setTerminalId(null);
+  };
+  const [terminalLaunch, setTerminalLaunch] = useState(0);
+  const [childThreadId, setChildThreadId] = useState<string | null>(null);
+  const panelThreadKey =
+    selectedThread === null
+      ? null
+      : scopedThreadKey(selectedThread.environmentId, selectedThread.id);
+  const [panelThread, setPanelThread] = useState(panelThreadKey);
+  if (panelThread !== panelThreadKey) {
+    setPanelThread(panelThreadKey);
+    setDetailsVisible(false);
+    setTerminalId(null);
+    setChildThreadId(null);
+  }
+  const isFocused = useIsFocused();
+  usePrewarmThreadSubagents({
+    environmentId: selectedThread?.environmentId ?? null,
+    parentThreadId: selectedThread?.id ?? null,
+    subagents: selectedThreadDetail?.subagents ?? [],
+    enabled:
+      embed.embeddedMode === "magpie-omni" &&
+      isFocused &&
+      selectedThreadDetail !== null &&
+      selectedThreadDetailState.status === "live",
+  });
   const { selectedThreadCwd } = useSelectedThreadWorktree();
   const startSideChat = useStartSideChat();
   const composer = useThreadComposerState({ startSideChat });
@@ -506,7 +656,26 @@ function ThreadRouteContent(
   // The chosen mode survives thread switches; "route" only applies while the route
   // supplies an inspector, which is also the default whenever it does.
   const [chosenInspectorMode, setChosenInspectorMode] = useState<ThreadInspectorMode | null>(null);
-  const previewTarget = props.inspectorPresentation ? undefined : params.inspector;
+  const routeTarget = props.inspectorPresentation ? undefined : params.inspector;
+  const childTarget =
+    embed.embeddedMode === "magpie-omni" &&
+    routeTarget?.type === "thread" &&
+    routeTarget.environmentId === environmentId
+      ? routeTarget
+      : undefined;
+  const previewTarget = childTarget ? undefined : routeTarget;
+  const [lastChildTarget, setLastChildTarget] = useState<typeof childTarget>();
+  if (lastChildTarget !== childTarget) {
+    setLastChildTarget(childTarget);
+    if (childTarget) {
+      setDetailsVisible(false);
+      setChildThreadId(childTarget.threadId);
+    }
+  }
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Remove the consumed agents-sheet target from the native navigation route.
+  useEffect(() => {
+    if (childTarget) navigation.setParams({ inspector: undefined });
+  }, [childTarget, navigation]);
   const inspectorMode = (() => {
     if (previewTarget) return "preview";
     const mode =
@@ -522,8 +691,8 @@ function ThreadRouteContent(
   const revealPreview = useEffectEvent(() => showInspector());
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens the workspace navigator's inspector pane when route params bring a preview target
   useEffect(() => {
-    if (previewTarget) revealPreview();
-  }, [previewTarget]);
+    if (previewTarget && embed.embeddedMode !== "magpie-omni") revealPreview();
+  }, [previewTarget, embed.embeddedMode]);
   const routeEnvironmentRuntime = useRemoteEnvironmentRuntime(environmentId);
   const routeConnectionState =
     routeEnvironmentRuntime?.connectionState ?? (environmentId ? "available" : connectionState);
@@ -739,11 +908,15 @@ function ThreadRouteContent(
       return;
     }
 
-    void navigation.navigate("ThreadTerminal", {
-      environmentId: String(selectedThread.environmentId),
-      threadId: String(selectedThread.id),
-      ...(nextTerminalId ? { terminalId: nextTerminalId } : {}),
-    });
+    if (embed.embeddedMode === "magpie-omni") {
+      if (embed.permissions?.terminal === false || selectedThreadCwd === null) return;
+      setTerminalId(nextTerminalId ?? terminalMenuSessions[0]?.terminalId ?? DEFAULT_TERMINAL_ID);
+    } else
+      void navigation.navigate("ThreadTerminal", {
+        environmentId: String(selectedThread.environmentId),
+        threadId: String(selectedThread.id),
+        ...(nextTerminalId ? { terminalId: nextTerminalId } : {}),
+      });
   };
 
   const handleOpenNewTerminal = () => {
@@ -762,14 +935,32 @@ function ThreadRouteContent(
         ? { uniqueSuffix: uuidv4() }
         : {}),
     });
-    void navigation.navigate("ThreadTerminal", {
-      environmentId: String(selectedThread.environmentId),
-      threadId: String(selectedThread.id),
-      terminalId: nextId,
-    });
+    if (embed.embeddedMode === "magpie-omni") {
+      if (
+        embed.permissions?.terminal === false ||
+        embed.permissions?.actions === false ||
+        embed.permissions?.readOnly ||
+        selectedThreadCwd === null
+      )
+        return;
+      setTerminalId(nextId);
+    } else
+      void navigation.navigate("ThreadTerminal", {
+        environmentId: String(selectedThread.environmentId),
+        threadId: String(selectedThread.id),
+        terminalId: nextId,
+      });
   };
 
   const handleRunProjectScript = async (script: ProjectScript) => {
+    if (
+      embed.embeddedMode === "magpie-omni" &&
+      (embed.permissions?.terminal === false ||
+        embed.permissions?.actions === false ||
+        embed.permissions?.readOnly ||
+        selectedThreadCwd === null)
+    )
+      return;
     if (
       !selectedThread ||
       !selectedThreadProject?.workspaceRoot ||
@@ -815,11 +1006,15 @@ function ThreadRouteContent(
       },
     });
 
-    void navigation.navigate("ThreadTerminal", {
-      environmentId: String(selectedThread.environmentId),
-      threadId: String(selectedThread.id),
-      terminalId: targetTerminalId,
-    });
+    if (embed.embeddedMode === "magpie-omni") {
+      setTerminalId(targetTerminalId);
+      setTerminalLaunch((launch) => launch + 1);
+    } else
+      void navigation.navigate("ThreadTerminal", {
+        environmentId: String(selectedThread.environmentId),
+        threadId: String(selectedThread.id),
+        terminalId: targetTerminalId,
+      });
   };
   const threadGitControlProps = {
     environmentId: environmentIdRaw ?? "",
@@ -836,7 +1031,12 @@ function ThreadRouteContent(
     gitOperationLabel: gitState.gitOperationLabel,
     canOpenTerminal:
       Boolean(selectedThreadProject?.workspaceRoot) && (canReadTerminal || canOperateTerminal),
-    canOperateTerminal,
+    canOperateTerminal:
+      canOperateTerminal &&
+      (embed.embeddedMode !== "magpie-omni" ||
+        (embed.permissions?.terminal !== false &&
+          embed.permissions?.actions !== false &&
+          embed.permissions?.readOnly !== true)),
     canOpenFiles: Boolean(selectedThreadProject?.workspaceRoot),
     projectScripts: selectedThreadProject
       ? resolveProjectScripts(
@@ -1012,13 +1212,26 @@ function ThreadRouteContent(
     selectedThread === null ? "" : scopedThreadKey(selectedThread.environmentId, selectedThread.id),
     connectionStatusLabel !== null ? connectionStatusLabel : threadSyncLabel,
   );
-  const inspectorHeader = props.inspectorPresentation ? (
-    <ThreadInspectorHeader
-      title={selectedThread?.title ?? gt("Thread")}
-      subtitle={threadStatusLabel ?? undefined}
-      {...props.inspectorPresentation}
-    />
-  ) : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Publish the selected child's existing terminal controller to its native toolbar.
+  useLayoutEffect(() => {
+    props.onPaneTerminal?.({
+      threadId: threadId ?? "",
+      enabled:
+        selectedThreadCwd !== null &&
+        (canReadTerminal || canOperateTerminal) &&
+        embed.permissions?.terminal !== false,
+      visible: terminalId !== null,
+      toggle: () => (terminalId === null ? handleOpenTerminal() : closeTerminal()),
+    });
+  });
+  const inspectorHeader =
+    props.inspectorPresentation && !props.hideInspectorHeader ? (
+      <ThreadInspectorHeader
+        title={selectedThread?.title ?? gt("Thread")}
+        subtitle={threadStatusLabel ?? undefined}
+        {...props.inspectorPresentation}
+      />
+    ) : null;
   if (!environmentId || !threadId || !selectedThread) {
     return (
       <>
@@ -1049,6 +1262,82 @@ function ThreadRouteContent(
         onOpenPullRequest={openPullRequest}
       />
       <ThreadScreenBinding
+        footer={
+          embed.embeddedMode === "magpie-omni" &&
+          terminalId !== null &&
+          selectedThreadCwd !== null &&
+          embed.permissions?.terminal !== false ? (
+            <MagpieTerminalDrawer
+              key={`${selectedThread.environmentId}:${selectedThread.id}:${terminalLaunch}`}
+              environmentId={selectedThread.environmentId}
+              threadId={selectedThread.id}
+              terminalId={terminalId}
+              cwd={selectedThreadCwd}
+              worktreePath={
+                selectedThreadDetail?.thread.worktreePath ?? selectedThread.worktreePath ?? null
+              }
+              onSelect={setTerminalId}
+              onClose={() => setTerminalId(null)}
+              onRegisterDismiss={registerTerminalDismiss}
+            />
+          ) : null
+        }
+        details={
+          embed.embeddedMode === "magpie-omni" && !props.inspectorPresentation
+            ? {
+                environmentId: String(selectedThread.environmentId),
+                threadId: String(selectedThread.id),
+                visible: detailsVisible,
+                onClose: () => setDetailsVisible(false),
+                onOpenSubagent: setChildThreadId,
+                summary: {
+                  title: selectedThread.title,
+                  cwd: selectedThreadCwd,
+                  branch: selectedThread.branch ?? null,
+                  worktreePath:
+                    selectedThreadDetail?.thread.worktreePath ??
+                    selectedThread.worktreePath ??
+                    null,
+                  status: threadStatusLabel,
+                  subagents: selectedThreadDetail?.subagents ?? [],
+                },
+              }
+            : undefined
+        }
+        overlay={
+          embed.embeddedMode === "magpie-omni" ? (
+            <>
+              {childThreadId !== null ? (
+                <MagpieSubagentSidePane
+                  environmentId={String(selectedThread.environmentId)}
+                  childThreadId={childThreadId}
+                  parentThreadId={String(selectedThread.id)}
+                  parentTitle={selectedThread.title}
+                  subagents={selectedThreadDetail?.subagents ?? []}
+                  onSelect={setChildThreadId}
+                  onClose={() => setChildThreadId(null)}
+                  renderThread={(route, onPaneTerminal) => (
+                    <ThreadRouteScreen
+                      route={route}
+                      inspectorPresentation={{ onClose: () => setChildThreadId(null) }}
+                      hideInspectorHeader
+                      onPaneTerminal={onPaneTerminal}
+                    />
+                  )}
+                  onMaximize={() => {
+                    setChildThreadId(null);
+                    navigation.dispatch(
+                      StackActions.push("Thread", {
+                        environmentId: String(selectedThread.environmentId),
+                        threadId: childThreadId,
+                      }),
+                    );
+                  }}
+                />
+              ) : null}
+            </>
+          ) : null
+        }
         header={
           props.inspectorPresentation ? null : (
             <ThreadHeader
@@ -1059,6 +1348,12 @@ function ThreadRouteContent(
               inspectorMode={inspectorMode}
               onOpenFilesInspector={handleOpenFilesInspector}
               onReturnToThread={props.onReturnToThread}
+              detailsVisible={detailsVisible}
+              terminalVisible={terminalId !== null}
+              onToggleThreadDetails={() => setDetailsVisible((visible) => !visible)}
+              onToggleTerminalDrawer={() =>
+                terminalId === null ? handleOpenTerminal() : closeTerminal()
+              }
             />
           )
         }

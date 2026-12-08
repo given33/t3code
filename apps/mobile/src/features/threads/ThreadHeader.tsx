@@ -1,5 +1,11 @@
+import { MagpiePanelIcon } from "./MagpiePanelIcon";
+import { useMagpieCanvasColor } from "./magpieTheme";
+import { NavigationContext, NavigationRouteContext } from "@react-navigation/native";
+import { use, useLayoutEffect, useSyncExternalStore, type ReactNode } from "react";
+import { useScreenOptionsWriter } from "../../native/StackHeader";
 import { useMagpieEmbed } from "./MagpieEmbedContext";
 import { Pressable, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { Menu } from "../../components/ui/Menu";
@@ -30,12 +36,16 @@ export function ThreadHeader(props: {
   readonly hasThreadCwd: boolean;
   readonly inspectorMode: ThreadInspectorMode | null;
   readonly onOpenFilesInspector: () => void;
+  readonly onToggleThreadDetails?: () => void;
+  readonly onToggleTerminalDrawer?: () => void;
+  readonly detailsVisible?: boolean;
+  readonly terminalVisible?: boolean;
 }) {
   const embed = useMagpieEmbed();
   const gt = useGT();
   const m = useMessages();
   const goBack = useWorkspaceBackNavigation();
-  const { toggleAuxiliaryPane, startNewTask, togglePrimarySidebar } = useAdaptiveWorkspaceLayout();
+  const { toggleAuxiliaryPane, startNewTask } = useAdaptiveWorkspaceLayout();
   const { panes } = useWorkspacePaneState();
   const gitMenu = useThreadGitMenuDefinition(props.gitControls);
   const terminalMenu = threadTerminalMenu(props.gitControls, m);
@@ -71,65 +81,72 @@ export function ThreadHeader(props: {
       };
     };
     return (
-      <View
-        style={{
-          height: 52,
-          flexDirection: "row",
-          alignItems: "center",
-          paddingHorizontal: 10,
-          gap: 8,
-        }}
+      <MagpieThreadHeader
+        title={props.title}
+        subtitle={props.subtitle}
+        onReturnToThread={props.onReturnToThread}
       >
         <Pressable
-          accessibilityLabel={gt("Open sidebar")}
-          onPress={togglePrimarySidebar}
+          accessibilityLabel={gt("Toggle thread details")}
+          accessibilityRole="button"
+          accessibilityState={{ expanded: props.detailsVisible }}
+          onPress={props.onToggleThreadDetails}
           style={{ width: 32, height: 32, alignItems: "center", justifyContent: "center" }}
         >
-          <SymbolView name="sidebar.left" size={18} tintColorClassName="accent-foreground" />
+          <MagpiePanelIcon kind="details" />
         </Pressable>
-        <Text
-          numberOfLines={1}
-          style={{ flex: 1, fontSize: 14, lineHeight: 20, fontWeight: "500" }}
+        <Pressable
+          accessibilityLabel={gt("Toggle terminal drawer")}
+          accessibilityRole="button"
+          accessibilityState={{
+            expanded: props.terminalVisible,
+            disabled:
+              embed.permissions?.terminal === false ||
+              !props.hasThreadCwd ||
+              !props.gitControls.canOpenTerminal,
+          }}
+          disabled={
+            embed.permissions?.terminal === false ||
+            !props.hasThreadCwd ||
+            !props.gitControls.canOpenTerminal
+          }
+          onPress={props.onToggleTerminalDrawer}
+          style={{
+            width: 32,
+            height: 32,
+            alignItems: "center",
+            justifyContent: "center",
+            opacity:
+              embed.permissions?.terminal === false ||
+              !props.hasThreadCwd ||
+              !props.gitControls.canOpenTerminal
+                ? 0.35
+                : 1,
+          }}
         >
-          {props.title}
-        </Text>
-        {props.subtitle ? (
-          <View
-            className="bg-subtle"
-            style={{
-              height: 20,
-              borderRadius: 4,
-              paddingHorizontal: 6,
-              justifyContent: "center",
-              maxWidth: 100,
-            }}
-          >
-            <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 12, fontWeight: "500" }}>
-              {props.subtitle}
-            </Text>
-          </View>
-        ) : null}
-        {actions.map((action) => (
-          <Pressable
-            key={action.accessibilityLabel}
-            accessibilityLabel={action.accessibilityLabel}
-            disabled={action.disabled}
-            onPress={action.onPress}
-            style={{ width: 32, height: 32, alignItems: "center", justifyContent: "center" }}
-          >
-            <SymbolView name={action.icon} size={18} tintColorClassName="accent-foreground" />
-          </Pressable>
-        ))}
+          <MagpiePanelIcon kind="terminal" />
+        </Pressable>
         <Menu
           accessibilityLabel={gt("More actions")}
-          actions={menus.flatMap((menu) => menu.items.map(toMenu))}
+          actions={[
+            ...actions.map((action, index) =>
+              toMenu({
+                id: `files-${index}`,
+                title: action.accessibilityLabel,
+                icon: typeof action.icon === "string" ? action.icon : action.icon.ios,
+                disabled: action.disabled,
+                onPress: action.onPress,
+              }),
+            ),
+            ...menus.flatMap((menu) => menu.items.map(toMenu)),
+          ]}
           onPressAction={({ nativeEvent }) => leafActions.get(nativeEvent.event)?.()}
         >
           <View style={{ width: 32, height: 32, alignItems: "center", justifyContent: "center" }}>
             <SymbolView name="ellipsis" size={18} tintColorClassName="accent-foreground" />
           </View>
         </Menu>
-      </View>
+      </MagpieThreadHeader>
     );
   }
   return (
@@ -151,5 +168,79 @@ export function ThreadHeader(props: {
       menus={menus}
       hideBottomBorder
     />
+  );
+}
+
+export function MagpieThreadHeader(props: {
+  readonly title: string;
+  readonly subtitle?: string;
+  readonly onReturnToThread?: () => void;
+  readonly children?: ReactNode;
+}) {
+  const gt = useGT();
+  const canvas = useMagpieCanvasColor();
+  const insets = useSafeAreaInsets();
+  const navigation = use(NavigationContext);
+  const route = use(NavigationRouteContext);
+  const goBack = useWorkspaceBackNavigation();
+  const { togglePrimarySidebar } = useAdaptiveWorkspaceLayout();
+  const setOptions = useScreenOptionsWriter();
+  const threadBelow = useSyncExternalStore(
+    (onChange) => navigation?.addListener("state", onChange) ?? (() => {}),
+    () => {
+      const routes = navigation?.getState()?.routes;
+      const index = routes?.findIndex((candidate) => candidate.key === route?.key) ?? -1;
+      return route?.name === "Thread" && index > 0 && routes?.[index - 1]?.name === "Thread";
+    },
+  );
+  const isSecondaryThread = threadBelow || props.onReturnToThread !== undefined;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the inline bar owns this screen's navigation chrome, including loading transitions
+  useLayoutEffect(() => {
+    setOptions?.({ headerShown: false, headerBackVisible: false });
+  }, [setOptions]);
+  return (
+    <View
+      style={{
+        backgroundColor: canvas,
+        paddingTop: insets.top,
+        height: 52 + insets.top,
+        flexDirection: "row",
+        alignItems: "center",
+        paddingHorizontal: 10,
+        gap: 8,
+      }}
+    >
+      <Pressable
+        accessibilityLabel={isSecondaryThread ? gt("Return to chat") : gt("Open sidebar")}
+        onPress={isSecondaryThread ? (props.onReturnToThread ?? goBack) : togglePrimarySidebar}
+        style={{ width: 32, height: 32, alignItems: "center", justifyContent: "center" }}
+      >
+        <SymbolView
+          name={isSecondaryThread ? "chevron.left" : "sidebar.left"}
+          size={18}
+          tintColorClassName="accent-foreground"
+        />
+      </Pressable>
+      <Text numberOfLines={1} style={{ flex: 1, fontSize: 14, lineHeight: 20, fontWeight: "500" }}>
+        {props.title}
+      </Text>
+      {props.subtitle ? (
+        <View
+          className="bg-subtle"
+          style={{
+            height: 20,
+            borderRadius: 4,
+            paddingHorizontal: 6,
+            justifyContent: "center",
+            maxWidth: 100,
+          }}
+        >
+          <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 12, fontWeight: "500" }}>
+            {props.subtitle}
+          </Text>
+        </View>
+      ) : null}
+      {props.children}
+    </View>
   );
 }

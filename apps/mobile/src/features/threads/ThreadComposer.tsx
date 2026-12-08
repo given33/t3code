@@ -1,3 +1,5 @@
+import { ProviderIcon } from "../../components/ProviderIcon";
+import { useMagpieCanvasColor } from "./magpieTheme";
 import {
   buildTraitsTriggerDisplay,
   getPromptControlledTraits,
@@ -274,6 +276,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   const foregroundColor = useUniwindTheme()["--color-foreground"];
   const embed = useMagpieEmbed();
   const embedded = embed.embeddedMode === "magpie-omni";
+  const canvas = useMagpieCanvasColor();
   const scaledBodyText = useComposerTextRole();
   const bodyText = embedded ? { ...scaledBodyText, fontSize: 16, lineHeight: 26 } : scaledBodyText;
   const fallbackInputRef = useRef<ComposerEditorHandle>(null);
@@ -320,7 +323,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     draftMessage.trim().length > 0 ||
     draftAttachments.length > 0 ||
     (queuedEdit?.existingAttachments.length ?? 0) > 0;
-  const showStopAction = !hasContent && props.canStopThread && queuedEdit === null;
+  const showStopAction = (embedded || !hasContent) && props.canStopThread && queuedEdit === null;
   const onResumeQueue = props.onResumeQueue;
   const [resumingQueue, setResumingQueue] = useState(false);
   const showResumeAction =
@@ -715,7 +718,9 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     messages,
   ).label;
   const modelControl = embedded ? (
-    <View style={{ minWidth: 0, flex: 1, flexDirection: "row", gap: 4 }}>
+    <View
+      style={{ minWidth: 0, flexShrink: 1, flexDirection: "row", gap: 4, alignItems: "center" }}
+    >
       <View style={{ minWidth: 0, flexShrink: 1 }}>
         <ComposerInlineControl
           label={
@@ -725,6 +730,9 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
             gt("Choose model")
           }
           accessibilityLabel={gt("Model settings")}
+          renderIcon={(size) => (
+            <ProviderIcon provider={selectedProviderStatus?.driver} size={size} />
+          )}
           maxWidth={150}
           onPress={openSettings}
         />
@@ -792,6 +800,33 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       />
     ) : null;
 
+  const primaryAction = showStopAction ? (
+    <ComposerActionButton
+      size={usesLargeControls ? "large" : "regular"}
+      accessibilityLabel={gt("Stop agent")}
+      icon="stop.fill"
+      variant="danger"
+      disabled={!props.canOperateThread}
+      onPress={props.onStopThread}
+    />
+  ) : showResumeAction ? (
+    <ComposerActionButton
+      size={usesLargeControls ? "large" : "regular"}
+      accessibilityLabel={gt("Resume thread")}
+      icon="play"
+      disabled={!props.canOperateThread || resumingQueue}
+      onPress={() => void handleResumeQueue()}
+    />
+  ) : (
+    <SendActionButton
+      size={usesLargeControls ? "large" : "regular"}
+      accessibilityLabel={sendBlockedReason ?? sendLabel}
+      presentation={sendPresentation}
+      disabled={!canSend}
+      onSend={handleSend}
+    />
+  );
+
   return (
     <Animated.View
       onLayout={(event) => props.onHeightChange?.(event.nativeEvent.layout.height)}
@@ -799,14 +834,17 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       style={{
         paddingTop: 6,
         paddingBottom: (props.bottomInset ?? 0) + THREAD_COMPOSER_BOTTOM_GUTTER,
-        backgroundColor:
-          Platform.OS === "android" ? themeColorWithAlpha(composerPanel, 1) : undefined,
+        backgroundColor: embedded
+          ? canvas
+          : Platform.OS === "android"
+            ? themeColorWithAlpha(composerPanel, 1)
+            : undefined,
       }}
     >
       {/* Use a plain View: Reanimated Animated.View drops experimental_backgroundImage on Android. */}
       <View
         className={
-          Platform.OS === "android"
+          embedded || Platform.OS === "android"
             ? "hidden"
             : "absolute inset-0 bg-linear-to-b from-screen/0 via-screen/60 to-screen/90"
         }
@@ -863,7 +901,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
         <ComposerSurface
           animateLayout={false}
           style={{
-            borderRadius: embedded ? 16 : usesLargeControls ? 31 : 27,
+            borderRadius: embedded ? 20 : usesLargeControls ? 31 : 27,
             borderCurve: "circular",
             overflow: "hidden",
             paddingVertical: surfacePaddingVertical,
@@ -893,7 +931,11 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
           <View
             style={
               embedded
-                ? { height: 84, paddingTop: 44, paddingBottom: 8, paddingHorizontal: 10 }
+                ? {
+                    height: 84,
+                    paddingTop: 44,
+                    paddingHorizontal: 10,
+                  }
                 : undefined
             }
             onLayout={(event) => {
@@ -1123,6 +1165,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                 {embedded && embed.dictationAdapter ? (
                   <MagpieVoiceHud
                     threadKey={composerDraftKey}
+                    onFocus={() => inputRef.current?.focus()}
                     disabled={isSubmissionLocked}
                     onInsert={(text, edit) => {
                       const insertion = replaceTextSelection({
@@ -1155,32 +1198,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                     onCancel={voiceInput.cancel}
                   />
                 )}
-                {showStopAction ? (
-                  <ComposerActionButton
-                    size={usesLargeControls ? "large" : "regular"}
-                    accessibilityLabel={gt("Stop agent")}
-                    icon="stop.fill"
-                    variant="danger"
-                    disabled={!props.canOperateThread}
-                    onPress={props.onStopThread}
-                  />
-                ) : showResumeAction ? (
-                  <ComposerActionButton
-                    size={usesLargeControls ? "large" : "regular"}
-                    accessibilityLabel={gt("Resume thread")}
-                    icon="play"
-                    disabled={!props.canOperateThread || resumingQueue}
-                    onPress={() => void handleResumeQueue()}
-                  />
-                ) : (
-                  <SendActionButton
-                    size={usesLargeControls ? "large" : "regular"}
-                    accessibilityLabel={sendBlockedReason ?? sendLabel}
-                    presentation={sendPresentation}
-                    disabled={!canSend}
-                    onSend={handleSend}
-                  />
-                )}
+                {primaryAction}
               </View>
             </ComposerDictationDraftContent>
           </View>

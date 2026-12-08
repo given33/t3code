@@ -1,5 +1,8 @@
-import { useMagpieEmbed } from "../features/threads/MagpieEmbedContext";
-import { useState, type ReactNode } from "react";
+import {
+  MagpieBottomInsetHandledContext,
+  useMagpieEmbed,
+} from "../features/threads/MagpieEmbedContext";
+import { use, useState, type ReactNode } from "react";
 import { I18nManager, Platform, type ViewStyle } from "react-native";
 import Animated, {
   FadeIn,
@@ -190,7 +193,7 @@ export function ComposerSurface(props: {
   const embedded = useMagpieEmbed().embeddedMode === "magpie-omni";
   const targetBorderRadius =
     typeof props.style.borderRadius === "number" ? props.style.borderRadius : 0;
-  const shouldAnimate = props.animateLayout !== false && Platform.OS !== "android";
+  const shouldAnimate = !embedded && props.animateLayout !== false && Platform.OS !== "android";
   const animatedBorderRadius = useDerivedValue(() =>
     shouldAnimate
       ? withTiming(targetBorderRadius, {
@@ -210,7 +213,9 @@ export function ComposerSurface(props: {
   return (
     <Animated.View
       className={
-        Platform.OS === "android" ? undefined : "shadow-[0_6px_28px] shadow-adaptive-black-a15-a35"
+        embedded || Platform.OS === "android"
+          ? undefined
+          : "shadow-[0_6px_28px] shadow-adaptive-black-a15-a35"
       }
       layout={layoutTransition}
       style={[
@@ -220,18 +225,20 @@ export function ComposerSurface(props: {
         },
       ]}
     >
-      <AnimatedGlassSurface
-        chrome="none"
-        fallbackColor={colors["--color-composer-surface"]}
-        fallbackClassName="border border-composer-border"
-        glassEffectStyle="regular"
-        pointerEvents="none"
-        tintColor="transparent"
-        layout={layoutTransition}
-        style={[{ position: "absolute", inset: 0 }, animatedShapeStyle]}
-      >
-        {null}
-      </AnimatedGlassSurface>
+      {!embedded ? (
+        <AnimatedGlassSurface
+          chrome="none"
+          fallbackColor={colors["--color-composer-surface"]}
+          fallbackClassName="border border-composer-border"
+          glassEffectStyle="regular"
+          pointerEvents="none"
+          tintColor="transparent"
+          layout={layoutTransition}
+          style={[{ position: "absolute", inset: 0 }, animatedShapeStyle]}
+        >
+          {null}
+        </AnimatedGlassSurface>
+      ) : null}
       <Animated.View
         collapsable={false}
         layout={layoutTransition}
@@ -280,6 +287,7 @@ export function useComposerChrome() {
  * changing it at keyboardDidHide makes the composer land low, then jump back above the safe area.
  */
 export function useComposerBottomInset() {
+  const bottomInsetHandled = use(MagpieBottomInsetHandledContext);
   const embed = useMagpieEmbed();
   const insets = useSafeAreaInsets();
   const windowMetrics = useNativeLayoutMetrics();
@@ -292,7 +300,7 @@ export function useComposerBottomInset() {
     Platform.OS === "ios" ? (windowMetrics?.safeArea.bottom ?? insets.bottom) : insets.bottom;
   // Host measurement already includes its home indicator; take the maximum, never sum them.
   if (embed.embeddedMode === "magpie-omni")
-    return Math.max(0, embed.bottomTabInset, bottomSafeArea);
+    return bottomInsetHandled ? 2 : Math.max(0, embed.bottomTabInset, bottomSafeArea);
   // The pill already adds its own gutter; iPad and Duo align its edge with the native bar.
   const alignedBottomInset =
     bottomBarInset ??

@@ -1,3 +1,11 @@
+import { Animated as NativeAnimated } from "react-native";
+import { useMagpiePanelMotion } from "../threads/magpiePanelMotion";
+import { StackActions } from "@react-navigation/native";
+import { WorkspaceRootScreen } from "./workspace/WorkspaceRootScreen";
+import {
+  MagpieWorkspaceDrawerScope,
+  magpieWorkspaceDetailAction,
+} from "./workspace/MagpieWorkspaceDrawerScope";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { useMagpieEmbed } from "../threads/MagpieEmbedContext";
 import { magpieDrawerGeometry, magpieDrawerSwipe } from "../../lib/layout";
@@ -278,9 +286,11 @@ function AdaptiveWorkspaceLayoutContent(
   },
 ) {
   const gt = useGT();
-  const embedded = useMagpieEmbed().embeddedMode === "magpie-omni";
+  const embed = useMagpieEmbed();
+  const embedded = embed.embeddedMode === "magpie-omni";
   const { themeAppearance } = useAppearancePreferences();
   const [magpieDrawerOpen, setMagpieDrawerOpen] = useState(false);
+  const [magpieDrawerTab, setMagpieDrawerTab] = useState<WorkspaceTab | "settings">("threads");
   const floatingTabsEnabled = useAndroidFloatingTabs();
   const projectGroupingMode = props.projectGroupingMode;
   const nativeWorkspace = use(NativeWorkspaceModeContext);
@@ -590,6 +600,11 @@ function AdaptiveWorkspaceLayoutContent(
     tab: WorkspaceTab | "settings",
     options?: { readonly columns?: boolean },
   ) => {
+    if (compactMagpie) {
+      setMagpieDrawerTab(tab);
+      setMagpieDrawerOpen(true);
+      return;
+    }
     const state = rootStackState(navigation);
     if (!state) return;
     const { workspace, overlays } = workspaceRoutesOf(state.routes.slice(0, state.index + 1));
@@ -622,7 +637,12 @@ function AdaptiveWorkspaceLayoutContent(
       if (layout.variant === "medium") setPrimarySidebarVisible(false);
       workspace?.dispatch({ type: "select", tab: workspaceTabOf(detail.name) });
       startOpeningDetail(detail);
-      navigation.dispatch(selectWorkspaceDetail(detail, sheet));
+      if (compactMagpie) {
+        const state = rootStackState(navigation);
+        const top = state?.routes[state.index];
+        navigation.dispatch(magpieWorkspaceDetailAction(detail, top?.name, top?.key));
+        if (sheet) navigation.dispatch(StackActions.push(sheet.name, sheet.params));
+      } else navigation.dispatch(selectWorkspaceDetail(detail, sheet));
     });
   }
   const handleSelectThreadRoute = (params: ReactNavigation.RootParamList["Thread"]) =>
@@ -1023,20 +1043,27 @@ function AdaptiveWorkspaceLayoutContent(
       content={workspaceInspector?.content}
     />
   );
+  const drawerMotion = useMagpiePanelMotion(
+    compactMagpie && magpieDrawerOpen,
+    -Math.min(viewportWidth * 0.86, 356),
+  );
   const magpieDrawer =
-    compactMagpie && magpieDrawerOpen ? (
+    compactMagpie && drawerMotion.presented ? (
       <View style={{ position: "absolute", inset: 0, zIndex: 100, elevation: 30 }}>
         <Pressable
           accessibilityLabel={gt("Close sidebar")}
           onPress={() => setMagpieDrawerOpen(false)}
           style={{ position: "absolute", inset: 0, backgroundColor: "rgba(0,0,0,0.18)" }}
         />
-        <View
+        <NativeAnimated.View
           accessibilityViewIsModal
           className="border-drawer-border bg-drawer"
           style={{
             position: "absolute",
             ...drawerGeometry,
+            transform: [{ translateX: drawerMotion.offset }],
+            width: Math.min(viewportWidth * 0.86, 356),
+            bottom: Math.max(drawerGeometry.bottom, embed.bottomTabInset + 10),
             boxShadow: [
               {
                 offsetX: 0,
@@ -1050,10 +1077,15 @@ function AdaptiveWorkspaceLayoutContent(
         >
           <View style={{ flex: 1, overflow: "hidden", borderRadius: 14 }}>
             <PaneContext value="sidebar">
-              <WorkspaceThreadSidebar />
+              <MagpieWorkspaceDrawerScope
+                initialTab={magpieDrawerTab}
+                onClose={() => setMagpieDrawerOpen(false)}
+              >
+                <WorkspaceRootScreen />
+              </MagpieWorkspaceDrawerScope>
             </PaneContext>
           </View>
-        </View>
+        </NativeAnimated.View>
       </View>
     ) : null;
   if (nativeWorkspace) {

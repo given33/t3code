@@ -1,3 +1,7 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { usePendingTaskListActions } from "../features/home/usePendingTaskListActions";
+import { buildPendingNewTasks } from "./pending-new-tasks-model";
 import {
   AuthOrchestrationOperateScope,
   CommandId,
@@ -27,6 +31,7 @@ const state = vi.hoisted(() => ({
   interaction: vi.fn(),
   prepare: vi.fn(),
   checkout: vi.fn(),
+  pendingTaskConfirm: vi.fn<(request: { onConfirm: () => void; onCancel?: () => void }) => void>(),
   // Delivery runs commands as Effects; tests steer them with the settled results the mocks return.
   command: (Effect: typeof import("effect/Effect"), settle: (input: unknown) => unknown) => ({
     label: "command",
@@ -63,6 +68,10 @@ const state = vi.hoisted(() => ({
   },
 }));
 vi.mock("react-native", () => ({ Alert: { alert: vi.fn() } }));
+vi.mock("../components/ui/Dialog", () => ({ alert: vi.fn(), confirm: state.pendingTaskConfirm }));
+vi.mock("../features/home/thread-dismissal", () => ({
+  withThreadDismissal: async (_key: string, remove: () => Promise<boolean>) => remove(),
+}));
 vi.mock("./session", async () => {
   const { Atom } = await import("effect/reactivity");
   const { appAtomRegistry } = await import("./atom-registry");
@@ -151,8 +160,22 @@ vi.mock("./thread-outbox-removal", () => ({
 }));
 vi.mock("./use-thread-outbox", async () => {
   const { Atom } = await import("effect/reactivity");
+  const { appAtomRegistry } = await import("./atom-registry");
+  const editingQueuedMessageIdsAtom = Atom.make<Readonly<Record<string, true>>>({}).pipe(
+    Atom.keepAlive,
+  );
   return {
-    editingQueuedMessageIdsAtom: Atom.make({}).pipe(Atom.keepAlive),
+    editingQueuedMessageIdsAtom,
+    holdEditingQueuedMessage: (id: string) =>
+      appAtomRegistry.set(editingQueuedMessageIdsAtom, {
+        ...appAtomRegistry.get(editingQueuedMessageIdsAtom),
+        [id]: true,
+      }),
+    releaseEditingQueuedMessage: (id: string) => {
+      const next = { ...appAtomRegistry.get(editingQueuedMessageIdsAtom) };
+      delete next[id];
+      appAtomRegistry.set(editingQueuedMessageIdsAtom, next);
+    },
     dispatchingQueuedMessageIdsAtom: Atom.make<Readonly<Record<MessageId, true>>>({}).pipe(
       Atom.keepAlive,
     ),
@@ -173,9 +196,9 @@ vi.mock("./use-composer-drafts", async () => {
     }),
     replaceComposerDraftAttachments: vi.fn(),
     setFreshSessionPending: vi.fn(),
-    undoComposerDraftMerge: vi.fn(),
+    undoComposerDraftMerge: vi.fn(async () => {}),
     updateComposerDraftSettings: vi.fn(),
-    waitForComposerDraftsLoaded: vi.fn(),
+    waitForComposerDraftsLoaded: vi.fn(async () => {}),
   };
 });
 
@@ -230,6 +253,7 @@ function startDelivery(): void {
 }
 
 beforeEach(() => {
+  state.pendingTaskConfirm.mockReset();
   setOperateGrant("primary", true);
   setOperateGrant("secondary", false);
   state.draftText = "Keep this draft separate";
@@ -531,6 +555,29 @@ describe("queued task operation access", () => {
   );
 });
 
+function openDeleteConfirmation(queued: QueuedThreadMessage) {
+  const [task] = buildPendingNewTasks({
+    queuedMessages: [queued],
+    drafts: {},
+    sendGate: {
+      connectedEnvironmentIds: new Set(),
+      operableEnvironmentIds: new Set(),
+      shellStatuses: new Map(),
+      retryingMessageIds: {},
+      heldMessageIds: {},
+    },
+  });
+  if (!task) throw new Error("Missing pending task");
+  function Actions() {
+    usePendingTaskListActions(() => {}).confirmDeletePendingTask(task!);
+    return null;
+  }
+  renderToStaticMarkup(createElement(Actions));
+  const request = state.pendingTaskConfirm.mock.lastCall?.[0];
+  if (!request) throw new Error("Missing delete confirmation");
+  return request;
+}
+
 describe("queued task whose launch reply is lost", () => {
   const queuedTask = (creation: Partial<NonNullable<QueuedThreadMessage["creation"]>> = {}) =>
     message({
@@ -546,6 +593,56 @@ describe("queued task whose launch reply is lost", () => {
         ...creation,
       },
     });
+
+  it("holds a pending task across reconnect until its open deletion is confirmed", async () => {
+    const queued = queuedTask();
+    setOperateGrant("secondary", true);
+    await state.manager.enqueue(queued);
+    const confirmation = openDeleteConfirmation(queued);
+    expect(appAtomRegistry.get(editingQueuedMessageIdsAtom)[queued.messageId]).toBe(true);
+    openDeleteConfirmation(queued);
+    expect(state.pendingTaskConfirm).toHaveBeenCalledOnce();
+    // Drive the real drain with a second sendable message while this task is held.
+    await state.manager.enqueue(
+      message({ messageId: MessageId.make("control"), commandId: CommandId.make("control") }),
+    );
+    await runDrain();
+    expect(state.start).toHaveBeenCalledOnce();
+    expect(state.start.mock.calls[0]?.[0].input.message.messageId).toBe("control");
+    expect(remaining()).toEqual([queued]);
+    const deleted = Promise.withResolvers<void>();
+    const release = appAtomRegistry.subscribe(state.manager.queuedMessagesByThreadKeyAtom, () => {
+      if (!remaining().includes(queued)) deleted.resolve();
+    });
+    confirmation.onConfirm();
+    await deleted.promise.finally(release);
+    expect(remaining()).toEqual([]);
+  });
+
+  it("releases a cancelled deletion but preserves an existing editor hold", async () => {
+    const queued = queuedTask();
+    await state.manager.enqueue(queued);
+    openDeleteConfirmation(queued).onCancel?.();
+    expect(appAtomRegistry.get(editingQueuedMessageIdsAtom)[queued.messageId]).toBeUndefined();
+    appAtomRegistry.set(editingQueuedMessageIdsAtom, { [queued.messageId]: true });
+    openDeleteConfirmation(queued).onCancel?.();
+    expect(appAtomRegistry.get(editingQueuedMessageIdsAtom)[queued.messageId]).toBe(true);
+    expect(remaining()).toEqual([queued]);
+  });
+
+  it("restores rejected settings to the draft instead of permanently retrying", async () => {
+    const queued = message({ runtimeMode: "approval-required" });
+    setOperateGrant("secondary", true);
+    await state.manager.enqueue(queued);
+    state.runtime.mockResolvedValueOnce(
+      AsyncResult.failure(Cause.fail(new Error("Command was previously rejected"))),
+    );
+    await runDrain();
+    expect(state.runtime).toHaveBeenCalledOnce();
+    expect(state.start).not.toHaveBeenCalled();
+    expect(remaining()).toEqual([]);
+    expect(state.draftText).toContain(queued.text);
+  });
 
   /** The server creates the thread, but the launch reply is lost; the thread then shows up. */
   async function loseLaunchReply(queued: QueuedThreadMessage, edit?: string): Promise<void> {

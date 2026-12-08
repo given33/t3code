@@ -1,3 +1,8 @@
+import { useMagpieEmbed } from "../../threads/MagpieEmbedContext";
+import { MagpieWorkspaceDrawerContext } from "./MagpieWorkspaceDrawerScope";
+import { IconButton } from "../../../components/ui/IconButton";
+import { GlassSurface } from "../../../components/ui/GlassSurface";
+import { TextInput } from "react-native";
 import { WorkspaceNoTabs } from "./WorkspaceNoTabs";
 import { isSharedSlotTab } from "./navigation-tab-order";
 import { SharedSlotTitle } from "./SharedSlotTitle";
@@ -59,7 +64,9 @@ function WorkspaceRootTitle(props: {
   const gt = useGT();
   const m = useMessages();
   const { state, settingsOpen } = useWorkspaceTabs()!;
-  const maxWidth = Math.max(0, props.columnWidth - (use(HeaderItemsWidthContext) ?? 160));
+  const drawer = use(MagpieWorkspaceDrawerContext);
+  const headerItemsWidth = use(HeaderItemsWidthContext);
+  const maxWidth = Math.max(0, props.columnWidth - (drawer ? 64 : (headerItemsWidth ?? 160)));
   const enabled = useEnabledNavigationTabs();
   const tabTitle = settingsOpen
     ? gt("Settings")
@@ -89,7 +96,9 @@ function WorkspaceRootTitle(props: {
 function WorkspaceRootContent() {
   const gt = useGT();
   const m = useMessages();
+  const drawer = use(MagpieWorkspaceDrawerContext);
   const navigation = useNavigation();
+  const embed = useMagpieEmbed();
   const { width: windowWidth } = useWindowDimensions();
   const { layout, startNewTask } = useAdaptiveWorkspaceLayout();
   const primaryColumn = use(NativePrimaryColumnContext);
@@ -106,7 +115,7 @@ function WorkspaceRootContent() {
     (layout.usesSplitView ||
       deviceType === "pad" ||
       (nativeMetrics !== null && nativeMetrics.verticalBarEdge !== "none"));
-  const width = columnMetrics?.width ?? windowWidth;
+  const width = drawer ? Math.min(windowWidth * 0.86, 356) : (columnMetrics?.width ?? windowWidth);
   const insets = useSafeAreaInsets();
   const keyboardHeight = useKeyboardState((keyboard) => keyboard.height);
   const workspace = useWorkspaceTabs()!;
@@ -117,12 +126,17 @@ function WorkspaceRootContent() {
   const renderHeaderTitle = () => (
     <WorkspaceRootTitle
       columnWidth={width}
-      onOpenEnvironments={() => openSettings(navigation, "SettingsEnvironments")}
+      onOpenEnvironments={() => {
+        if (drawer || embed.embeddedMode === "magpie-omni")
+          navigation.navigate("SettingsEnvironments");
+        else openSettings(navigation, "SettingsEnvironments");
+      }}
     />
   );
   const tab = state.tabs[settingsOpen ? "settings" : state.selectedTab];
-  const bottomClearance =
-    layout.variant === "medium" && !workspaceUsesColumns(state.selectedTab)
+  const bottomClearance = drawer
+    ? workspaceDockBottomClearance({ bottomInset: 0, keyboardHeight })
+    : layout.variant === "medium" && !workspaceUsesColumns(state.selectedTab)
       ? workspaceDockBottomClearance({ bottomInset: insets.bottom, keyboardHeight })
       : isDuoDevice(deviceType)
         ? // The column's safe area holds the Duo's search toolbar, but not the sidebar's own tab bar.
@@ -140,41 +154,82 @@ function WorkspaceRootContent() {
   return (
     <WorkspaceTabsContext value={context}>
       <View className={sidebarPicker ? "flex-1 bg-drawer" : "flex-1 bg-screen"}>
-        <NativeStackScreenOptions
-          optionsVersion={[
-            settingsOpen,
-            state.selectedTab,
-            width,
-            sidebarNavigation,
-            enabled.length,
-          ]}
-          options={{
-            title: settingsOpen
-              ? gt("Settings")
-              : enabled.length
-                ? m(TAB_TITLES[state.selectedTab])
-                : gt("Navigation", {
-                    $context: "screen title when every navigation tab is hidden",
-                  }),
-            headerShown: true,
-            headerTransparent: NATIVE_LIQUID_GLASS_SUPPORTED,
-            headerStyle: NATIVE_LIQUID_GLASS_SUPPORTED
-              ? { backgroundColor: "transparent" }
-              : undefined,
-            contentStyle: undefined,
-            ...(enabled.length === 0
-              ? { headerSearchBarOptions: undefined, unstable_headerRightItems: () => [] }
-              : {}),
-            unstable_headerLeftItems: () => [],
-            // Beside a detail column the tab bar names the tab and the detail header the page,
-            // so the sidebar keeps the brand.
-            headerTitle:
-              sidebarNavigation || (!settingsOpen && workspaceUsesColumns(state.selectedTab))
-                ? renderHeaderTitle
+        {!drawer ? (
+          <NativeStackScreenOptions
+            optionsVersion={[
+              settingsOpen,
+              state.selectedTab,
+              width,
+              sidebarNavigation,
+              enabled.length,
+            ]}
+            options={{
+              title: settingsOpen
+                ? gt("Settings")
+                : enabled.length
+                  ? m(TAB_TITLES[state.selectedTab])
+                  : gt("Navigation", {
+                      $context: "screen title when every navigation tab is hidden",
+                    }),
+              headerShown: true,
+              headerTransparent: NATIVE_LIQUID_GLASS_SUPPORTED,
+              headerStyle: NATIVE_LIQUID_GLASS_SUPPORTED
+                ? { backgroundColor: "transparent" }
                 : undefined,
-          }}
-        />
-        <SafeAreaInsetsContext value={compactTabs ? { ...insets, bottom: 0 } : insets}>
+              contentStyle: undefined,
+              ...(enabled.length === 0
+                ? { headerSearchBarOptions: undefined, unstable_headerRightItems: () => [] }
+                : {}),
+              unstable_headerLeftItems: () => [],
+              // Beside a detail column the tab bar names the tab and the detail header the page,
+              // so the sidebar keeps the brand.
+              headerTitle:
+                sidebarNavigation || (!settingsOpen && workspaceUsesColumns(state.selectedTab))
+                  ? renderHeaderTitle
+                  : undefined,
+            }}
+          />
+        ) : null}
+        {drawer ? (
+          <View className="px-3 pt-3 pb-2 gap-2">
+            <View className="flex-row items-center justify-between">
+              {renderHeaderTitle()}
+              <GlassSurface style={{ borderRadius: 24 }}>
+                <IconButton
+                  icon="magnifyingglass"
+                  accessibilityLabel={gt("Search")}
+                  onPress={() =>
+                    workspace.dispatch({
+                      type: "search",
+                      tab: settingsOpen ? "settings" : state.selectedTab,
+                    })
+                  }
+                />
+              </GlassSurface>
+            </View>
+            {tab.searchMode !== "resting" ? (
+              <TextInput
+                autoFocus
+                accessibilityLabel={gt("Search")}
+                placeholder={gt("Search")}
+                value={tab.query}
+                onChangeText={(query) =>
+                  workspace.dispatch({
+                    type: "query",
+                    tab: settingsOpen ? "settings" : state.selectedTab,
+                    query,
+                  })
+                }
+                className="rounded-xl bg-secondary px-3 py-2 text-foreground"
+              />
+            ) : null}
+          </View>
+        ) : null}
+        <SafeAreaInsetsContext
+          value={
+            drawer || compactTabs ? { ...insets, top: drawer ? 0 : insets.top, bottom: 0 } : insets
+          }
+        >
           {/* Usage draws its own header, and skips its body itself. */}
           {headerOnly && (settingsOpen || state.selectedTab !== "usage") ? null : settingsOpen ? (
             <WorkspaceSettingsList />
@@ -190,10 +245,14 @@ function WorkspaceRootContent() {
             <WorkspaceExtraTab tab={state.selectedTab} />
           )}
         </SafeAreaInsetsContext>
-        {deviceType !== "pad" && deviceType !== "phone" && sidebarPicker ? (
-          <WorkspaceTabDock placement="column" />
+        {drawer || (deviceType !== "pad" && deviceType !== "phone" && sidebarPicker) ? (
+          <WorkspaceTabDock
+            placement="column"
+            compact={drawer ? true : undefined}
+            showsCompose={drawer ? true : undefined}
+          />
         ) : null}
-        {enabled.length === 0 && !settingsOpen ? null : settingsOpen ||
+        {drawer || (enabled.length === 0 && !settingsOpen) ? null : settingsOpen ||
           workspaceUsesColumns(state.selectedTab) ? (
           <WorkspaceToolbar sidebar={sidebarNavigation} onNewTask={startNewTask} />
         ) : (
@@ -206,6 +265,9 @@ function WorkspaceRootContent() {
 
 export function WorkspaceRootScreen() {
   const workspace = useWorkspaceTabs();
+  const drawer = use(MagpieWorkspaceDrawerContext);
+  const embed = useMagpieEmbed();
+  if (embed.embeddedMode === "magpie-omni" && !drawer) return <HomeRouteScreen />;
   return workspace ? (
     <WorkspaceRootContent />
   ) : (

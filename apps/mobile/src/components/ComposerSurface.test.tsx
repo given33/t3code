@@ -34,7 +34,10 @@ vi.mock("../lib/useUniwindTheme", () => ({ useUniwindTheme: () => ({}) }));
 vi.mock("./ui/GlassSurface", () => ({
   GlassSurface: ({ children }: { children?: ReactNode }) => children,
 }));
-import { MagpieEmbedProvider } from "../features/threads/MagpieEmbedContext";
+import {
+  MagpieBottomInsetHandledContext,
+  MagpieEmbedProvider,
+} from "../features/threads/MagpieEmbedContext";
 import {
   useCompactComposerEditor,
   useComposerBottomInset,
@@ -57,11 +60,18 @@ function Harness() {
   });
   return null;
 }
-async function render() {
+async function render(handled = false, embedded = true) {
   await act(async () =>
     root.render(
-      <MagpieEmbedProvider value={{ embeddedMode: "magpie-omni", bottomTabInset: mocks.host }}>
-        <Harness />
+      <MagpieEmbedProvider
+        value={{
+          embeddedMode: embedded ? "magpie-omni" : "standalone",
+          bottomTabInset: mocks.host,
+        }}
+      >
+        <MagpieBottomInsetHandledContext value={handled}>
+          <Harness />
+        </MagpieBottomInsetHandledContext>
       </MagpieEmbedProvider>,
     ),
   );
@@ -92,5 +102,26 @@ it("keeps the two-row editor expanded and uses a 16pt corner even on iPad", () =
     paddingVertical: 0,
   });
   expect(actual.editor.isExpanded).toBe(true);
-  expect(actual.editor.editorStyle).toMatchObject({ height: 26, minHeight: 26 });
+  expect(actual.editor.editorStyle).toMatchObject({
+    height: 26,
+    minHeight: 26,
+    top: -34,
+    right: 4,
+  });
+});
+
+it("keeps the full-width input above the bottom toolbar after content measurements", async () => {
+  await act(async () => actual.editor.editorProps.onContentSizeChange({ width: 220, height: 78 }));
+  expect(actual.editor.editorStyle).toMatchObject({ height: 26, top: -34, right: 4 });
+  await act(async () => actual.editor.editorProps.onContentSizeChange({ width: 220, height: 900 }));
+  expect(actual.editor.editorStyle).toMatchObject({ height: 26, right: 4 });
+});
+
+it("uses only the compact gutter while a terminal or subagent parent handles the bottom edge, and restores the host inset on close", async () => {
+  await render(true);
+  expect(actual.bottom).toBe(2);
+  await render(false);
+  expect(actual.bottom).toBe(80);
+  await render(true, false);
+  expect(actual.bottom).not.toBe(2);
 });

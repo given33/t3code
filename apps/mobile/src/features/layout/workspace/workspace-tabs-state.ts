@@ -5,10 +5,11 @@ import {
   type NavigationTab,
 } from "./navigation-tab-order";
 
-export function resolveWorkspaceTabOrder(saved: readonly unknown[] | undefined) {
-  return navigationCustomizationAvailable()
+export function resolveWorkspaceTabOrder(saved: readonly unknown[] | undefined, embedded = false) {
+  const order = navigationCustomizationAvailable()
     ? resolveNavigationTabOrder(saved)
     : NAVIGATION_TAB_ORDER;
+  return embedded ? order.filter((tab) => tab !== "usage") : order;
 }
 
 export type WorkspaceTab = NavigationTab;

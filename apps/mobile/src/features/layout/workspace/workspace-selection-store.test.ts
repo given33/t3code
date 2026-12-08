@@ -1,5 +1,5 @@
 import * as NodeModule from "node:module";
-import { expect, it, vi } from "vite-plus/test";
+import { afterAll, expect, it, vi } from "vite-plus/test";
 
 const requireFromNative = NodeModule.createRequire(
   NodeModule.createRequire(import.meta.url).resolve("@react-navigation/native/package.json"),
@@ -7,6 +7,14 @@ const requireFromNative = NodeModule.createRequire(
 const { getStateFromPath } = requireFromNative("@react-navigation/core") as {
   readonly getStateFromPath: typeof import("@react-navigation/native").getStateFromPath;
 };
+
+const expoConfig = vi.hoisted(() => ({
+  scheme: "t3code-dev" as string | undefined,
+  ios: { bundleIdentifier: "app.magpieomni.remote" },
+}));
+
+vi.stubGlobal("__DEV__", true);
+afterAll(() => vi.unstubAllGlobals());
 
 const ENVIRONMENT_ID = "environment-1";
 const MCP_THREAD_ID = "mcp:7b5c0f3e-2a41-4c8e-9d6b-1f2e3a4b5c6d";
@@ -29,7 +37,10 @@ vi.mock(expoLinking.modulesCore, () => ({
   Platform: { select: (options: { readonly ios?: unknown }) => options.ios },
 }));
 vi.mock("expo-constants", () => ({
-  default: { executionEnvironment: "bare", expoConfig: { scheme: "t3code-dev" } },
+  default: {
+    executionEnvironment: "bare",
+    expoConfig,
+  },
   ExecutionEnvironment: { Bare: "bare", Standalone: "standalone", StoreClient: "storeClient" },
 }));
 vi.mock("expo/internal/bundle-origin", () => ({ getBundleOrigin: () => null }));
@@ -40,9 +51,10 @@ vi.mock("../../../persistence/imperative", () => ({
   }),
   savePreferencesPatch: async () => undefined,
 }));
+const nativeMetrics = vi.hoisted(() => ({ first: vi.fn(async () => null) }));
 vi.mock("../../../native/native-layout-metrics", () => ({
   currentNativeLayoutMetrics: () => null,
-  firstNativeLayoutMetrics: async () => null,
+  firstNativeLayoutMetrics: nativeMetrics.first,
 }));
 vi.mock("../../../native/NativeWorkspaceColumns", () => ({
   NATIVE_METRICS_TIMEOUT_MS: 0,
@@ -113,4 +125,45 @@ it("honors a host initial thread and never restores another host environment", a
   } finally {
     windowLayout.usesSplitView = true;
   }
+});
+
+it("uses the native embedded scheme in Release without an Expo manifest scheme", async () => {
+  const warning = vi.spyOn(console, "warn");
+  const previousScheme = expoConfig.scheme;
+  Reflect.deleteProperty(expoConfig, "scheme");
+  vi.stubGlobal("__DEV__", false);
+  try {
+    const url = await launchWorkspaceURL({
+      embeddedMode: "magpie-omni",
+      bottomTabInset: 80,
+      environmentId: ENVIRONMENT_ID,
+      initialThreadId: MCP_THREAD_ID,
+    });
+    expect(url).toBe(
+      `magpieomni:///threads/${ENVIRONMENT_ID}/${encodeURIComponent(MCP_THREAD_ID)}`,
+    );
+    expect(new URL(url!).pathname).toBe(
+      `/threads/${ENVIRONMENT_ID}/${encodeURIComponent(MCP_THREAD_ID)}`,
+    );
+    expect(
+      getStateFromPath(new URL(url!).pathname, {
+        screens: { Thread: "threads/:environmentId/:threadId" },
+      })?.routes.at(-1),
+    ).toMatchObject({
+      name: "Thread",
+      params: { environmentId: ENVIRONMENT_ID, threadId: MCP_THREAD_ID },
+    });
+    expect(warning).not.toHaveBeenCalled();
+  } finally {
+    expoConfig.scheme = previousScheme;
+    vi.stubGlobal("__DEV__", true);
+    warning.mockRestore();
+  }
+});
+
+it("returns the embedded route without even requesting native layout metrics", async () => {
+  nativeMetrics.first.mockClear();
+  const url = await launchWorkspaceURL({ embeddedMode: "magpie-omni", bottomTabInset: 0 });
+  expect(url).toContain("magpieomni:///threads/");
+  expect(nativeMetrics.first).not.toHaveBeenCalled();
 });

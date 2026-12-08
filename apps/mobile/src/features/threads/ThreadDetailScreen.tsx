@@ -1,3 +1,4 @@
+import { useMagpieCanvasColor } from "./magpieTheme";
 import { useMagpieEmbed } from "./MagpieEmbedContext";
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -501,6 +502,7 @@ function ThreadDetailBody(
   };
   const windowHeight = useWindowDimensions().height;
   const embed = useMagpieEmbed();
+  const canvas = useMagpieCanvasColor();
   const officialHeaderHeight = useBarOverlap();
   const navigationHeaderHeight = embed.embeddedMode === "magpie-omni" ? 0 : officialHeaderHeight;
   const [screenMetrics, setScreenMetrics] = useState<NativeLayoutMetrics | null>(null);
@@ -1529,10 +1531,13 @@ function ThreadDetailBody(
           <View
             pointerEvents="none"
             className={
-              Platform.OS === "android"
-                ? "absolute inset-0 bg-thread-canvas"
-                : "absolute inset-0 bg-screen"
+              embed.embeddedMode === "magpie-omni"
+                ? "absolute inset-0"
+                : Platform.OS === "android"
+                  ? "absolute inset-0 bg-thread-canvas"
+                  : "absolute inset-0 bg-screen"
             }
+            style={embed.embeddedMode === "magpie-omni" ? { backgroundColor: canvas } : undefined}
           />
           <RenderErrorBoundary
             key={selectedThreadKey}

@@ -77,20 +77,64 @@ const OPENING_THREAD_HOLD_MS = 3_000;
  * Starts loading a thread being opened before its screen renders and subscribes, which
  * otherwise waits for navigation to commit.
  */
-export function startOpeningEnvironmentThread(environmentId: EnvironmentId, threadId: ThreadId) {
+function canOpenEnvironmentThread(
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  registry = appAtomRegistry,
+) {
   // A thread whose creation is still queued would load as not found and stay deleted;
   // the opened screen loads it once creation is delivered.
   const { detailRef } = selectThreadCreationDetail({
     threadRef: { environmentId, threadId },
     threadKey: scopedThreadKey(environmentId, threadId),
-    queuedMessagesByThreadKey: appAtomRegistry.get(
-      threadOutboxManager.queuedMessagesByThreadKeyAtom,
-    ),
-    outcomes: appAtomRegistry.get(pendingThreadCreationOutcomesAtom),
+    queuedMessagesByThreadKey: registry.get(threadOutboxManager.queuedMessagesByThreadKeyAtom),
+    outcomes: registry.get(pendingThreadCreationOutcomesAtom),
   });
-  if (detailRef === null) return;
+  return detailRef !== null;
+}
+
+export function startOpeningEnvironmentThread(environmentId: EnvironmentId, threadId: ThreadId) {
+  if (!canOpenEnvironmentThread(environmentId, threadId)) return;
   const release = appAtomRegistry.mount(environmentThreads.stateAtom(environmentId, threadId));
   setTimeout(release, OPENING_THREAD_HOLD_MS);
+}
+
+// A newer selection takes ownership of overlapping mounts before the old lease is released.
+const prewarmed = new WeakMap<
+  typeof appAtomRegistry,
+  Map<EnvironmentId, Map<ThreadId, () => void>>
+>();
+export function retainPrewarmedEnvironmentThreads(
+  environmentId: EnvironmentId,
+  threadIds: readonly ThreadId[],
+  limit = 8,
+  registry = appAtomRegistry,
+) {
+  const pools = prewarmed.get(registry) ?? new Map<EnvironmentId, Map<ThreadId, () => void>>();
+  prewarmed.set(registry, pools);
+  const previous = pools.get(environmentId);
+  const ids = new Set<ThreadId>();
+  const capacity = Number.isFinite(limit) ? Math.min(8, Math.floor(limit)) : 8;
+  for (const id of threadIds) {
+    if (ids.size >= capacity) break;
+    if (canOpenEnvironmentThread(environmentId, id, registry)) ids.add(id);
+  }
+  previous?.forEach((release, id) => {
+    if (!ids.has(id)) release();
+  });
+  const next = new Map<ThreadId, () => void>();
+  for (const id of ids) {
+    next.set(
+      id,
+      previous?.get(id) ?? registry.mount(environmentThreads.stateAtom(environmentId, id)),
+    );
+  }
+  pools.set(environmentId, next);
+  return () => {
+    if (pools.get(environmentId) !== next) return;
+    pools.delete(environmentId);
+    next.forEach((release) => release());
+  };
 }
 
 const EMPTY_THREAD_STATE_ATOM = Atom.make(AsyncResult.success(EMPTY_ENVIRONMENT_THREAD_STATE)).pipe(
