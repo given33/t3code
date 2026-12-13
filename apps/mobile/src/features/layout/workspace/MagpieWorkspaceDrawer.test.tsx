@@ -67,7 +67,7 @@ vi.mock("react-native", () => ({
   ),
   Platform: { OS: "ios" },
   Keyboard: { dismiss: vi.fn() },
-  useWindowDimensions: () => ({ width: 390, height: 844 }),
+  useWindowDimensions: () => ({ width: 390, height: 844, fontScale: 1 }),
   TextInput: ({
     value,
     onChangeText,
@@ -113,6 +113,7 @@ vi.mock("../../../components/ProviderIcon", () => ({
   providerInstanceNameLabel: () => "Provider",
 }));
 vi.mock("../../../state/threads", () => ({
+  staleThreadRowEnvironmentIdsAtom: new Set(),
   threadEnvironment: { pendingSyncAtom: () => null },
   startOpeningEnvironmentThread: mocks.prefetch,
 }));
@@ -125,6 +126,8 @@ vi.mock("../../../state/use-atom-command", () => ({ useAtomCommand: () => vi.fn(
 vi.mock("../../../lib/clock", () => ({ useNowAfter: () => 0 }));
 vi.mock("../../../lib/useUniwindTheme", () => ({ useUniwindTheme: () => ({}) }));
 vi.mock("../../threads/useCanShareWithGuest", () => ({ useCanShareWithGuest: () => false }));
+vi.mock("../../threads/useThreadWorkspace", () => ({ useCanMoveThreadWorkspace: () => false }));
+vi.mock("../../threads/ThreadHostPressureIcon", () => ({ useThreadHostPressureNote: () => null }));
 vi.mock("../../threads/turnThreadIntoProject", () => ({ canTurnThreadIntoProject: () => false }));
 vi.mock("../../settings/appearance/useScaledTextRole", () => ({
   useScaledTextRole: () => ({ fontSize: 14, lineHeight: 20 }),
@@ -213,7 +216,10 @@ vi.mock("./useSystemWorkspaceTabBar", () => ({
 vi.mock("./SharedSlotTitle", () => ({ SharedSlotTitle: () => null }));
 vi.mock("./WorkspaceNoTabs", () => ({ WorkspaceNoTabs: () => null }));
 vi.mock("./WorkspaceExtraTab", () => ({ WorkspaceExtraTab: () => <span>Extra</span> }));
-vi.mock("./WorkspaceSectionToolbar", () => ({ WorkspaceSectionToolbar: () => <HeaderWriter /> }));
+vi.mock("./WorkspaceSectionToolbar", () => ({
+  WorkspaceSectionToolbar: () => <HeaderWriter />,
+  useSectionHeaderCompose: () => null,
+}));
 vi.mock("../../settings/settings-navigation", () => ({
   openSettings: (navigation: { navigate: (route: string) => void }, route: string) =>
     mocks.openSettings(navigation, route),
@@ -238,6 +244,7 @@ vi.mock("./WorkspaceTabsContext", async () => {
     await import("./workspace-tabs-state");
   return {
     WorkspaceTabsContext: Context,
+    useWorkspaceTabControls: () => React.use(Context),
     useWorkspaceTabs: () => React.use(Context),
     WorkspaceTabsProvider: ({
       children,
@@ -596,7 +603,9 @@ it("renders the project, one-line title and machine/provider on three lines and 
     );
   try {
     renderRow("card");
-    const project = element.querySelector('[data-project-icon="16"]')!.parentElement!;
+    const project = element
+      .querySelector('[data-project-icon="16"]')!
+      .closest(".flex-row")!.parentElement!;
     expect(project.textContent).toContain("Project");
     expect(project.textContent).toContain("19 min");
     const title = project.nextElementSibling!;

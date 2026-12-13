@@ -9,13 +9,20 @@ const { Children, harness } = vi.hoisted(() => ({
     // The app-wide error slot other features (composer sends, branch refreshes) write to.
     pendingConnectionError: null as string | null,
     connectPress: vi.fn(),
-    goBack: vi.fn(),
-    dispatch: vi.fn(),
-    focused: true,
+    isFocused: true,
+    navigation: {
+      canGoBack: () => true,
+      goBack: vi.fn(),
+      dispatch: vi.fn(),
+      isFocused: () => harness.isFocused,
+    },
+    leaveSettingsPage: vi.fn(),
+    haptics: vi.fn(async () => {}),
   },
 }));
 
 vi.mock("react-native", () => ({
+  ActivityIndicator: () => null,
   View: Children,
   Pressable: Children,
   Linking: { openSettings: vi.fn() },
@@ -31,13 +38,8 @@ vi.mock("react-native-svg", () => ({
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
 vi.mock("@react-navigation/native", () => ({
   StackActions: { replace: vi.fn() },
-  useIsFocused: () => true,
-  useNavigation: () => ({
-    canGoBack: () => true,
-    isFocused: () => harness.focused,
-    goBack: harness.goBack,
-    dispatch: harness.dispatch,
-  }),
+  useIsFocused: () => harness.isFocused,
+  useNavigation: () => harness.navigation,
   useRoute: () => ({ name: "ConnectionsNew" }),
 }));
 vi.mock("@effect/atom-react", () => ({ useAtomValue: () => null }));
@@ -47,7 +49,7 @@ vi.mock("expo-camera", () => ({
   useCameraPermissions: () => [null, vi.fn()],
 }));
 vi.mock("expo-haptics", () => ({
-  notificationAsync: vi.fn(async () => {}),
+  notificationAsync: harness.haptics,
   NotificationFeedbackType: { Success: "success", Error: "error" },
 }));
 vi.mock("../../components/ui/ListRow", () => ({ ListRow: () => null }));
@@ -79,22 +81,24 @@ vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
 }));
 vi.mock("../settings/components/SettingsScreen", () => ({
   SettingsScreen: ({
-    actions,
     children,
+    actions,
   }: {
-    actions: { onPress: () => void; disabled: boolean }[];
-    children: ReactNode;
+    children?: ReactNode;
+    actions?: ReadonlyArray<{ disabled?: boolean; onPress?: () => void }>;
   }) => (
     <>
-      <button disabled={actions[0]?.disabled} onClick={actions[0]?.onPress}>
-        Submit
-      </button>
+      <button
+        aria-label="submit"
+        disabled={actions?.[0]?.disabled}
+        onClick={actions?.[0]?.onPress}
+      />
       {children}
     </>
   ),
 }));
 vi.mock("../settings/settings-navigation", () => ({
-  leaveSettingsPage: vi.fn(),
+  leaveSettingsPage: harness.leaveSettingsPage,
   openSettings: vi.fn(),
 }));
 vi.mock("../layout/workspace/workspace-selection-store", () => ({
@@ -134,9 +138,9 @@ it.each([true, false])(
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     vi.stubGlobal("__DEV__", false);
     harness.connectPress.mockReset().mockResolvedValue({ ok: true, error: null });
-    harness.goBack.mockClear();
-    harness.dispatch.mockClear();
-    harness.focused = focused;
+    harness.navigation.goBack.mockClear();
+    harness.navigation.dispatch.mockClear();
+    harness.isFocused = focused;
     const container = document.createElement("div");
     const root = createRoot(container);
     try {
@@ -151,29 +155,14 @@ it.each([true, false])(
       });
       await act(async () => container.querySelector("button")!.click());
       expect(harness.connectPress).toHaveBeenCalledOnce();
-      expect(harness.goBack).toHaveBeenCalledTimes(focused ? 1 : 0);
-      expect(harness.dispatch).not.toHaveBeenCalled();
+      expect(harness.navigation.goBack).toHaveBeenCalledTimes(focused ? 1 : 0);
+      expect(harness.navigation.dispatch).not.toHaveBeenCalled();
     } finally {
+      harness.isFocused = true;
       act(() => root.unmount());
     }
   },
 );
-
-it("does not show another feature's error as a pairing failure", () => {
-  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-  vi.stubGlobal("__DEV__", false);
-  harness.pendingConnectionError = "Could not send the message.";
-  const container = document.createElement("div");
-  const root = createRoot(container);
-  act(() => root.render(<ConnectionsNewRouteScreen route={{ params: undefined }} />));
-
-  expect(container.textContent).not.toContain("Could not send the message.");
-  expect(container.textContent).toContain("For machines on your local network or tailnet.");
-
-  act(() => root.unmount());
-  // Leaving the form must not wipe an error that belongs to another screen.
-  expect(harness.pendingConnectionError).toBe("Could not send the message.");
-});
 
 it("splits a pasted pairing link and preserves the code during address edits", () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

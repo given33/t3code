@@ -7,6 +7,7 @@ import {
   definitionFromDraft,
   descriptorsFromCapabilities,
   draftFromDefinition,
+  resolveDescriptorPreset,
   validateDraft,
   type CustomModelDraft,
 } from "./customModelEditor.logic";
@@ -135,7 +136,9 @@ describe("customModelEditor.logic", () => {
     expect(copied.capabilities?.optionDescriptors).toEqual([capabilities.optionDescriptors![1]]);
     const presets = definitionFromDraft(
       draft({
-        descriptors: (DESCRIPTOR_PRESETS_BY_KIND[claude] ?? []).map(descriptorFromPreset),
+        descriptors: (DESCRIPTOR_PRESETS_BY_KIND[claude] ?? []).map((preset) =>
+          descriptorFromPreset(resolveDescriptorPreset(preset)),
+        ),
       }),
     );
     expect(
@@ -152,7 +155,9 @@ describe("customModelEditor.logic", () => {
   it("saves DSH's reasoning preset with its ACP option id", () => {
     const presets = DESCRIPTOR_PRESETS_BY_KIND[ProviderDriverKind.make("dsh")] ?? [];
     const definition = definitionFromDraft(
-      draft({ descriptors: presets.map(descriptorFromPreset) }),
+      draft({
+        descriptors: presets.map((preset) => descriptorFromPreset(resolveDescriptorPreset(preset))),
+      }),
     );
     expect(definition.capabilities?.optionDescriptors).toMatchObject([
       {

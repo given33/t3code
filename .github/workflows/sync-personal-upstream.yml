@@ -44,13 +44,24 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
+          notify_owner() {
+            local title="$1" reason="$2" has_issues count body
+            body=$(printf '%s\n\n- Main and running services were left unchanged.\n- [Inspect the workflow run](%s/%s/actions/runs/%s)' \
+              "$reason" "$GITHUB_SERVER_URL" "$GH_REPO" "$GITHUB_RUN_ID")
+            printf '## %s\n\n%s\n' "$title" "$body" | tee -a "$GITHUB_STEP_SUMMARY" >&2
+            has_issues=$(gh api "repos/$GH_REPO" --jq .has_issues) || has_issues=false
+            if [ "$has_issues" = true ]; then
+              if ! count=$(gh issue list --state open --search "$title in:title" --json number --jq length); then
+                echo 'Could not check for an existing issue.' >&2
+              elif [ "$count" = 0 ]; then
+                gh issue create --title "$title" --body "$body" || echo 'Could not open an issue.' >&2
+              fi
+            fi
+          }
           report_failure() {
             trap - ERR
-            title='Upstream synchronization needs owner attention'
-            count=$(gh issue list --state open --search "$title in:title" --json number --jq length)
-            if [ "$count" = 0 ]; then
-              gh issue create --title "$title" --body "Source synchronization stopped safely. Main and running services were not changed. Inspect this run for conflicts or workflow-file permissions: https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID. A workflow-scoped UPSTREAM_SYNC_TOKEN may be required when upstream modifies GitHub workflows."
-            fi
+            notify_owner 'Upstream synchronization needs owner attention' \
+              'Source synchronization stopped. Check the upstream release and the repository deploy key permissions.'
             exit 1
           }
           trap report_failure ERR
@@ -64,16 +75,14 @@ jobs:
             git push origin HEAD:refs/heads/update/stable-candidate
             echo "Stable update candidate created. Build and verify it before merging into main." >> "$GITHUB_STEP_SUMMARY"
           else
+            git rev-parse --verify -q MERGE_HEAD > /dev/null || report_failure
             git merge --abort
-            title='T3 stable update needs conflict resolution'
-            count=$(gh issue list --state open --search "$title in:title" --json number --jq length)
-            if [ "$count" = 0 ]; then
-              gh issue create --title "$title" --body "Update $tag could not be merged automatically. Main and customizations were left unchanged."
-            fi
+            notify_owner 'T3 stable update needs conflict resolution' \
+              "Update $tag could not be merged automatically. Resolve the conflicts before building a candidate."
             exit 1
           fi
       - name: Remove ephemeral synchronization credentials
         if: always()
         run: |
-          if [ -n "${SSH_AGENT_PID:-}" ]; then ssh-agent -k; fi
           rm -f "$RUNNER_TEMP/upstream-sync-key"
+          if [ -n "${SSH_AGENT_PID:-}" ]; then ssh-agent -k; fi

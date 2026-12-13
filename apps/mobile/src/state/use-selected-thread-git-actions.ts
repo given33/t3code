@@ -9,6 +9,7 @@ import {
 import {
   createVcsStatusRevalidationAtomFamily,
   type GitActionRequestInput,
+  type RunVcsStackedActionInput,
   type VcsActionOperation,
   type VcsRef,
 } from "@t3tools/client-runtime/state/vcs";
@@ -18,10 +19,7 @@ import {
   EnvironmentAuthorizationError,
   type GitRunStackedActionResult,
 } from "@t3tools/contracts";
-import {
-  dedupeRemoteBranchesWithLocalMatches,
-  sanitizeFeatureBranchName,
-} from "@t3tools/shared/git";
+import { sanitizeFeatureBranchName } from "@t3tools/shared/git";
 import * as Cause from "effect/Cause";
 import { msg } from "gt-react-native";
 import { m } from "../i18n/messages";
@@ -56,6 +54,7 @@ function refreshFailureMessage(cause: Cause.Cause<unknown>): string {
 // status once, shared by every sheet that shows it.
 const selectedThreadStatusRevalidation = createVcsStatusRevalidationAtomFamily({
   refreshStatus: vcsEnvironment.refreshStatus,
+  makeInput: (cwd) => ({ cwd, omitResult: true }),
   connected: environmentConnectedAtom,
   onRefreshed: (result) => {
     if (AsyncResult.isFailure(result) && isMobilePermissionDeniedCause(result.cause)) return;
@@ -162,7 +161,7 @@ export function useSelectedThreadGitActions(repository?: GitRepositoryTarget) {
     const execute = () =>
       refreshStatus({
         environmentId: selectedThread.environmentId,
-        input: { cwd },
+        input: { cwd, omitResult: true },
       });
     const result = options?.quiet
       ? await execute()
@@ -250,26 +249,32 @@ export function useSelectedThreadGitActions(repository?: GitRepositoryTarget) {
   };
 
   const refreshSelectedThreadBranches = async (): Promise<ReadonlyArray<VcsRef> | null> => {
-    if (branchTarget.environmentId === null || branchTarget.cwd === null) return null;
-    const result = await readRefs({
-      environmentId: branchTarget.environmentId,
-      input: { cwd: branchTarget.cwd, limit: 100, refresh: true },
-    });
-    if (AsyncResult.isFailure(result)) {
-      const error = Cause.squash(result.cause);
-      const message = errorDisplayMessage(error, m) ?? m(msg("Failed to refresh branches."));
-      setPendingConnectionError(message);
-      reportGitActionResult({
-        type: "error",
-        title: m(msg("Git action failed")),
-        description: message,
+    const { environmentId, cwd } = branchTarget;
+    if (environmentId === null || cwd === null) return null;
+    // Auto feature branch names must avoid every local ref, not just the first page.
+    const refs: VcsRef[] = [];
+    let cursor: number | null = 0;
+    while (cursor !== null) {
+      const page = await readRefs({
+        environmentId,
+        input: { cwd, refKind: "local", limit: 100, cursor, refresh: cursor === 0 },
       });
-      return null;
+      if (AsyncResult.isFailure(page)) {
+        const error = Cause.squash(page.cause);
+        const message = errorDisplayMessage(error, m) ?? m(msg("Failed to refresh branches."));
+        setPendingConnectionError(message);
+        reportGitActionResult({
+          type: "error",
+          title: m(msg("Git action failed")),
+          description: message,
+        });
+        return null;
+      }
+      refs.push(...page.value.refs);
+      cursor = page.value.nextCursor;
     }
     setPendingConnectionError(null);
-    return dedupeRemoteBranchesWithLocalMatches(result.value.refs).filter(
-      (branch) => !branch.isRemote,
-    );
+    return refs;
   };
 
   const syncSelectedThreadBranchState = async (input: {
@@ -398,7 +403,7 @@ export function useSelectedThreadGitActions(repository?: GitRepositoryTarget) {
           title:
             result.value.status === "skipped_up_to_date"
               ? m(msg("Already up to date"))
-              : m(msg("Pulled latest on {branch}", { branch: result.value.refName })),
+              : m(msg`Pulled latest on ${{ branch: result.value.refName }}`),
         });
         return result;
       },
@@ -406,7 +411,7 @@ export function useSelectedThreadGitActions(repository?: GitRepositoryTarget) {
   };
 
   const onRunSelectedThreadGitAction = async (
-    input: GitActionRequestInput,
+    input: GitActionRequestInput & Pick<RunVcsStackedActionInput, "onProgress">,
   ): Promise<GitRunStackedActionResult | null> => {
     const actionId = uuidv4();
     return await runSelectedThreadGitMutation(
@@ -418,8 +423,10 @@ export function useSelectedThreadGitActions(repository?: GitRepositoryTarget) {
           action: input.action,
           ...(input.commitMessage ? { commitMessage: input.commitMessage } : {}),
           ...(input.featureBranch ? { featureBranch: input.featureBranch } : {}),
+          ...(input.expectedBranch !== undefined ? { expectedBranch: input.expectedBranch } : {}),
           ...(input.filePaths?.length ? { filePaths: [...input.filePaths] } : {}),
           threadId: thread.id,
+          ...(input.onProgress ? { onProgress: input.onProgress } : {}),
         });
         if (AsyncResult.isFailure(result)) {
           return result;

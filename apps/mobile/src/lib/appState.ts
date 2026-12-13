@@ -41,7 +41,7 @@ export function useAppForeground(): boolean {
 // never start motion a reduce-motion user has turned off.
 let reduceMotionEnabled: boolean | null = null;
 const reduceMotionListeners = new Set<Listener>();
-let reduceMotionSubscription: { remove: () => void } | null = null;
+let observingReduceMotion = false;
 
 function setReduceMotionEnabled(next: boolean) {
   if (next === reduceMotionEnabled) return;
@@ -51,34 +51,18 @@ function setReduceMotionEnabled(next: boolean) {
 
 export function subscribeReduceMotion(onChange: Listener): () => void {
   reduceMotionListeners.add(onChange);
-  if (reduceMotionSubscription === null) {
-    const subscription = AccessibilityInfo.addEventListener(
-      "reduceMotionChanged",
-      setReduceMotionEnabled,
-    );
-    reduceMotionSubscription = subscription;
-    // The native event only reports changes; seed the current value once per
-    // observation, and drop a seed that resolves after observation stopped.
-    void AccessibilityInfo.isReduceMotionEnabled().then(
-      (enabled) => {
-        if (reduceMotionSubscription === subscription && reduceMotionEnabled === null)
-          setReduceMotionEnabled(enabled);
-      },
-      () => {
-        if (reduceMotionSubscription === subscription && reduceMotionEnabled === null)
-          setReduceMotionEnabled(true);
-      },
-    );
+  // The native listener outlives its subscribers so the value stays current between them. Dropping
+  // it made every thread open start from unknown and re-render each feed row when the seed landed.
+  if (!observingReduceMotion) {
+    observingReduceMotion = true;
+    AccessibilityInfo.addEventListener("reduceMotionChanged", setReduceMotionEnabled);
+    const seed = (enabled: boolean) => {
+      if (reduceMotionEnabled === null) setReduceMotionEnabled(enabled);
+    };
+    void AccessibilityInfo.isReduceMotionEnabled().then(seed, () => seed(true));
   }
   return () => {
     reduceMotionListeners.delete(onChange);
-    if (reduceMotionListeners.size === 0) {
-      reduceMotionSubscription?.remove();
-      reduceMotionSubscription = null;
-      // Changes made while nobody observed were never reported, so the cached
-      // value can be stale; the next subscriber reseeds from native.
-      reduceMotionEnabled = null;
-    }
   };
 }
 

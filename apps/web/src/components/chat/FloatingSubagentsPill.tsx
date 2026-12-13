@@ -51,7 +51,7 @@ export function FloatingSubagentsPill(props: {
           <button
             type="button"
             data-scroll-to-end="true"
-            aria-label={gt("Scroll to end")}
+            aria-label={gt`Scroll to end`}
             onPointerDown={(event) => event.preventDefault()}
             onClick={props.onScrollToEnd}
             className="pointer-events-auto flex h-9 items-center gap-1.5 rounded-full border border-border bg-card/90 px-3.5 text-xs shadow-md backdrop-blur-md dark:bg-card/90"

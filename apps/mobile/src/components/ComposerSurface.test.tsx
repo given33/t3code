@@ -53,7 +53,7 @@ function Harness({ keyboardVisible }: { keyboardVisible: boolean }) {
   const value = {
     bottom: useComposerBottomInset(keyboardVisible),
     chrome: useComposerChrome(),
-    editor: useCompactComposerEditor({ fontSize: 16, lineHeight: 26 }, "", false),
+    editor: useCompactComposerEditor({ fontSize: 16, lineHeight: 26 }, false, false),
   };
   useLayoutEffect(() => {
     actual = value;

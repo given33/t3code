@@ -11,7 +11,7 @@ export function HostManagedServiceScreen({ title }: { readonly title: string }) 
         contentContainerClassName="px-5 pt-4"
       >
         <Text className="text-base text-foreground-muted">
-          {gt("This service is managed by the host app.")}
+          {gt`This service is managed by the host app.`}
         </Text>
       </ScreenScrollView>
     </SettingsScreen>

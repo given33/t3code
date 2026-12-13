@@ -147,7 +147,7 @@ export function MagpieTerminalDrawer(props: DrawerProps) {
       ...session,
       displayLabel:
         session.displayLabel === session.terminalId
-          ? gt("Terminal {number}", { number: index + 1 })
+          ? gt`Terminal ${{ number: index + 1 }}`
           : session.displayLabel,
     }));
   const select = (id: string) => {
@@ -169,14 +169,12 @@ export function MagpieTerminalDrawer(props: DrawerProps) {
   };
   const closeActive = () => {
     if (!activeId || !canOperate) return;
+    const label =
+      sessions.find((session) => session.terminalId === activeId)?.displayLabel ?? gt`Terminal`;
     Dialog.confirm({
-      title: gt('Close terminal "{label}"?', {
-        label:
-          sessions.find((session) => session.terminalId === activeId)?.displayLabel ??
-          gt("Terminal"),
-      }),
-      message: gt("This stops the running process and clears its history."),
-      confirmText: gt("Confirm"),
+      title: gt`Close terminal "${{ label }}"?`,
+      message: gt`This stops the running process and clears its history.`,
+      confirmText: gt`Confirm`,
       destructive: true,
       onConfirm: async () => {
         if (!readEnvironmentScope(props.environmentId, AuthTerminalOperateScope)) return;
@@ -185,7 +183,7 @@ export function MagpieTerminalDrawer(props: DrawerProps) {
           input: { threadId: props.threadId, terminalId: activeId, deleteHistory: true },
         });
         if (!AsyncResult.isSuccess(result)) {
-          Dialog.alert(gt("Couldn't close terminal"), gt("Check the connection and try again."));
+          Dialog.alert(gt`Couldn't close terminal`, gt`Check the connection and try again.`);
           return;
         }
         setClosed((current) => [...current, activeId]);
@@ -222,36 +220,36 @@ export function MagpieTerminalDrawer(props: DrawerProps) {
     >
       <View
         {...gesture.panHandlers}
-        accessibilityLabel={gt("Resize terminal drawer")}
+        accessibilityLabel={gt`Resize terminal drawer`}
         style={{ height: 15, alignItems: "center", justifyContent: "center" }}
       >
         <View className="bg-border" style={{ width: 32, height: 3, borderRadius: 2 }} />
       </View>
       <View className="flex-row items-center justify-between px-2 pb-1">
-        <Text className="text-xs text-foreground-muted">{gt("Terminal")}</Text>
+        <Text className="text-xs text-foreground-muted">{gt`Terminal`}</Text>
         <View className="flex-row items-center gap-1">
           <View className="flex-row rounded-lg border border-border">
             {action(
               { ios: "rectangle.split.1x2", android: "terminal" },
-              gt("Split terminal horizontally"),
+              gt`Split terminal horizontally`,
               () => create("horizontal"),
               !canOperate || panes.length >= MAX_TERMINALS_PER_GROUP,
             )}
             {action(
               "square.split.2x1",
-              gt("Split terminal vertically"),
+              gt`Split terminal vertically`,
               () => create("vertical"),
               !canOperate || panes.length >= MAX_TERMINALS_PER_GROUP,
             )}
-            {action("plus", gt("Open new terminal"), () => create(), !canOperate)}
-            {action("trash", gt("Close terminal"), closeActive, !canOperate || !activeId)}
+            {action("plus", gt`Open new terminal`, () => create(), !canOperate)}
+            {action("trash", gt`Close terminal`, closeActive, !canOperate || !activeId)}
           </View>
           {action(
             expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-            gt("Toggle terminal fullscreen"),
+            gt`Toggle terminal fullscreen`,
             () => setExpanded(!expanded),
           )}
-          {action("chevron.down", gt("Close terminal drawer"), () => motion.close(props.onClose))}
+          {action("chevron.down", gt`Close terminal drawer`, () => motion.close(props.onClose))}
         </View>
       </View>
       {sessions.length > 1 ? (
@@ -281,16 +279,16 @@ export function MagpieTerminalDrawer(props: DrawerProps) {
       ) : null}
       {known.error !== null ? (
         <Text accessibilityRole="alert" className="px-3 text-xs text-danger">
-          {gt("Could not load terminals")}
+          {gt`Could not load terminals`}
         </Text>
       ) : null}
       {panes.length === 0 ? (
         <View className="flex-1 items-center justify-center gap-3">
           <Text className="text-sm text-foreground-muted">
-            {gt("No terminal sessions for this thread yet.")}
+            {gt`No terminal sessions for this thread yet.`}
           </Text>
           <Pressable disabled={!canOperate} onPress={() => create()}>
-            <Text>{gt("New Terminal")}</Text>
+            <Text>{gt`New Terminal`}</Text>
           </Pressable>
         </View>
       ) : canRead || canOperate ? (
@@ -323,7 +321,7 @@ export function MagpieTerminalDrawer(props: DrawerProps) {
           })}
         </View>
       ) : (
-        <Text>{gt("Terminal access is not available")}</Text>
+        <Text>{gt`Terminal access is not available`}</Text>
       )}
     </Animated.View>
   );
@@ -397,7 +395,7 @@ function AttachedTerminal(props: DrawerProps & { readonly canOperate: boolean })
       readText: Clipboard.getStringAsync,
       write: writeInput,
       onReadError: () =>
-        Dialog.alert(gt("Could not read clipboard"), gt("Check clipboard access and try again.")),
+        Dialog.alert(gt`Could not read clipboard`, gt`Check clipboard access and try again.`),
     });
   const send = (data: string) => {
     const resolved =
@@ -411,7 +409,7 @@ function AttachedTerminal(props: DrawerProps & { readonly canOperate: boolean })
   return (
     <View style={{ flex: 1 }}>
       {terminal.error !== null ? (
-        <Text accessibilityRole="alert">{gt("Terminal connection failed")}</Text>
+        <Text accessibilityRole="alert">{gt`Terminal connection failed`}</Text>
       ) : null}
       <TerminalSurface
         terminalKey={`${props.environmentId}:${props.threadId}:${props.terminalId}`}
@@ -465,10 +463,10 @@ function AttachedTerminal(props: DrawerProps & { readonly canOperate: boolean })
                 });
             }}
           >
-            <Text className="text-xs">{gt("Clear")}</Text>
+            <Text className="text-xs">{gt`Clear`}</Text>
           </Pressable>
           <Pressable onPress={() => void pasteText()}>
-            <Text className="text-xs">{gt("Paste")}</Text>
+            <Text className="text-xs">{gt`Paste`}</Text>
           </Pressable>
           <Pressable onPress={() => preferences.setTerminalFontSize(Math.max(8, fontSize - 1))}>
             <Text className="text-xs">A-</Text>

@@ -25,14 +25,35 @@ vi.mock("@react-navigation/native", () => ({
     replace: (...args: unknown[]) => ({ type: "REPLACE", args }),
   },
 }));
-vi.mock("@effect/atom-react", () => ({ useAtomValue: () => mocks.turn }));
-vi.mock("../../state/threads", () => ({
-  environmentThreadDetails: { turnSubagentsAtom: () => null },
+vi.mock("@effect/atom-react", () => ({
+  useAtomMount: vi.fn(),
+  useAtomValue: (value: unknown) => value,
 }));
-vi.mock("gt-react-native", () => ({
-  T: ({ children }: { children: ReactNode }) => children,
-  useGT: () => (value: string) => value,
-  useMessages: () => (value: string) => value,
+vi.mock("../../state/threads", () => ({
+  environmentThreadDetails: { subagentsSourceAtom: () => mocks.turn },
+  environmentThreadShells: { descendantSubagentsAtom: () => [] },
+  threadFamilies: { mountAtom: () => null },
+}));
+vi.mock("../../components/ui/AppBar", () => ({ AppBar: () => null }));
+vi.mock("../../components/ui/ListSection", () => ({
+  ListSection: ({ children }: { children: ReactNode }) => children,
+}));
+vi.mock("../../components/ui/SheetPane", () => ({
+  SheetPane: ({ children }: { children: ReactNode }) => children,
+}));
+vi.mock("../../components/ui/TreeRow", () => ({
+  TreeBranch: ({ children }: { children: ReactNode }) => children,
+  TreeRow: ({ title, onPress }: { title: string; onPress: () => void }) => (
+    <button onClick={onPress}>{title}</button>
+  ),
+}));
+vi.mock("./SubagentStatusDot", () => ({
+  SubagentStatusDot: () => null,
+  SUBAGENT_TONE_TEXT_CLASS: {},
+}));
+vi.mock("./useSubagentStop", () => ({ useSubagentStop: () => null }));
+vi.mock("../layout/workspace-inspector-sheet", async () => ({
+  InspectorSheetContext: (await import("react")).createContext(null),
 }));
 vi.mock("expo-haptics", () => ({ selectionAsync: vi.fn() }));
 vi.mock("../../components/ui/SheetHeader", () => ({ SheetHeader: () => null }));
@@ -44,20 +65,15 @@ vi.mock("../../components/ui/ScreenContent", () => ({
 }));
 vi.mock("../../native/sheet-surface", () => ({ NATIVE_GLASS_SHEET_BG_CLASS: "" }));
 vi.mock("./SubagentRow", () => ({
-  SubagentRow: ({ subagent }: { subagent: { title: string } }) => <span>{subagent.title}</span>,
+  SubagentMetadataSegments: () => null,
 }));
 vi.mock("./SubagentStopButton", () => ({ SubagentStopButton: () => null }));
 vi.mock("./use-visible-second-clock", () => ({ useVisibleSecondClock: () => 1000 }));
 vi.mock("./ThreadWorkflowGroup", () => ({
+  MetaSeparator: () => null,
   ThreadWorkflowGroup: ({ onOpen }: { onOpen: (id: string) => void }) => (
     <button onClick={() => onOpen("workflow-child")}>Workflow member</button>
   ),
-}));
-vi.mock("./threadAgentsPresentation", () => ({
-  subagentThreadTarget: (agent: { childThreadId: string }, environmentId: string) => ({
-    environmentId,
-    threadId: agent.childThreadId,
-  }),
 }));
 vi.mock("../../state/linkedThread", () => ({
   useLinkedThreadReach: () => ({ ownConnection: null, isLinked: () => false }),
@@ -77,6 +93,7 @@ it.each(["ordinary", "workflow"])(
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     const target = { environmentId: EnvironmentId.make("env"), threadId: ThreadId.make("parent") };
     const row = {
+      threadId: target.threadId,
       id: "agent",
       title: "Ordinary child",
       childThreadId: "ordinary-child",
@@ -89,7 +106,7 @@ it.each(["ordinary", "workflow"])(
       updatedAt: DateTime.makeUnsafe(0),
       ...(kind === "workflow" ? { workflow: { name: "Build", phases: [], agents: [] } } : {}),
     };
-    mocks.turn = { subagents: [row], liveCount: 0 };
+    mocks.turn = { subagents: [row], runs: [] };
     const container = document.createElement("div"),
       root = createRoot(container);
     try {
@@ -108,6 +125,7 @@ it.each(["ordinary", "workflow"])(
         type: "thread",
         environmentId: "env",
         threadId: child,
+        fromAgents: true,
       });
     } finally {
       act(() => root.unmount());

@@ -9,7 +9,8 @@ import { SharedSlotTitle } from "./SharedSlotTitle";
 import { WORKSPACE_TAB_LABELS, useEnabledNavigationTabs } from "./navigation-tabs";
 import { WorkspaceExtraTab } from "./WorkspaceExtraTab";
 import { WorkspaceSettingsList } from "../../settings/SettingsRouteScreen";
-import { WorkspaceSectionToolbar } from "./WorkspaceSectionToolbar";
+import { WorkspaceSectionToolbar, useSectionHeaderCompose } from "./WorkspaceSectionToolbar";
+import { Toolbar } from "../../../components/ui/Toolbar";
 import { useNavigation } from "@react-navigation/native";
 import { useGT, useMessages } from "gt-react-native";
 import { use } from "react";
@@ -39,6 +40,7 @@ import { IssuesScreen } from "../../issues/IssuesScreen";
 import {
   WorkspaceTabsContext,
   WorkspaceTabsProvider,
+  useWorkspaceTabControls,
   useWorkspaceTabs,
 } from "./WorkspaceTabsContext";
 import { WorkspaceToolbar } from "./WorkspaceToolbar";
@@ -69,10 +71,10 @@ function WorkspaceRootTitle(props: {
   const maxWidth = Math.max(0, props.columnWidth - (drawer ? 64 : (headerItemsWidth ?? 160)));
   const enabled = useEnabledNavigationTabs();
   const tabTitle = settingsOpen
-    ? gt("Settings")
+    ? gt`Settings`
     : enabled.length
       ? m(TAB_TITLES[state.selectedTab])
-      : gt("Navigation", { $context: "screen title when every navigation tab is hidden" });
+      : gt({ context: "screen title when every navigation tab is hidden" })`Navigation`;
   return (
     <View style={{ width: maxWidth, minHeight: 32, justifyContent: "center" }}>
       <WorkspaceConnectionTitle
@@ -81,7 +83,7 @@ function WorkspaceRootTitle(props: {
             <SharedSlotTitle tab={state.selectedTab} />
           ) : (
             <CompactBrandTitle
-              accessibilityLabel={gt("{product}, {title}", { product: "T3 Code", title: tabTitle })}
+              accessibilityLabel={gt`${{ product: "T3 Code" }}, ${{ title: tabTitle }}`}
               fit
             />
           )
@@ -119,6 +121,7 @@ function WorkspaceRootContent() {
   const insets = useSafeAreaInsets();
   const keyboardHeight = useKeyboardState((keyboard) => keyboard.height);
   const workspace = useWorkspaceTabs()!;
+  const controls = useWorkspaceTabControls()!;
   const { state } = workspace;
   // Settings is a workspace tab too; its list takes the place of the selected tab's.
   const settingsOpen = workspace.settingsOpen;
@@ -149,7 +152,18 @@ function WorkspaceRootContent() {
                 ? 80
                 : 16
               : WORKSPACE_DOCK.height + WORKSPACE_DOCK.bottomGap + 16);
-  const context = { ...workspace, bottomClearance };
+  const sectionCompose = useSectionHeaderCompose();
+  const usageComposeButton =
+    sectionCompose !== null ? (
+      <Toolbar.Button
+        identifier="workspace-compose"
+        accessibilityLabel={sectionCompose.label}
+        icon="square.and.pencil"
+        onPress={sectionCompose.onPress}
+        separateBackground
+      />
+    ) : undefined;
+  const context = { ...controls, bottomClearance };
 
   return (
     <WorkspaceTabsContext value={context}>
@@ -165,12 +179,10 @@ function WorkspaceRootContent() {
             ]}
             options={{
               title: settingsOpen
-                ? gt("Settings")
+                ? gt`Settings`
                 : enabled.length
                   ? m(TAB_TITLES[state.selectedTab])
-                  : gt("Navigation", {
-                      $context: "screen title when every navigation tab is hidden",
-                    }),
+                  : gt({ context: "screen title when every navigation tab is hidden" })`Navigation`,
               headerShown: true,
               headerTransparent: NATIVE_LIQUID_GLASS_SUPPORTED,
               headerStyle: NATIVE_LIQUID_GLASS_SUPPORTED
@@ -197,9 +209,9 @@ function WorkspaceRootContent() {
               <GlassSurface style={{ borderRadius: 24 }}>
                 <IconButton
                   icon="magnifyingglass"
-                  accessibilityLabel={gt("Search")}
+                  accessibilityLabel={gt`Search`}
                   onPress={() =>
-                    workspace.dispatch({
+                    controls.dispatch({
                       type: "search",
                       tab: settingsOpen ? "settings" : state.selectedTab,
                     })
@@ -210,11 +222,11 @@ function WorkspaceRootContent() {
             {tab.searchMode !== "resting" ? (
               <TextInput
                 autoFocus
-                accessibilityLabel={gt("Search")}
-                placeholder={gt("Search")}
+                accessibilityLabel={gt`Search`}
+                placeholder={gt`Search`}
                 value={tab.query}
                 onChangeText={(query) =>
-                  workspace.dispatch({
+                  controls.dispatch({
                     type: "query",
                     tab: settingsOpen ? "settings" : state.selectedTab,
                     query,
@@ -242,7 +254,10 @@ function WorkspaceRootContent() {
           ) : state.selectedTab === "issues" ? (
             <IssuesScreen />
           ) : (
-            <WorkspaceExtraTab tab={state.selectedTab} />
+            <WorkspaceExtraTab
+              tab={state.selectedTab}
+              headerTrailing={state.selectedTab === "usage" ? usageComposeButton : undefined}
+            />
           )}
         </SafeAreaInsetsContext>
         {drawer || (deviceType !== "pad" && deviceType !== "phone" && sidebarPicker) ? (
@@ -256,7 +271,7 @@ function WorkspaceRootContent() {
           workspaceUsesColumns(state.selectedTab) ? (
           <WorkspaceToolbar sidebar={sidebarNavigation} onNewTask={startNewTask} />
         ) : (
-          <WorkspaceSectionToolbar onNewTask={startNewTask} showCompose={false} />
+          <WorkspaceSectionToolbar showCompose={state.selectedTab !== "usage"} />
         )}
       </View>
     </WorkspaceTabsContext>
@@ -264,7 +279,7 @@ function WorkspaceRootContent() {
 }
 
 export function WorkspaceRootScreen() {
-  const workspace = useWorkspaceTabs();
+  const workspace = useWorkspaceTabControls();
   const drawer = use(MagpieWorkspaceDrawerContext);
   const embed = useMagpieEmbed();
   if (embed.embeddedMode === "magpie-omni" && !drawer) return <HomeRouteScreen />;

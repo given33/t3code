@@ -16,6 +16,7 @@ import {
 } from "../../state/use-thread-outbox";
 import { withThreadDismissal } from "./thread-dismissal";
 
+// A repeated Delete tap would read the first confirmation's hold as an editor's and drop it.
 const deletingMessageIds = new Set<string>();
 
 export function usePendingTaskListActions(
@@ -48,11 +49,11 @@ export function usePendingTaskListActions(
     if (pendingTask.kind === "draft") {
       Dialog.alert(
         m(msg("Discard draft?")),
-        m(msg("“{title}” will be removed.", { title: pendingTask.title })),
+        m(msg`“${{ title: pendingTask.title }}” will be removed.`),
         [
           { text: m(msg("Cancel")), style: "cancel" },
           {
-            text: m(msg("Discard", { $context: "verb, discards a draft" })),
+            text: m(msg({ context: "verb, discards a draft" })`Discard`),
             style: "destructive",
             onPress: () => {
               void withThreadDismissal(
@@ -70,7 +71,8 @@ export function usePendingTaskListActions(
       );
       return;
     }
-    // Hold delivery for the entire confirmation, including reconnects and repeated taps.
+    // Hold delivery while the confirmation is open so a reconnect cannot send the task the
+    // user is deleting. Keep an editor's hold unless removal succeeds.
     const messageId = pendingTask.message.messageId;
     if (deletingMessageIds.has(messageId)) return;
     deletingMessageIds.add(messageId);
@@ -83,15 +85,13 @@ export function usePendingTaskListActions(
     Dialog.confirm({
       title: m(msg("Delete pending task?")),
       message: m(
-        msg("“{title}” has not been sent yet and will be removed from the outbox.", {
-          title: pendingTask.title,
-        }),
+        msg`“${{ title: pendingTask.title }}” has not been sent yet and will be removed from the outbox.`,
       ),
-      confirmText: m(msg("Delete", { $context: "verb, deletes a pending task" })),
+      confirmText: m(msg({ context: "verb, deletes a pending task" })`Delete`),
       destructive: true,
       onCancel: releaseUnlessEditing,
       onConfirm: () => {
-        // An editor can release the shared hold mid-animation; remove edited tasks immediately.
+        // The editor can release the shared hold mid-animation; remove edited tasks at once.
         const remove = () => removeThreadOutboxMessage(pendingTask.message);
         void (
           heldByEditor

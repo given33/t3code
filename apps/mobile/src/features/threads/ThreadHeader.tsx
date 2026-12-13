@@ -13,6 +13,16 @@ import { useSideChatVisibility } from "./useSideChatVisibility";
 import type { MenuAction } from "@react-native-menu/menu";
 import type { AppBarMenuItem } from "../../components/ui/AppBar.types";
 import { useGT, useMessages } from "gt-react-native";
+import { useAtomValue } from "@effect/atom-react";
+import { AuthOrchestrationOperateScope, EnvironmentId } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
+import { AsyncResult } from "effect/reactivity";
+
+import * as Dialog from "../../components/ui/Dialog";
+import { serverEnvironment } from "../../state/server";
+import { shellEnvironment } from "../../state/shell";
+import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
+import { useAtomCommand } from "../../state/use-atom-command";
 
 import { AppBar } from "../../components/ui/AppBar";
 import type { AppBarAction, AppBarMenu } from "../../components/ui/AppBar.types";
@@ -31,47 +41,84 @@ import {
 export function ThreadHeader(props: {
   readonly title: string;
   readonly subtitle: string;
+  readonly subtitleAccent?: boolean;
   readonly gitControls: ThreadGitControlsProps;
   readonly onReturnToThread?: () => void;
   readonly draft?: boolean;
   readonly hasThreadCwd: boolean;
+  readonly cwd: string | null;
   readonly inspectorMode: ThreadInspectorMode | null;
   readonly onOpenFilesInspector: () => void;
   readonly onToggleThreadDetails?: () => void;
   readonly onToggleTerminalDrawer?: () => void;
   readonly detailsVisible?: boolean;
   readonly terminalVisible?: boolean;
+  readonly hasSubagents?: boolean;
+  readonly onOpenAgentsInspector?: () => void;
 }) {
   const embed = useMagpieEmbed(props.gitControls.environmentId);
   const gt = useGT();
   const m = useMessages();
   const goBack = useWorkspaceBackNavigation();
-  const { toggleAuxiliaryPane, startNewTask } = useAdaptiveWorkspaceLayout();
+  const { toggleAuxiliaryPane } = useAdaptiveWorkspaceLayout();
   const { panes } = useWorkspacePaneState();
   const gitMenu = useThreadGitMenuDefinition(props.gitControls);
   const terminalMenu = threadTerminalMenu(props.gitControls, m);
+  const environmentId = EnvironmentId.make(String(props.gitControls.environmentId));
+  const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
+  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const openInEditor = useAtomCommand(shellEnvironment.openInEditor, { reportFailure: false });
+  const filesVisible = props.inspectorMode === "files" && panes.auxiliaryPaneVisible;
+  const agentsVisible = props.inspectorMode === "agents" && panes.auxiliaryPaneVisible;
+  const actions: AppBarAction[] = [];
+  if (props.hasSubagents && props.onOpenAgentsInspector) {
+    actions.push({
+      accessibilityLabel: gt`Agents`,
+      icon: "person.2",
+      selected: agentsVisible,
+      separateBackground: false,
+      onPress: agentsVisible ? toggleAuxiliaryPane : props.onOpenAgentsInspector,
+    });
+  }
+  if (props.hasThreadCwd) {
+    actions.push({
+      accessibilityLabel: filesVisible ? gt`Close files` : gt`Open files`,
+      icon: "folder",
+      selected: filesVisible,
+      disabled: !props.gitControls.canOpenFiles,
+      separateBackground: false,
+      onPress: filesVisible ? toggleAuxiliaryPane : props.onOpenFilesInspector,
+    });
+  }
+  if (props.cwd && serverConfig?.availableEditors.includes("devin")) {
+    actions.push({
+      accessibilityLabel: gt`Open in ${{ editor: "Devin" }}`,
+      icon: "desktopcomputer",
+      subtitle: serverConfig.environment.label,
+      overflowOnly: true,
+      disabled: !canOperate,
+      onPress: async () => {
+        if (!props.cwd || !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope))
+          return;
+        const result = await openInEditor({
+          environmentId,
+          input: { cwd: props.cwd, editor: "devin" },
+        });
+        if (AsyncResult.isFailure(result)) {
+          Dialog.alert(gt`Open in ${{ editor: "Devin" }}`, String(Cause.squash(result.cause)));
+        }
+      },
+    });
+  }
   const sideChats = useSideChatVisibility(
     props.gitControls.environmentId,
     props.gitControls.threadId,
   );
-  const filesVisible = props.inspectorMode === "files" && panes.auxiliaryPaneVisible;
-  const actions: AppBarAction[] = props.hasThreadCwd
-    ? [
-        {
-          accessibilityLabel: filesVisible ? gt("Close files") : gt("Open files"),
-          icon: "folder",
-          selected: filesVisible,
-          disabled: !props.gitControls.canOpenFiles,
-          separateBackground: false,
-          onPress: filesVisible ? toggleAuxiliaryPane : props.onOpenFilesInspector,
-        },
-      ]
-    : [];
   const menus = [gitMenu, embed.permissions?.terminal === false ? null : terminalMenu].filter(
     (menu): menu is AppBarMenu => menu !== null,
   );
   if (sideChats.dismissed?.length) {
-    const title = gt("Side chats");
+    const title = gt`Side chats`;
     menus.push({
       title,
       icon: "bubble.left.and.bubble.right",
@@ -108,7 +155,7 @@ export function ThreadHeader(props: {
       >
         {!embed.environmentId || props.gitControls.environmentId === embed.environmentId ? (
           <Pressable
-            accessibilityLabel={gt("Toggle thread details")}
+            accessibilityLabel={gt`Toggle thread details`}
             accessibilityRole="button"
             accessibilityState={{ expanded: props.detailsVisible }}
             onPress={props.onToggleThreadDetails}
@@ -118,7 +165,7 @@ export function ThreadHeader(props: {
           </Pressable>
         ) : null}
         <Pressable
-          accessibilityLabel={gt("Toggle terminal drawer")}
+          accessibilityLabel={gt`Toggle terminal drawer`}
           accessibilityRole="button"
           accessibilityState={{
             expanded: props.terminalVisible,
@@ -149,7 +196,7 @@ export function ThreadHeader(props: {
           <MagpiePanelIcon kind="terminal" />
         </Pressable>
         <Menu
-          accessibilityLabel={gt("More actions")}
+          accessibilityLabel={gt`More actions`}
           actions={[
             ...actions.map((action, index) =>
               toMenu({
@@ -175,12 +222,12 @@ export function ThreadHeader(props: {
     <AppBar
       title={props.title}
       subtitle={props.subtitle}
+      subtitleAccent={props.subtitleAccent}
       onBackToList={goBack}
-      onCompose={props.draft ? undefined : startNewTask}
       backInSplitView={
         props.onReturnToThread
           ? {
-              accessibilityLabel: gt("Return to chat"),
+              accessibilityLabel: gt`Return to chat`,
               icon: "chevron.left",
               onPress: props.onReturnToThread,
             }
@@ -233,7 +280,7 @@ export function MagpieThreadHeader(props: {
       }}
     >
       <Pressable
-        accessibilityLabel={isSecondaryThread ? gt("Return to chat") : gt("Open sidebar")}
+        accessibilityLabel={isSecondaryThread ? gt`Return to chat` : gt`Open sidebar`}
         onPress={isSecondaryThread ? (props.onReturnToThread ?? goBack) : togglePrimarySidebar}
         style={{ width: 32, height: 32, alignItems: "center", justifyContent: "center" }}
       >

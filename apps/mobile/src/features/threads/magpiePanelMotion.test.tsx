@@ -9,6 +9,7 @@ const native = vi.hoisted(() => ({
   spring: vi.fn(),
   timing: vi.fn(),
   removed: vi.fn(),
+  unsubscribed: vi.fn(),
   stop: vi.fn(),
 }));
 vi.mock("react-native", () => ({
@@ -45,6 +46,19 @@ vi.mock("react-native", () => ({
     },
   },
 }));
+vi.mock("../../lib/appState", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../lib/appState")>();
+  return {
+    ...actual,
+    subscribeReduceMotion: (listener: () => void) => {
+      const unsubscribe = actual.subscribeReduceMotion(listener);
+      return () => {
+        unsubscribe();
+        native.unsubscribed();
+      };
+    },
+  };
+});
 import { useMagpiePanelMotion } from "./magpiePanelMotion";
 let root: ReturnType<typeof createRoot>;
 let motion: ReturnType<typeof useMagpiePanelMotion>;
@@ -61,6 +75,7 @@ beforeEach(() => {
   native.spring.mockClear();
   native.timing.mockClear();
   native.removed.mockClear();
+  native.unsubscribed.mockClear();
   native.stop.mockClear();
   root = createRoot(document.createElement("div"));
 });
@@ -126,6 +141,7 @@ it("ignores a late accessibility query after an event and prevents callbacks aft
   act(() => root.unmount());
   pending({ finished: true });
   expect(closed).not.toHaveBeenCalled();
-  expect(native.removed).toHaveBeenCalled();
+  expect(native.unsubscribed).toHaveBeenCalledOnce();
+  expect(native.removed).not.toHaveBeenCalled();
   root = createRoot(document.createElement("div"));
 });

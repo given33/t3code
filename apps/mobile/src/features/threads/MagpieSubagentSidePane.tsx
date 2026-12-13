@@ -141,7 +141,7 @@ export function MagpieSubagentSidePane(props: {
     >
       <Pressable
         testID="magpie-subagent-backdrop"
-        accessibilityLabel={gt("Close subagent")}
+        accessibilityLabel={gt`Close subagent`}
         onPress={close}
         style={{ position: "absolute", inset: 0, backgroundColor: "rgba(0,0,0,0.18)" }}
       />
@@ -173,10 +173,10 @@ export function MagpieSubagentSidePane(props: {
             className="min-w-0 flex-1"
             style={{ fontSize: 14, fontWeight: "500" }}
           >
-            {agents[index]?.title ?? gt("Subagent")}
+            {agents[index]?.title ?? gt`Subagent`}
           </Text>
           {button(
-            gt("Previous subagent"),
+            gt`Previous subagent`,
             "chevron.left",
             () => {
               const id = agents[index - 1]?.childThreadId;
@@ -185,7 +185,7 @@ export function MagpieSubagentSidePane(props: {
             index <= 0,
           )}
           {button(
-            gt("Next subagent"),
+            gt`Next subagent`,
             "chevron.right",
             () => {
               const id = agents[index + 1]?.childThreadId;
@@ -193,11 +193,11 @@ export function MagpieSubagentSidePane(props: {
             },
             index < 0 || index >= agents.length - 1,
           )}
-          {button(gt("Maximize thread"), "arrow.up.left.and.arrow.down.right", props.onMaximize)}
-          {button(gt("Agents"), "details", () => setMenu((value) => !value))}
+          {button(gt`Maximize thread`, "arrow.up.left.and.arrow.down.right", props.onMaximize)}
+          {button(gt`Agents`, "details", () => setMenu((value) => !value))}
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={gt("Terminal")}
+            accessibilityLabel={gt`Terminal`}
             accessibilityState={{
               disabled: terminal.threadId !== props.childThreadId || !terminal.enabled,
             }}
@@ -214,26 +214,24 @@ export function MagpieSubagentSidePane(props: {
           >
             <MagpiePanelIcon kind="terminal" />
           </Pressable>
-          {button(gt("Close subagent"), "sidebar.right", close)}
+          {button(gt`Close subagent`, "sidebar.right", close)}
         </View>
         {props.parentTitle ? (
           <View testID="magpie-subagent-context" className="gap-2 border-b border-border px-3 py-3">
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={gt("Open parent")}
+              accessibilityLabel={gt`Open parent`}
               onPress={close}
               className="flex-row items-center gap-2"
             >
               <SymbolView name="robot" size={14} tintColorClassName="accent-foreground" />
               <Text numberOfLines={1} className="min-w-0 flex-1 text-xs text-foreground-muted">
-                {gt("Parent thread")} ? {props.parentTitle}
+                {gt`Parent thread`} ? {props.parentTitle}
               </Text>
             </Pressable>
             {agents[index] && deriveSubagentElapsedMs(agents[index]!, now) !== null ? (
               <Text className="text-xs text-foreground-muted">
-                {gt("Worked for {duration}", {
-                  duration: formatDuration(deriveSubagentElapsedMs(agents[index]!, now)!, messages),
-                })}
+                {gt`Worked for ${{ duration: formatDuration(deriveSubagentElapsedMs(agents[index]!, now)!, messages) }}`}
               </Text>
             ) : null}
           </View>

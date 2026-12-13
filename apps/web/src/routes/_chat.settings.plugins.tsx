@@ -56,7 +56,7 @@ function PluginCard({
         </div>
         <Switch
           checked={p.enabled}
-          aria-label={gt("Enable {name}", { name: p.name })}
+          aria-label={gt`Enable ${{ name: p.name }}`}
           disabled={busy}
           onCheckedChange={(enabled) =>
             run(async () => {
@@ -73,10 +73,10 @@ function PluginCard({
         </p>
       )}
       <details>
-        <summary className="cursor-pointer text-sm">{gt("JSON configuration")}</summary>
+        <summary className="cursor-pointer text-sm">{gt`JSON configuration`}</summary>
         <Textarea
           className="my-2"
-          aria-label={gt("JSON configuration")}
+          aria-label={gt`JSON configuration`}
           value={config}
           onChange={(event) => setConfig(event.target.value)}
         />
@@ -86,23 +86,23 @@ function PluginCard({
             run(async () => {
               const value: unknown = JSON.parse(config);
               if (value === null || typeof value !== "object" || Array.isArray(value))
-                throw new Error(gt("Enter a JSON object."));
+                throw new Error(gt`Enter a JSON object.`);
               await api(`${id}/config`, "PUT", { config: value });
             })
           }
         >
-          {gt("Save configuration")}
+          {gt`Save configuration`}
         </Button>
       </details>
       <div className="flex flex-wrap gap-2">
         {p.panel && p.status === "active" && !canEmbed && (
           <p className="text-sm text-muted-foreground">
-            {gt("Open this environment in its own authenticated web interface to view the panel.")}
+            {gt`Open this environment in its own authenticated web interface to view the panel.`}
           </p>
         )}
         {canEmbed && p.panel && p.status === "active" && (
           <Button variant="outline" aria-expanded={panel} onClick={() => setPanel(!panel)}>
-            {panel ? gt("Close panel") : gt("Open panel")}
+            {panel ? gt`Close panel` : gt`Open panel`}
           </Button>
         )}
         {remove ? (
@@ -116,15 +116,15 @@ function PluginCard({
                 })
               }
             >
-              {gt("Confirm uninstall")}
+              {gt`Confirm uninstall`}
             </Button>
             <Button variant="outline" onClick={() => setRemove(false)}>
-              {gt("Cancel")}
+              {gt`Cancel`}
             </Button>
           </>
         ) : (
           <Button variant="outline" disabled={busy} onClick={() => setRemove(true)}>
-            {gt("Uninstall")}
+            {gt`Uninstall`}
           </Button>
         )}
       </div>
@@ -181,11 +181,9 @@ export function PluginSettings({ api, canEmbed }: { api: PluginApi; canEmbed: bo
   }
   return (
     <section className="mx-auto max-w-3xl space-y-4 p-4 sm:p-8">
-      <h2 className="text-lg font-semibold">{gt("Plugins")}</h2>
+      <h2 className="text-lg font-semibold">{gt`Plugins`}</h2>
       <p className="text-sm text-muted-foreground">
-        {gt(
-          "Install only plugins you trust. Plugins run on the server with access to its files and sessions.",
-        )}
+        {gt`Install only plugins you trust. Plugins run on the server with access to its files and sessions.`}
       </p>
       <form
         className="flex flex-wrap gap-2"
@@ -199,13 +197,13 @@ export function PluginSettings({ api, canEmbed }: { api: PluginApi; canEmbed: bo
       >
         <Input
           className="min-w-36 flex-1"
-          aria-label={gt("Plugin directory or .tgz path on the server")}
-          placeholder={gt("Plugin directory or .tgz path on the server")}
+          aria-label={gt`Plugin directory or .tgz path on the server`}
+          placeholder={gt`Plugin directory or .tgz path on the server`}
           value={spec}
           onChange={(e) => setSpec(e.target.value)}
         />
         <Button type="submit" disabled={busy || !spec.trim()}>
-          {gt("Install plugin")}
+          {gt`Install plugin`}
         </Button>
       </form>
       {error && (
@@ -214,9 +212,9 @@ export function PluginSettings({ api, canEmbed }: { api: PluginApi; canEmbed: bo
         </p>
       )}
       {plugins === null ? (
-        !error && <p>{gt("Loading…")}</p>
+        !error && <p>{gt`Loading…`}</p>
       ) : plugins.length === 0 ? (
-        <p className="text-sm text-muted-foreground">{gt("No plugins installed.")}</p>
+        <p className="text-sm text-muted-foreground">{gt`No plugins installed.`}</p>
       ) : (
         plugins.map((p) => (
           <PluginCard key={p.id} p={p} api={api} canEmbed={canEmbed} run={run} busy={busy} />
@@ -234,7 +232,7 @@ function PluginsRoute() {
   if (!api || connection._tag === "None")
     return (
       <p className="p-8 text-sm text-muted-foreground">
-        {gt("Connect an environment to manage its plugins.")}
+        {gt`Connect an environment to manage its plugins.`}
       </p>
     );
   const canEmbed =

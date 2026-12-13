@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
-import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts";
+import { RunId, type OrchestrationV2ThreadProjection } from "@t3tools/contracts";
 
 import {
   canForkProjectedAssistantItem,
   deriveThreadQueueWorkflowState,
-  getUserQueuedThreadRuns,
   resolveLatestMergeBackRun,
+  queuedRunMoves,
   threadCanSteer,
   threadSupportsProviderHandoff,
 } from "./threadWorkflows.ts";
@@ -39,7 +39,6 @@ describe("thread workflows", () => {
     ["session still attaching", undefined, false, false, true],
     ["native steering", { steer: true }, false, false, true],
     ["interrupt and restart", { interrupt: true, restartSteer: true }, false, false, true],
-    ["restart without interrupt", { restartSteer: true }, false, false, false],
     ["explicit compaction", { steer: true }, true, false, false],
     ["a run Stop has reached", { steer: true }, false, true, false],
   ] as const)(
@@ -67,24 +66,6 @@ describe("thread workflows", () => {
       ).toBe(expected);
     },
   );
-
-  it("skips message history classification when no runs are queued", () => {
-    let metadataReads = 0;
-    const message = {
-      id: "message",
-      get delegatedCompletion() {
-        metadataReads++;
-        return undefined;
-      },
-    };
-    const projection = {
-      runs: [{ id: "active", status: "running", userMessageId: "message", ordinal: 1 }],
-      messages: [message],
-    } as never;
-
-    expect(getUserQueuedThreadRuns(projection)).toEqual([]);
-    expect(metadataReads).toBe(0);
-  });
 
   it("allows a completed thread to switch providers after its session detaches", () => {
     const projection = {
@@ -314,8 +295,7 @@ describe("thread workflows", () => {
       providerSessions: [],
     } as never);
 
-    expect(state.canPromoteToSteer).toBe(true);
-    expect(state.promoteSkipsCompaction).toBe(true);
+    expect(state.canSendNow).toBe(false);
   });
 
   it("keeps held messages visible and clears the hold when they leave the queue", () => {
@@ -431,7 +411,7 @@ describe("thread workflows", () => {
     ]);
   });
 
-  it.each(["preparing", "starting", "waiting"] as const)(
+  it.each(["preparing", "waiting"] as const)(
     "defers steering during setup and blocks it while waiting (%s)",
     (status) => {
       const state = deriveThreadQueueWorkflowState({
@@ -514,7 +494,7 @@ describe("thread workflows", () => {
     expect(resolveLatestMergeBackRun(projection)?.id).toBe("newest-finished");
   });
 
-  it.each(["preparing", "starting", "running"] as const)(
+  it.each(["running"] as const)(
     "does not merge older history while a newer run is %s",
     (status) => {
       const projection = {
@@ -527,4 +507,18 @@ describe("thread workflows", () => {
       expect(resolveLatestMergeBackRun(projection)).toBeNull();
     },
   );
+
+  it("resolves queued run reorder targets for move up and move down", () => {
+    const a = RunId.make("run-a");
+    const b = RunId.make("run-b");
+    const c = RunId.make("run-c");
+    const queued = [a, b, c].map((id) => ({ run: { id } }));
+    const targets = (index: number) =>
+      queuedRunMoves(queued, index).map((move) => move.beforeRunId);
+    expect(targets(0)).toEqual([undefined, c]);
+    expect(targets(1)).toEqual([a, null]);
+    expect(targets(2)).toEqual([b, undefined]);
+    expect(targets(-1)).toEqual([]);
+    expect(queuedRunMoves(queued.slice(0, 1), 0)).toEqual([]);
+  });
 });

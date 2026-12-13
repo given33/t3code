@@ -48,7 +48,12 @@ const EXPANDED_EDITOR_INSET = 14;
 // Room under the expanded editor for the toolbar row.
 const EXPANDED_EDITOR_BOTTOM = 52;
 
-export function useCompactComposerEditor(text: ScaledTextRole, value: string, animate: boolean) {
+/** `hasContent`: a draft, or a placeholder that wraps (`placeholderHint`), so it may need the row. */
+export function useCompactComposerEditor(
+  text: ScaledTextRole,
+  hasContent: boolean,
+  animate: boolean,
+) {
   const embedded = useMagpieEmbed().embeddedMode === "magpie-omni";
   const [contentSize, setContentSize] = useState({ width: 0, height: 0 });
   const [compactWidth, setCompactWidth] = useState(0);
@@ -66,7 +71,7 @@ export function useCompactComposerEditor(text: ScaledTextRole, value: string, an
   // A line that fits the expanded editor may still overflow its compact slot.
   // Compare its measured width too so widening cannot trigger a collapse loop.
   const isExpanded =
-    value.length > 0 &&
+    hasContent &&
     (contentHeight > text.lineHeight * 1.5 ||
       (compactWidth > 0 && contentSize.width > compactWidth));
   const compactRowHeight = Math.max(44, minimum);
@@ -188,6 +193,7 @@ export function ComposerSurface(props: {
   readonly children: ReactNode;
   readonly style: ViewStyle;
   readonly animateLayout?: boolean;
+  readonly tone?: "warning";
 }) {
   const colors = useUniwindTheme();
   const embedded = useMagpieEmbed().embeddedMode === "magpie-omni";
@@ -241,6 +247,7 @@ export function ComposerSurface(props: {
       ) : null}
       <Animated.View
         collapsable={false}
+        className={props.tone === "warning" ? "bg-warning" : undefined}
         layout={layoutTransition}
         style={[
           props.style,

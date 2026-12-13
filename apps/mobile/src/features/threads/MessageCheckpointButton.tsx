@@ -54,12 +54,12 @@ export function MessageCheckpointButton(props: {
     });
     setBusy(false);
     if (result._tag === "Failure")
-      Dialog.alert(gt("Could not revert checkpoint"), String(squashAtomCommandFailure(result)));
+      Dialog.alert(gt`Could not revert checkpoint`, String(squashAtomCommandFailure(result)));
   };
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={gt("Revert to before this message")}
+      accessibilityLabel={gt`Revert to before this message`}
       disabled={busy}
       style={{
         width: 28,
@@ -70,21 +70,19 @@ export function MessageCheckpointButton(props: {
       }}
       onPress={() =>
         Dialog.alert(
-          gt("Revert to before this message?"),
-          gt(
-            "Later conversation turns will be removed. Choose whether to restore tracked files too.",
-          ),
+          gt`Revert to before this message?`,
+          gt`Later conversation turns will be removed. Choose whether to restore tracked files too.`,
           [
-            { text: gt("Cancel"), style: "cancel" },
+            { text: gt`Cancel`, style: "cancel" },
             {
-              text: gt("Conversation only"),
+              text: gt`Conversation only`,
               style: "destructive",
               onPress: () => void apply(false),
             },
             ...(checkpoint.canRestoreFiles
               ? [
                   {
-                    text: gt("Conversation and files"),
+                    text: gt`Conversation and files`,
                     style: "destructive" as const,
                     onPress: () => void apply(true),
                   },

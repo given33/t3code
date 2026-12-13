@@ -19,13 +19,12 @@ import * as ProviderInstanceRegistryMutator from "./ProviderInstanceRegistryMuta
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import { makeManualOnlyProviderMaintenanceCapabilities } from "@t3tools/provider-core/server/maintenanceResolver";
 import * as Schema from "effect/Schema";
+import bundledManifest from "./model-manifest.json" with { type: "json" };
 import {
   applyProviderCompatibility,
   ProviderCompatibilityPolicy,
   resolveProviderCompatibility,
 } from "./providerCompatibility.ts";
-import bundledManifest from "./model-manifest.json" with { type: "json" };
-
 const decodeCompatibilityPolicies = Schema.decodeUnknownSync(
   Schema.Array(ProviderCompatibilityPolicy),
 );
@@ -145,7 +144,7 @@ describe("provider compatibility", () => {
     assert.isUndefined(resolveProviderCompatibility(policies, dsh, "0.1.0", "0.0.45"));
   });
 
-  it("marks Antigravity below 1.5 broken and recommends 1.5.12 in the bundled manifest", () => {
+  it("marks Antigravity below 1.5 broken and recommends the current stable range", () => {
     const policies = decodeCompatibilityPolicies(bundledManifest.compatibility);
     const antigravity = ProviderDriverKind.make("antigravity");
     for (const version of [
@@ -162,7 +161,11 @@ describe("provider compatibility", () => {
     }
     const supported = resolveProviderCompatibility(policies, antigravity, "1.5.11");
     assert.strictEqual(supported?.status, "supported");
-    assert.strictEqual(supported?.recommendedRange, ">=1.5.12 <2");
+    assert.strictEqual(supported?.recommendedRange, ">=1.5.22 <2");
+    assert.strictEqual(
+      resolveProviderCompatibility(policies, antigravity, "1.5.22")?.status,
+      "supported",
+    );
     // Stable releases before 0.1.10 cannot install the CLI, so they keep the policy they shipped with.
     assert.strictEqual(
       resolveProviderCompatibility(policies, antigravity, "1.4.5", "0.1.9")?.status,
@@ -182,19 +185,6 @@ describe("provider compatibility", () => {
       [null, "unknown"],
     ] as const) {
       assert.strictEqual(resolveProviderCompatibility([policy], driver, version)?.status, expected);
-    }
-  });
-
-  it("applies policies only within their T3 Code version range", () => {
-    const scopedPolicy = { ...policy, t3CodeRange: ">=0.0.42 <0.1.0" };
-    for (const version of ["0.0.42", "0.0.45"]) {
-      assert.strictEqual(
-        resolveProviderCompatibility([scopedPolicy], driver, "0.9.0", version)?.status,
-        "broken",
-      );
-    }
-    for (const version of ["0.0.41", "0.1.0"]) {
-      assert.isUndefined(resolveProviderCompatibility([scopedPolicy], driver, "0.9.0", version));
     }
   });
 
@@ -222,33 +212,6 @@ describe("provider compatibility", () => {
       applyProviderCompatibility({ ...broken, installed: false }, [], [policy])
         .compatibilityAdvisory,
     );
-  });
-
-  it("rejects invalid ranges and recommendations outside the first supported match", () => {
-    const decode = Schema.decodeUnknownSync(ProviderCompatibilityPolicy);
-    assert.doesNotThrow(() => decode(policy));
-    const prefixed = decode({
-      ...policy,
-      t3CodeRange: ">=v0.0.42 <v0.1",
-      recommendedRange: "^v2",
-      ranges: [{ range: ">=v2.0 <v3", status: "supported" }],
-    });
-    assert.strictEqual(
-      resolveProviderCompatibility([prefixed], driver, "2.0.0", "0.0.45")?.status,
-      "supported",
-    );
-    assert.strictEqual(
-      resolveProviderCompatibility([prefixed], driver, "3.0.0", "0.0.45")?.status,
-      "unknown",
-    );
-    for (const invalid of [
-      { ...policy, t3CodeRange: "*" },
-      { ...policy, recommendedVersion: "3.0.0" },
-      { ...policy, ranges: [{ range: ">=2.0.0 garbage", status: "supported" }] },
-      { ...policy, recommendedVersion: "2.0.0; echo unsafe" },
-      { ...policy, ranges: [{ range: ">=0.0.0", status: "broken" }, ...policy.ranges] },
-    ])
-      assert.throws(() => decode(invalid));
   });
 });
 

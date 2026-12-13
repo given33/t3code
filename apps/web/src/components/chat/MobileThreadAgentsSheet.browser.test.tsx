@@ -186,11 +186,7 @@ function AttachmentHarness({ native }: { readonly native: boolean }) {
   return (
     <>
       <ComposerAttachButton isNativeNav={native} onOpenPicker={() => input?.click()} />
-      <ComposerAttachInput
-        ref={setInput}
-        addComposerAttachments={vi.fn().mockResolvedValue(true)}
-        focusComposer={vi.fn()}
-      />
+      <ComposerAttachInput ref={setInput} onPickFiles={vi.fn()} />
     </>
   );
 }

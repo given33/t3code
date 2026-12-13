@@ -70,12 +70,12 @@ function VoiceHudSession(props: MagpieVoiceHudProps) {
       setLevels((previous) => [next.level, ...previous.slice(0, 12)]);
     }
     if (next.notice === "permissionReady")
-      setToast(gt("Microphone access is ready. Tap again to dictate."));
+      setToast(gt`Microphone access is ready. Tap again to dictate.`);
     if (next.phase === "error")
       setToast(
         next.error?.includes("timed out")
-          ? gt("Dictation timed out. Please try again.")
-          : gt("Could not start dictation. Check microphone and speech recognition access."),
+          ? gt`Dictation timed out. Please try again.`
+          : gt`Could not start dictation. Check microphone and speech recognition access.`,
       );
     setState(next);
   });
@@ -219,11 +219,11 @@ function VoiceHudSession(props: MagpieVoiceHudProps) {
         {...gesture.panHandlers}
         accessible
         accessibilityRole="button"
-        accessibilityLabel={active ? gt("Stop dictation") : gt("Dictate message")}
+        accessibilityLabel={active ? gt`Stop dictation` : gt`Dictate message`}
         accessibilityState={{ disabled: props.disabled }}
         accessibilityActions={[
           { name: "activate" },
-          { name: "escape", label: gt("Cancel dictation") },
+          { name: "escape", label: gt`Cancel dictation` },
         ]}
         onAccessibilityAction={({ nativeEvent }) =>
           !props.disabled &&
@@ -274,7 +274,7 @@ function VoiceHudSession(props: MagpieVoiceHudProps) {
               }}
             >
               <Text style={{ color: "white", fontSize: 13, textAlign: "center" }}>
-                {toast ?? gt("Converting to text...")}
+                {toast ?? gt`Converting to text...`}
               </Text>
             </View>
           </View>
@@ -314,7 +314,7 @@ function VoiceHudSession(props: MagpieVoiceHudProps) {
                       opacity: state.text ? 1 : 0.55,
                     }}
                   >
-                    {state.text || gt("Listening...")}
+                    {state.text || gt`Listening...`}
                   </Text>
                 ) : null}
                 {waves}
@@ -327,7 +327,7 @@ function VoiceHudSession(props: MagpieVoiceHudProps) {
                       fontVariant: ["tabular-nums"],
                     }}
                   >
-                    {gt("{seconds} seconds left", { seconds: Math.max(0, 60 - elapsed) })}
+                    {gt`${{ seconds: Math.max(0, 60 - elapsed) }} seconds left`}
                   </Text>
                 ) : null}
                 <View
@@ -358,7 +358,7 @@ function VoiceHudSession(props: MagpieVoiceHudProps) {
                   backgroundColor: "rgba(46,50,48,0.94)",
                 }}
               >
-                <Text style={{ color: "white", fontSize: 13 }}>{gt("Converting to text...")}</Text>
+                <Text style={{ color: "white", fontSize: 13 }}>{gt`Converting to text...`}</Text>
               </View>
             ) : (
               <View
@@ -381,7 +381,7 @@ function VoiceHudSession(props: MagpieVoiceHudProps) {
                       color: "rgba(235,235,240,0.8)",
                     }}
                   >
-                    {cancel ? gt("Release to cancel") : gt("Release to edit text")}
+                    {cancel ? gt`Release to cancel` : gt`Release to edit text`}
                   </Text>
                 ) : null}
                 <Svg
@@ -435,7 +435,7 @@ function VoiceHudSession(props: MagpieVoiceHudProps) {
                     transform: [{ rotate: "-10.8deg" }],
                   }}
                 >
-                  {gt("Cancel")}
+                  {gt`Cancel`}
                 </Text>
                 <Text
                   style={{
@@ -448,7 +448,7 @@ function VoiceHudSession(props: MagpieVoiceHudProps) {
                     transform: [{ rotate: "10.2deg" }],
                   }}
                 >
-                  {gt("Slide here to edit text")}
+                  {gt`Slide here to edit text`}
                 </Text>
                 <Text
                   style={{
@@ -461,8 +461,8 @@ function VoiceHudSession(props: MagpieVoiceHudProps) {
                   }}
                 >
                   {state.target === "insert"
-                    ? gt("Release to insert")
-                    : gt("Voice", { $context: "voice input mode" })}
+                    ? gt`Release to insert`
+                    : gt({ context: "voice input mode" })`Voice`}
                 </Text>
                 <View
                   style={{

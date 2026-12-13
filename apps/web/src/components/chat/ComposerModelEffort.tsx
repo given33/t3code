@@ -224,8 +224,8 @@ export function describeComposerEffort(
       ? null
       : reasoning.type === "boolean"
         ? reasoning.currentValue === true
-          ? resolve(msg("{option} On", { option: reasoning.label }))
-          : resolve(msg("{option} Off", { option: reasoning.label }))
+          ? resolve(msg`${{ option: reasoning.label }} On`)
+          : resolve(msg`${{ option: reasoning.label }} Off`)
         : ultrathink
           ? "Ultrathink"
           : (getProviderOptionCurrentLabel(
@@ -439,8 +439,8 @@ function EffortSliderSection(props: {
   const { control, traits, locked } = props;
   if (control.kind === "boolean") {
     const choices: ReadonlyArray<SliderChoice> = [
-      { id: "false", label: gt("Off", { $context: "option state" }) },
-      { id: "true", label: gt("On", { $context: "option state" }) },
+      { id: "false", label: gt({ context: "option state" })`Off` },
+      { id: "true", label: gt({ context: "option state" })`On` },
     ];
     return (
       <ReasoningPowerSlider
@@ -480,6 +480,7 @@ function OptionMenuRow(props: {
   const gt = useGT();
   const { descriptor, traits } = props;
   const [open, setOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const popupRef = useRef<HTMLDivElement>(null);
   const choices = selectableProviderOptionChoices(descriptor);
   const value = traits.selectValue(descriptor);
@@ -501,6 +502,7 @@ function OptionMenuRow(props: {
       <MenuTrigger
         render={
           <button
+            ref={triggerRef}
             type="button"
             data-effort-row
             tabIndex={props.tabStop ? 0 : -1}
@@ -534,6 +536,18 @@ function OptionMenuRow(props: {
         className="max-w-72"
         data-model-picker-option-menu
         {...composerFloatingLayerProps}
+        onBlur={(event) => {
+          // Base UI skips focus-out dismissal when a shortcut moves focus programmatically.
+          // Check the positioner, not the popup, so Tab through its focus guards still works.
+          const container = event.currentTarget.parentElement ?? event.currentTarget;
+          if (
+            event.relatedTarget instanceof Node &&
+            !container.contains(event.relatedTarget) &&
+            !triggerRef.current?.contains(event.relatedTarget)
+          ) {
+            setOpen(false);
+          }
+        }}
         onKeyDown={(event) => {
           if (event.key !== "ArrowLeft") return;
           event.preventDefault();
@@ -560,8 +574,8 @@ function OptionMenuRow(props: {
                   ) : null}
                 </span>
                 {choice.isDefault ? (
-                  <span className="text-xs text-muted-foreground/70">
-                    {gt("Default", { $context: "marks the default option" })}
+                  <span className="text-muted-foreground/70 text-xs">
+                    {gt({ context: "marks the default option" })`Default`}
                   </span>
                 ) : null}
                 <MenuRadioItemIndicator />
@@ -682,8 +696,8 @@ function SpeedControl(props: { traits: TraitsSelection }) {
                 speed={value ? "Fast" : "Standard"}
                 label={
                   value
-                    ? gt("Fast", { $context: "response speed" })
-                    : gt("Standard", { $context: "response speed" })
+                    ? gt({ context: "response speed" })`Fast`
+                    : gt({ context: "response speed" })`Standard`
                 }
                 onPick={() => traits.changeBoolean(fastToggle.id, value)}
               />
@@ -803,10 +817,12 @@ function EffortSectionContent(props: {
       )
     : -1;
   const heading =
-    (effort ? gt("Reasoning") : undefined) ??
+    (effort
+      ? effort.descriptor.label || gt({ context: "heading for reasoning effort levels" })`Effort`
+      : undefined) ??
     (hasSpeed
-      ? gt("Speed", { $context: "heading for model speed control" })
-      : gt("Options", { $context: "heading for model options" }));
+      ? gt({ context: "heading for model speed control" })`Speed`
+      : gt({ context: "heading for model options" })`Options`);
 
   return (
     <div
@@ -882,11 +898,14 @@ function PermissionsMenu(props: {
 }) {
   const gt = useGT();
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
   const current = props.options.find((option) => option.mode === props.runtimeMode);
   if (!current) return null;
   const CurrentIcon = current.icon;
   return (
     <Menu
+      open={menuOpen}
+      onOpenChange={setMenuOpen}
       onOpenChangeComplete={(open) => {
         if (open) focusCheckedPermission(triggerRef.current);
       }}
@@ -897,8 +916,8 @@ function PermissionsMenu(props: {
             ref={triggerRef}
             type="button"
             data-composer-permissions-trigger
-            aria-label={gt("Permissions: {mode}", { mode: current.label })}
-            className="ms-auto flex h-7 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-xs text-muted-foreground outline-none transition-colors hover:bg-foreground/8 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset data-popup-open:bg-foreground/8 data-popup-open:text-foreground"
+            aria-label={gt`Permissions: ${{ mode: current.label }}`}
+            className="ms-auto flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2 text-muted-foreground text-xs outline-none hover:bg-foreground/[0.09] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset data-popup-open:bg-foreground/[0.09] data-popup-open:text-foreground"
           />
         }
       >
@@ -906,7 +925,29 @@ function PermissionsMenu(props: {
         <span className="font-medium text-foreground/85">{current.label}</span>
         <ChevronUpIcon aria-hidden="true" className="size-3 shrink-0" />
       </MenuTrigger>
-      <MenuPopup side="top" align="end" {...composerFloatingLayerProps}>
+      <MenuPopup
+        side="top"
+        align="end"
+        {...composerFloatingLayerProps}
+        onBlur={(event) => {
+          // Base UI skips focus-out dismissal when focus returns to the pre-open trigger.
+          if (
+            event.relatedTarget instanceof Node &&
+            !event.currentTarget.contains(event.relatedTarget) &&
+            !triggerRef.current?.contains(event.relatedTarget)
+          ) {
+            setMenuOpen(false);
+          }
+        }}
+        onKeyDown={(event) => {
+          const modified = event.shiftKey || event.altKey || event.ctrlKey || event.metaKey;
+          if (event.key !== "Tab" || modified) return;
+          // Tab past the last footer item hits the popover's guard and focuses its trigger.
+          event.preventDefault();
+          setMenuOpen(false);
+          triggerRef.current?.focus();
+        }}
+      >
         <ComposerPermissionsSection
           runtimeMode={props.runtimeMode}
           runtimeModeOptions={props.options}

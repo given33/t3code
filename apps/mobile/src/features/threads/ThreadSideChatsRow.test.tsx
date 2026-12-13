@@ -31,10 +31,6 @@ vi.mock("./useOpenLinkedThread", () => ({ useOpenLinkedThread: () => harness.ope
 vi.mock("../home/useThreadListActions", () => ({
   useThreadListActions: () => ({ confirmDeleteThread: harness.remove }),
 }));
-vi.mock("gt-react-native", () => ({
-  T: ({ children }: { children: ReactNode }) => children,
-  useGT: () => (value: string) => value,
-}));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ children }: { children: ReactNode }) => <span>{children}</span>,

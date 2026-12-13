@@ -34,7 +34,7 @@ jobs:
           import json,os
           r=json.load(open('run.json'))
           assert r['status']=='completed' and r['conclusion']=='success', 'Build must succeed first'
-          assert r['event']=='workflow_dispatch'
+          assert r['event'] in ('workflow_dispatch', 'push')
           assert r['path']=='.github/workflows/personal-runtime.yml', 'Unexpected build workflow'
           with open(os.environ['GITHUB_OUTPUT'],'a') as f: f.write('sha='+r['head_sha']+'\n')
           PY

@@ -10,7 +10,6 @@ import * as Layer from "effect/Layer";
 import { nodeLayer } from "./fixture.ts";
 
 export const driverLayer = TestProviderHost.layer({ runBackgroundWork: false }).pipe(
-  Layer.provideMerge(nodeLayer),
   Layer.provideMerge(IdAllocator.layer),
   Layer.provideMerge(McpProviderSessions.layer),
   Layer.provideMerge(
@@ -19,6 +18,7 @@ export const driverLayer = TestProviderHost.layer({ runBackgroundWork: false }).
       ProviderEventLoggers.NoOpProviderEventLoggers,
     ),
   ),
+  Layer.provideMerge(nodeLayer),
 );
 export const turnInput = Effect.fn(function* (
   {

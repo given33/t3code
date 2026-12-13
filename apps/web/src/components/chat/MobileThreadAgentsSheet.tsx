@@ -87,8 +87,7 @@ function AgentStopButton(props: {
       if (result._tag === "Failure")
         toastManager.add({
           type: "error",
-          title:
-            kind === "workflow" ? gt("Could not stop workflow") : gt("Could not stop subagent"),
+          title: kind === "workflow" ? gt`Could not stop workflow` : gt`Could not stop subagent`,
         });
       setConfirm(false);
     } finally {
@@ -100,7 +99,7 @@ function AgentStopButton(props: {
       <Button
         variant="destructive"
         size="icon-sm"
-        aria-label={kind === "workflow" ? gt("Stop workflow") : gt("Stop agent")}
+        aria-label={kind === "workflow" ? gt`Stop workflow` : gt`Stop agent`}
         disabled={stopping}
         onClick={() => setConfirm(true)}
       >
@@ -144,18 +143,18 @@ function AgentContent(props: {
   );
   const label =
     runtime.status === "running" || runtime.status === "pending"
-      ? gt("Working", { $context: "agent status" })
+      ? gt({ context: "agent status" })`Working`
       : runtime.status === "completed"
-        ? gt("Completed", { $context: "agent status" })
+        ? gt({ context: "agent status" })`Completed`
         : runtime.status === "failed"
-          ? gt("Failed", { $context: "agent status" })
+          ? gt({ context: "agent status" })`Failed`
           : runtime.status === "waiting"
-            ? gt("Waiting", { $context: "agent status" })
+            ? gt({ context: "agent status" })`Waiting`
             : runtime.status === "idle"
-              ? gt("Idle", { $context: "agent status" })
+              ? gt({ context: "agent status" })`Idle`
               : runtime.status === "cancelled"
-                ? gt("Cancelled", { $context: "agent status" })
-                : gt("Interrupted", { $context: "agent status" });
+                ? gt({ context: "agent status" })`Cancelled`
+                : gt({ context: "agent status" })`Interrupted`;
   return (
     <div className="flex min-w-0 gap-3 py-3.5">
       <span

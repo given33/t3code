@@ -21,6 +21,9 @@ vi.mock("expo-image-picker", () => ({
   requestCameraPermissionsAsync: mocks.permission,
   launchCameraAsync: mocks.camera,
 }));
+vi.mock("./ComposerCamera", () => ({
+  useComposerCamera: () => ({ camera: null, takePhoto: vi.fn() }),
+}));
 vi.mock("../../components/ui/Dialog", () => ({ alert: mocks.alert }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/useAndroidControlSizing", () => ({
@@ -47,6 +50,7 @@ vi.mock("../../components/ui/Menu", () => ({
   ),
 }));
 import { ComposerAttachmentButton } from "./ComposerAttachmentButton";
+import { MagpieEmbedProvider } from "./MagpieEmbedContext";
 let root: Root, element: HTMLDivElement;
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -67,12 +71,14 @@ async function render(supportsFiles = true) {
     files = vi.fn(async () => {});
   await act(async () =>
     root.render(
-      <ComposerAttachmentButton
-        supportsFiles={supportsFiles}
-        onCameraImages={images}
-        onPickMedia={media}
-        onPickFiles={files}
-      />,
+      <MagpieEmbedProvider value={{ embeddedMode: "magpie-omni", bottomTabInset: 0 }}>
+        <ComposerAttachmentButton
+          supportsFiles={supportsFiles}
+          onCameraImages={images}
+          onPickMedia={media}
+          onPickFiles={files}
+        />
+      </MagpieEmbedProvider>,
     ),
   );
   return { images, media, files };

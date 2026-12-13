@@ -1,5 +1,5 @@
 import { useMagpieEmbed } from "../threads/MagpieEmbedContext";
-import { FONT_FAMILIES } from "../../lib/fontFamilies";
+import { MOBILE_MONO_FONT_FAMILIES } from "../../lib/fontFamilies";
 import { TextInput } from "react-native";
 import * as Dialog from "../../components/ui/Dialog";
 import { useEnvironmentQuery } from "../../state/query";
@@ -23,7 +23,7 @@ import { useAtomValue } from "@effect/atom-react";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
 import { useNavigation } from "@react-navigation/native";
-import { msg, useGT, useMessages } from "gt-react-native";
+import { msg, useGT, useMessages, type Msg } from "gt-react-native";
 import { useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -45,11 +45,14 @@ import { useWorkflowSubjectOpener, workflowSubjectLine } from "./WorkflowSubject
 const TABS = [
   {
     value: "needs-you",
-    label: msg("Needs you", { $context: "tab, workflow runs waiting on the user" }),
+    label: msg({ context: "tab, workflow runs waiting on the user" })`Needs you`,
   },
-  { value: "running", label: msg("Running", { $context: "tab, workflow runs under way" }) },
-  { value: "all", label: msg("All", { $context: "tab, all workflow runs" }) },
-] as const satisfies ReadonlyArray<{ readonly value: WorkflowListTab; readonly label: string }>;
+  { value: "running", label: msg({ context: "tab, workflow runs under way" })`Running` },
+  { value: "all", label: msg({ context: "tab, all workflow runs" })`All` },
+] as const satisfies ReadonlyArray<{
+  readonly value: WorkflowListTab;
+  readonly label: string | Msg;
+}>;
 
 const NOTHING: Record<WorkflowListTab, string> = {
   "needs-you": msg("Nothing waits on you."),
@@ -176,7 +179,7 @@ function EnvironmentRuns(props: {
       )}
       {listed.length === 0 ? (
         <Text className="px-5 py-6 text-center text-sm text-foreground-muted">
-          {kind === null ? m(NOTHING[tab]) : gt("No questions of this kind wait on you.")}
+          {kind === null ? m(NOTHING[tab]) : gt`No questions of this kind wait on you.`}
         </Text>
       ) : (
         listed.map((node) => (
@@ -200,9 +203,7 @@ function EnvironmentRuns(props: {
           onPress={() => setShowSkipped(!showSkipped)}
         >
           <Text className="text-xs text-foreground-muted">
-            {showSkipped
-              ? gt("Hide skipped")
-              : gt("Show {count} skipped", { count: visible.skipped })}
+            {showSkipped ? gt`Hide skipped` : gt`Show ${{ count: visible.skipped }} skipped`}
           </Text>
         </Pressable>
       ) : null}
@@ -246,8 +247,8 @@ export function WorkflowsScreen() {
     return (
       <EmptyState
         variant="plain"
-        title={gt("No environment connected")}
-        detail={gt("Connect an environment to see its workflow runs.")}
+        title={gt`No environment connected`}
+        detail={gt`Connect an environment to see its workflow runs.`}
       />
     );
   }
@@ -291,8 +292,8 @@ export function WorkflowsScreen() {
   const leaveDefinition = (action: () => void) => {
     if (definitionsDirty)
       Dialog.confirm({
-        title: gt("Discard unsaved changes?"),
-        confirmText: gt("Discard"),
+        title: gt`Discard unsaved changes?`,
+        confirmText: gt`Discard`,
         destructive: true,
         onConfirm: () => {
           setDefinitionsDirty(false);
@@ -308,7 +309,7 @@ export function WorkflowsScreen() {
           onPress={() => leaveDefinition(() => setDefinitions(false))}
           style={{ padding: 16 }}
         >
-          <Text>{gt("Back to runs")}</Text>
+          <Text>{gt`Back to runs`}</Text>
         </Pressable>
         <ScrollView
           horizontal
@@ -349,7 +350,7 @@ export function WorkflowsScreen() {
         onPress={() => setDefinitions(true)}
         style={{ padding: 16 }}
       >
-        <Text>{gt("Workflow Definitions")}</Text>
+        <Text>{gt`Workflow Definitions`}</Text>
       </Pressable>
       {sections.flatMap(({ environment, snapshot, error }) =>
         snapshot === null && error !== null
@@ -367,10 +368,8 @@ export function WorkflowsScreen() {
         settled ? (
           <EmptyState
             variant="plain"
-            title={gt("No workflow runs yet")}
-            detail={gt(
-              "A workflow ties agents, code, schedules and questions to you into one run that survives restarts. Open Definitions to create or edit one.",
-            )}
+            title={gt`No workflow runs yet`}
+            detail={gt`A workflow ties agents, code, schedules and questions to you into one run that survives restarts. Open Definitions to create or edit one.`}
           />
         ) : null
       ) : (
@@ -390,7 +389,7 @@ export function WorkflowsScreen() {
               contentContainerClassName="gap-2 px-5 pb-2"
             >
               <Chip
-                label={gt("All kinds", { $context: "filter, every kind of workflow question" })}
+                label={gt({ context: "filter, every kind of workflow question" })`All kinds`}
                 selected={kind === null}
                 onPress={() => pickKind(undefined)}
               />
@@ -399,7 +398,7 @@ export function WorkflowsScreen() {
                   key={candidate.kind}
                   label={`${
                     candidate.label ??
-                    gt("Other", { $context: "workflow questions that have no kind" })
+                    gt({ context: "workflow questions that have no kind" })`Other`
                   } ${candidate.count}`}
                   selected={kind === candidate.kind}
                   onPress={() => pickKind(candidate.kind)}
@@ -482,8 +481,8 @@ export function MobileWorkflowDefinitions(props: {
     };
     if (dirty)
       Dialog.confirm({
-        title: gt("Discard unsaved changes?"),
-        confirmText: gt("Discard"),
+        title: gt`Discard unsaved changes?`,
+        confirmText: gt`Discard`,
         destructive: true,
         onConfirm: apply,
       });
@@ -493,7 +492,7 @@ export function MobileWorkflowDefinitions(props: {
     const target = workflowDefinitionName(name);
     if (!target || !canSave || saving || !query.data) return;
     if (selected === null && query.data.files.some((candidate) => candidate.name === target)) {
-      setError(gt("A definition with this name already exists."));
+      setError(gt`A definition with this name already exists.`);
       return;
     }
     setSaving(true);
@@ -528,17 +527,17 @@ export function MobileWorkflowDefinitions(props: {
         ))}
         {!query.data?.single && canSave ? (
           <Pressable disabled={saving} onPress={() => open(null)}>
-            <Text>{gt("New definition")}</Text>
+            <Text>{gt`New definition`}</Text>
           </Pressable>
         ) : null}
       </ScrollView>
       {query.error ? <Text accessibilityRole="alert">{query.error}</Text> : null}
       {!query.data ? (
-        <Text>{gt("Loading definitions...")}</Text>
+        <Text>{gt`Loading definitions...`}</Text>
       ) : (
         <>
           <TextInput
-            accessibilityLabel={gt("Definition filename")}
+            accessibilityLabel={gt`Definition filename`}
             value={name}
             onChangeText={(value) => {
               setName(value);
@@ -552,9 +551,7 @@ export function MobileWorkflowDefinitions(props: {
           />
           {stale ? (
             <Text accessibilityRole="alert">
-              {gt(
-                "This definition changed on the server. Reload it or confirm replacing the current version.",
-              )}
+              {gt`This definition changed on the server. Reload it or confirm replacing the current version.`}
             </Text>
           ) : null}
           {stale ? (
@@ -567,11 +564,11 @@ export function MobileWorkflowDefinitions(props: {
                 }
               }}
             >
-              <Text>{gt("Reload server version")}</Text>
+              <Text>{gt`Reload server version`}</Text>
             </Pressable>
           ) : null}
           <TextInput
-            accessibilityLabel={gt("Workflow definition source")}
+            accessibilityLabel={gt`Workflow definition source`}
             value={source}
             onChangeText={(value) => {
               setSource(value);
@@ -586,7 +583,7 @@ export function MobileWorkflowDefinitions(props: {
             style={{
               flex: 1,
               minHeight: 220,
-              fontFamily: FONT_FAMILIES.monospace,
+              fontFamily: MOBILE_MONO_FONT_FAMILIES.system,
               fontSize: 13,
               lineHeight: 20,
               padding: 12,
@@ -617,9 +614,9 @@ export function MobileWorkflowDefinitions(props: {
             onPress={() =>
               stale
                 ? Dialog.confirm({
-                    title: gt("Replace the server version?"),
-                    message: gt("Your changes will overwrite the current definition."),
-                    confirmText: gt("Replace"),
+                    title: gt`Replace the server version?`,
+                    message: gt`Your changes will overwrite the current definition.`,
+                    confirmText: gt`Replace`,
                     destructive: true,
                     onConfirm: () => void write(),
                   })
@@ -627,7 +624,7 @@ export function MobileWorkflowDefinitions(props: {
             }
             style={{ opacity: !canSave || saving || !dirty ? 0.4 : 1, padding: 12 }}
           >
-            <Text>{saving ? gt("Saving...") : gt("Save definition")}</Text>
+            <Text>{saving ? gt`Saving...` : gt`Save definition`}</Text>
           </Pressable>
         </>
       )}

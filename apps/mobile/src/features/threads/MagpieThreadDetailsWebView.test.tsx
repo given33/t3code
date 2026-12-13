@@ -97,8 +97,8 @@ vi.mock("react-native-webview", async () => ({
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 59, bottom: 34 }),
 }));
-vi.mock("gt-react-native", () => ({
-  useGT: () => (text: string) => text,
+vi.mock("gt-react-native", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("gt-react-native")>()),
   useLocale: () => mocks.locale,
 }));
 vi.mock("../../components/ui/AppText", () => ({

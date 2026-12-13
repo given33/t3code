@@ -23,6 +23,12 @@ vi.mock("@react-navigation/native", async () => {
   return { NavigationContext: createContext(null), NavigationRouteContext: createContext(null) };
 });
 vi.mock("./MagpiePanelIcon", () => ({ MagpiePanelIcon: () => <i /> }));
+vi.mock("@effect/atom-react", () => ({ useAtomValue: () => null }));
+vi.mock("../../state/server", () => ({ serverEnvironment: { configValueAtom: () => null } }));
+vi.mock("../../state/session", () => ({ useEnvironmentScope: () => false }));
+vi.mock("../../state/shell", () => ({ shellEnvironment: { openInEditor: vi.fn() } }));
+vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => vi.fn() }));
+vi.mock("../../components/ui/Dialog", () => ({ alert: vi.fn() }));
 vi.mock("react-native", () => ({
   View: ({ children, style }: { children?: ReactNode; style?: object }) => (
     <div style={style}>{children}</div>

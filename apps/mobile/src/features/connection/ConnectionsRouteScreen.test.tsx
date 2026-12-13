@@ -48,6 +48,10 @@ vi.mock("../../components/ui/Button", () => ({
 }));
 vi.mock("../../components/ui/AppText", () => ({ AppText: harness.children }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("../../components/ui/Chip", () => ({ Chip: harness.children }));
+vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
+  useAppearancePreferences: () => ({ themeAppearance: "light" }),
+}));
 vi.mock("../../components/ui/AppBar", () => ({
   AppBar: ({ actions, onClose }: { actions: { onPress: () => void }[]; onClose: () => void }) => (
     <>
@@ -185,6 +189,7 @@ function Sidebar() {
         environments={harness.rows.map((row) => ({
           environmentId: EnvironmentId.make(row.environmentId),
           label: row.environmentLabel,
+          icon: "server.rack",
         }))}
         projects={[]}
         selectedEnvironmentId={selected}

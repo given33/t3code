@@ -69,10 +69,6 @@ vi.mock("react-native", () => ({
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 59, bottom: 34 }),
 }));
-vi.mock("gt-react-native", () => ({
-  useGT: () => (text: string) => text,
-  useMessages: () => (text: string) => text,
-}));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ children }: { children: ReactNode }) => <span>{children}</span>,
 }));

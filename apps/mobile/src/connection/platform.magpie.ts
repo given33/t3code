@@ -43,6 +43,12 @@ export const layer = Layer.unwrap(
         listDisabled: store.listDisabled.pipe(
           Effect.map((ids) => ids.filter((id) => id !== primary.environmentId)),
         ),
+        listRemoved: store.listRemoved.pipe(
+          Effect.map((ids) => ids.filter((id) => id !== primary.environmentId)),
+        ),
+        listPinned: store.listPinned.pipe(
+          Effect.map((ids) => ids.filter((id) => id !== primary.environmentId)),
+        ),
       })),
     ).pipe(Layer.provideMerge(ConnectionStorage.layer));
     return Layer.mergeAll(

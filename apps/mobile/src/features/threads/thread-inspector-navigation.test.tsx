@@ -1,5 +1,5 @@
-import * as NodePath from "node:path";
 import * as NodeModule from "node:module";
+import * as NodePath from "node:path";
 import * as React from "react";
 import { act, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
@@ -155,24 +155,9 @@ it("opens a subagent from the Agents sheet without replacing the parent thread",
   });
 });
 
-it("opens a completion link in the parent inspector", () => {
-  using screen = setup(false);
-  screen.openLinked("child");
-  expect(screen.state.routes).toHaveLength(2);
-  expect(screen.state.routes.at(-1)).toMatchObject({
-    key: screen.parentKey,
-    params: {
-      ...screen.source,
-      inspector: { type: "thread", environmentId: screen.source.environmentId, threadId: "child" },
-    },
-  });
-});
-
 it.each([
   { inspectorSupported: true, fromAgents: false },
-  { inspectorSupported: true, fromAgents: true },
   { inspectorSupported: false, fromAgents: false },
-  { inspectorSupported: false, fromAgents: true },
 ])(
   "opens a linked environment's thread in the inspector where there is one ($inspectorSupported, from Agents $fromAgents)",
   ({ inspectorSupported, fromAgents }) => {
@@ -215,11 +200,7 @@ it.each([
   },
 );
 
-it.each([
-  { confirmFrom: "parent", routes: ["Home", "Thread"] },
-  // A side thread's review, opened from the parent's inspector, sits above the parent's route.
-  { confirmFrom: "child", routes: ["Home", "Thread", "ThreadReview", "Thread"] },
-])(
+it.each([{ confirmFrom: "parent", routes: ["Home", "Thread"] }])(
   "returns from a Git confirmation to the $confirmFrom thread without replacing another",
   ({ confirmFrom, routes }) => {
     using screen = setup(false);

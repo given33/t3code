@@ -53,8 +53,17 @@ vi.mock("../../lib/projectThreadStartTurn", () => ({}));
 vi.mock("./use-worktree-setup", () => ({}));
 vi.mock("@t3tools/client-runtime/worktree-setup", () => ({}));
 vi.mock("@react-navigation/native", () => ({}));
+vi.mock("@react-navigation/elements", async () => ({
+  HeaderHeightContext: (await import("react")).createContext(0),
+}));
+vi.mock("../connection/useRetryEnvironment", () => ({}));
+vi.mock("../../state/presentation", () => ({}));
 vi.mock("effect/Option", async (original) => original());
-vi.mock("@t3tools/contracts", () => ({}));
+vi.mock("./ThreadAgentsSheet", () => ({}));
+vi.mock("./useThreadWorkspace", () => ({}));
+vi.mock("../keyboard/hardwareKeyboardCommands", () => ({}));
+vi.mock("../../state/project-grouping", () => ({}));
+vi.mock("../layout/workspace/workspace-selection-store", () => ({}));
 vi.mock("@t3tools/shared/projectScripts", () => ({}));
 vi.mock("../../components/ui/ScreenScrollView", () => ({}));
 vi.mock("../../state/workspace", () => ({}));
@@ -119,7 +128,7 @@ vi.mock("../layout/workspace-inspector-sheet", () => ({}));
 vi.mock("../layout/inspector-panes", () => ({}));
 vi.mock("./thread-route-hydration", () => ({}));
 vi.mock("./usePrewarmThreadSubagents", () => ({}));
-vi.mock("./resume-thread", () => ({}));
+vi.mock("@t3tools/client-runtime/state/resume-thread", () => ({}));
 vi.mock("../layout/workspace/useAndroidWorkspaceNavigation", () => ({
   useWorkspaceBackNavigation: () => vi.fn(),
 }));

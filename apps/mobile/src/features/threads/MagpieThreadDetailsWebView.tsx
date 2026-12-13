@@ -143,18 +143,18 @@ function ThreadDetailsSurface(props: DetailsProps & { readonly onRetry: () => vo
         >
           <Pressable
             className="flex-1 flex-row items-center gap-1"
-            accessibilityLabel={gt("Back to thread details")}
+            accessibilityLabel={gt`Back to thread details`}
             onPress={() =>
               web.current?.injectJavaScript("window.__MAGPIE_WEB_DETAILS__?.backToDetails();true;")
             }
           >
             <SymbolView name="chevron.left" size={18} tintColorClassName="accent-foreground" />
-            <Text>{gt("返回详情")}</Text>
+            <Text>{gt`返回详情`}</Text>
           </Pressable>
-          <Pressable accessibilityLabel={gt("Refresh")} onPress={retry}>
+          <Pressable accessibilityLabel={gt`Refresh`} onPress={retry}>
             <SymbolView name="arrow.clockwise" size={20} tintColorClassName="accent-foreground" />
           </Pressable>
-          <Pressable accessibilityLabel={gt("Close thread details")} onPress={props.onClose}>
+          <Pressable accessibilityLabel={gt`Close thread details`} onPress={props.onClose}>
             <SymbolView name="xmark" size={20} tintColorClassName="accent-foreground" />
           </Pressable>
         </View>
@@ -220,7 +220,7 @@ function ThreadDetailsSurface(props: DetailsProps & { readonly onRetry: () => vo
           <View className="absolute inset-0">
             <Pressable
               className="absolute inset-0"
-              accessibilityLabel={gt("Close thread details")}
+              accessibilityLabel={gt`Close thread details`}
               onPress={props.onClose}
             />
             {error ? (
@@ -229,16 +229,13 @@ function ThreadDetailsSurface(props: DetailsProps & { readonly onRetry: () => vo
                 className="absolute right-3 top-1.5 gap-3 rounded-2xl border border-border/65 p-4"
                 style={{ backgroundColor: canvas, maxWidth: "94%" }}
               >
-                <Text>{gt("无法加载会话详情，请重试")}</Text>
+                <Text>{gt`无法加载会话详情，请重试`}</Text>
                 <View className="flex-row gap-4">
-                  <Pressable accessibilityLabel={gt("Retry")} onPress={retry}>
-                    <Text>{gt("Retry")}</Text>
+                  <Pressable accessibilityLabel={gt`Retry`} onPress={retry}>
+                    <Text>{gt`Retry`}</Text>
                   </Pressable>
-                  <Pressable
-                    accessibilityLabel={gt("Close thread details")}
-                    onPress={props.onClose}
-                  >
-                    <Text>{gt("Close")}</Text>
+                  <Pressable accessibilityLabel={gt`Close thread details`} onPress={props.onClose}>
+                    <Text>{gt`Close`}</Text>
                   </Pressable>
                 </View>
               </View>
