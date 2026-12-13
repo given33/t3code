@@ -73,7 +73,10 @@ export function WorkspaceThreadSidebar() {
       onRequestVisibility={revealPrimarySidebar}
       selectedThreadKey={selectedThread}
       onOpenSettings={() => openWorkspaceTab("settings")}
-      onOpenEnvironmentSettings={() => openSettings(navigation, "SettingsEnvironments")}
+      onOpenEnvironmentSettings={() => {
+        if (embed.embeddedMode === "magpie-omni") navigation.navigate("SettingsEnvironments");
+        else openSettings(navigation, "SettingsEnvironments");
+      }}
       onNewThreadInProject={(project: EnvironmentProject) =>
         selectThreadRoute({
           draft: {

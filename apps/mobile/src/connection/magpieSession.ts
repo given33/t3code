@@ -23,6 +23,7 @@ export async function localizeMagpieAssetUrl(url: string, signal?: AbortSignal):
     if (embedded) throw new Error("Magpie host is unavailable.");
     return url;
   }
+  if (!transport.usesNativeAssetTransport(url)) return url;
   const result = await transport.download(url, signal ? { signal } : undefined);
   if (current !== transport || !transport.isActive()) throw new Error("Magpie host changed.");
   return result.fileUri;

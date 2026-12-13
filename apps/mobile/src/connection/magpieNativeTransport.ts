@@ -4,9 +4,12 @@ import { layerRemoteHttpClient } from "@t3tools/client-runtime/rpc";
 import { ClientCapabilities } from "@t3tools/client-runtime/platform";
 import * as Socket from "effect/socket/Socket";
 import { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentCatalogState } from "@t3tools/client-runtime/state/connections";
 import {
   ConnectionBlockedError,
   PrimaryConnectionTarget,
+  connectionRoutes,
+  routeHttpBaseUrl,
 } from "@t3tools/client-runtime/connection";
 import type {
   MagpieBridgeDownloadResponse,
@@ -137,6 +140,8 @@ function canonicalRequestPath(path: string, websocket: boolean): boolean {
 export function createMagpieNativeTransport(
   bridge: MagpieOmniBridge,
   initial: MagpieHostInitialProps,
+  catalog?: () => EnvironmentCatalogState,
+  directOnly = false,
 ) {
   let state = magpieHostState(initial);
   let disposed = false;
@@ -155,6 +160,7 @@ export function createMagpieNativeTransport(
     generation: state.generation,
   });
   const boundUrl = (raw: string, websocket = false): string => {
+    if (directOnly) throw cancelled();
     const base = new URL(state.httpBaseUrl);
     const url = new URL(raw, base);
     const prefix = base.pathname.replace(/\/+$/, "");
@@ -457,9 +463,73 @@ export function createMagpieNativeTransport(
     return socket;
   };
   const layerHandle = handle();
+  const authority = new URL(state.httpBaseUrl).host;
+  const isNativeUrl = (raw: string, websocket = false) => {
+    if (!current(layerHandle)) throw cancelled();
+    const url = new URL(raw);
+    if (
+      url.protocol !== (websocket ? "wss:" : "https:") ||
+      url.username ||
+      url.password ||
+      url.hash
+    )
+      throw failure();
+    return url.host === authority;
+  };
+  const fetchEnvironment: typeof globalThis.fetch = async (input, init) => {
+    const raw = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (isNativeUrl(raw) || (init as MagpieNativeRequestInit | undefined)?.magpieNativeSession)
+      return fetchNative(input, init);
+    const response = await globalThis.fetch(input, {
+      ...init,
+      credentials: "omit",
+      redirect: "error",
+    });
+    if (!current(layerHandle)) throw cancelled();
+    return response;
+  };
+  const usesNativeAssetTransport = (raw: string, environmentId?: EnvironmentId) => {
+    if (isNativeUrl(raw)) {
+      if (environmentId && environmentId !== state.environmentId) throw failure();
+      return true;
+    }
+    const url = new URL(raw);
+    if (raw.includes("\\") || /%(?:2f|5c|25)/i.test(url.pathname)) throw failure();
+    for (const [id, entry] of catalog?.().entries ?? []) {
+      if (
+        !entry.enabled ||
+        entry.unsupportedReason !== undefined ||
+        id === state.environmentId ||
+        (environmentId && id !== environmentId)
+      )
+        continue;
+      for (const route of connectionRoutes(entry)) {
+        if (route.target._tag !== "BearerConnectionTarget") continue;
+        const base = routeHttpBaseUrl(route);
+        if (!base) continue;
+        const endpoint = new URL(base);
+        if (
+          url.origin === endpoint.origin &&
+          url.pathname.startsWith(`${endpoint.pathname.replace(/\/+$/, "")}/`)
+        )
+          return false;
+      }
+    }
+    throw failure();
+  };
+  const fetchAsset: typeof globalThis.fetch = async (input, init) => {
+    usesNativeAssetTransport(
+      typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+    );
+    return fetchEnvironment(input, init);
+  };
   return {
+    directOnly,
     fetch: fetchNative,
-    httpLayer: layerRemoteHttpClient(fetchNative),
+    fetchEnvironment,
+    usesNativeAssetTransport,
+    fetchAsset,
+    httpLayer: layerRemoteHttpClient(fetchEnvironment),
     createSocket,
     download,
     upload,
@@ -487,15 +557,18 @@ export function createMagpieNativeTransport(
       }),
       Layer.succeed(ClientCapabilities.RelayDeviceIdentity, { deviceId: Effect.succeedNone }),
     ),
-    socketLayer: Layer.succeed(Socket.WebSocketConstructor, (url, options) => {
-      if (!current(layerHandle)) throw cancelled();
-      if (options !== undefined && !Array.isArray(options) && typeof options !== "string")
-        throw failure();
-      return createSocket(url, options);
-    }),
+    socketLayer: Layer.effect(
+      Socket.WebSocketConstructor,
+      Effect.map(Socket.WebSocketConstructor, (openDirect) => (url, options) => {
+        if (!isNativeUrl(url, true)) return openDirect(url, options);
+        if (options !== undefined && !Array.isArray(options) && typeof options !== "string")
+          throw failure();
+        return createSocket(url, options);
+      }),
+    ),
     dictation: {
       async start(requestId: string, locale?: string) {
-        if (disposed || suspended) throw cancelled();
+        if (directOnly || disposed || suspended) throw cancelled();
         const session = handle();
         dictations.add(requestId);
         try {

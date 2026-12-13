@@ -42,6 +42,9 @@ export function MagpieEmbedProvider(props: {
   return <MagpieEmbedContext value={props.value}>{props.children}</MagpieEmbedContext>;
 }
 
-export function useMagpieEmbed(): MagpieEmbedConfig {
-  return use(MagpieEmbedContext);
+export function useMagpieEmbed(environmentId?: string | null): MagpieEmbedConfig {
+  const embed = use(MagpieEmbedContext);
+  if (!environmentId || !embed.environmentId || environmentId === embed.environmentId) return embed;
+  const { permissions: _nativePermissions, ...remote } = embed;
+  return remote;
 }

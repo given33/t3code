@@ -236,7 +236,7 @@ async function uploadFileBytes(
       });
     }
     const nativeTransport = getMagpieSessionTransport();
-    const result = nativeTransport
+    const result = nativeTransport?.usesNativeAssetTransport(url, environmentId)
       ? await nativeTransport.upload(url, file.uri, {
           method: "POST",
           mimeType: composerAttachmentWireMimeType(attachment),

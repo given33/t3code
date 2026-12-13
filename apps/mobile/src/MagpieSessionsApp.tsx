@@ -12,6 +12,7 @@ import { StatusBar, View } from "react-native";
 import * as Dialog from "./components/ui/Dialog";
 import { OverlayPortalHost } from "./components/ui/OverlayPortal";
 import { createMagpieNativeTransport } from "./connection/magpieNativeTransport";
+import { environmentCatalog } from "./connection/catalog";
 import { attachMagpieSessionTransport } from "./connection/magpieSession";
 import { createMagpieEmbedConfig } from "./connection/magpieEmbedConfig";
 import { installPermissionUpdateNotice } from "./features/connection/permissionUpdateNotice";
@@ -52,13 +53,26 @@ import { subscribeComposerDraftModelReconciliation } from "./state/use-composer-
 const Navigation = createStaticNavigation(RootStack);
 const pathConfig = { screens: createPathConfigForStaticNavigation(RootStack) ?? {} };
 const sessions = new WeakMap<MagpieSessionsSession, ReturnType<typeof makeSession>>();
-function makeSession(bridge: MagpieOmniBridge, host: MagpieHostInitialProps) {
-  const transport = createMagpieNativeTransport(bridge, host);
+function makeSession(bridge: MagpieOmniBridge, host: MagpieHostInitialProps, directOnly: boolean) {
+  const transport = createMagpieNativeTransport(
+    bridge,
+    host,
+    () => registry.get(environmentCatalog.catalogValueAtom),
+    directOnly,
+  );
   const detach = attachMagpieSessionTransport(transport);
   const registry = replaceMagpieAtomRegistry();
   void replaceMagpieRuntime();
   const managedRuntime = runtime;
-  const embed = createMagpieEmbedConfig(bridge, host, transport);
+  const embed: ReturnType<typeof createMagpieEmbedConfig> = directOnly
+    ? {
+        embeddedMode: host.embeddedMode,
+        environmentId: host.environmentId,
+        bottomTabInset: host.bottomTabInset,
+        permissions: { readOnly: true, actions: false, terminal: false },
+        initialThreadId: null,
+      }
+    : createMagpieEmbedConfig(bridge, host, transport);
   const cleanups = new Set<() => void>();
   const disposedListeners = new Set<() => void>();
   let disposed = false;
@@ -101,8 +115,9 @@ function makeSession(bridge: MagpieOmniBridge, host: MagpieHostInitialProps) {
 export function createMagpieSessionsSession(
   bridge: MagpieOmniBridge,
   host: MagpieHostInitialProps,
+  directOnly = false,
 ): MagpieSessionsSession {
-  const session = makeSession(bridge, host);
+  const session = makeSession(bridge, host, directOnly);
   sessions.set(session, session);
   return session;
 }

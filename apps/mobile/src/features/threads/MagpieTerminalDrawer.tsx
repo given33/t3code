@@ -67,7 +67,7 @@ type DrawerProps = {
 export function MagpieTerminalDrawer(props: DrawerProps) {
   const gt = useGT();
   const messages = useMessages();
-  const embed = useMagpieEmbed();
+  const embed = useMagpieEmbed(props.environmentId);
   const insets = useSafeAreaInsets();
   const window = useWindowDimensions();
   const motion = useMagpiePanelMotion(true, window.height * 0.75);

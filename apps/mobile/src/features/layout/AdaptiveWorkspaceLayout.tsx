@@ -294,7 +294,7 @@ function AdaptiveWorkspaceLayoutContent(
   const [magpieDrawerOpen, setMagpieDrawerOpen] = useState(false);
   const closeMagpieDrawer = useCallback(() => setMagpieDrawerOpen(false), []);
   const [magpieDrawerTab, setMagpieDrawerTab] = useState<WorkspaceTab | "settings">("threads");
-  const floatingTabsEnabled = useAndroidFloatingTabs();
+  const floatingTabsEnabled = useAndroidFloatingTabs() && !embedded;
   const projectGroupingMode = props.projectGroupingMode;
   const nativeWorkspace = use(NativeWorkspaceModeContext);
   const usesPresentationHost = use(WorkspacePresentationHostContext);
@@ -386,7 +386,7 @@ function AdaptiveWorkspaceLayoutContent(
     baseLayout.variant === "medium" &&
     (nativeWorkspace || (!primarySidebarPinned && !workspacePage));
   const shouldRenderNavigationRail =
-    Platform.OS === "android" && baseLayout.usesSplitView && !floatingTabsEnabled;
+    !embedded && Platform.OS === "android" && baseLayout.usesSplitView && !floatingTabsEnabled;
   const enabledTabs = useEnabledNavigationTabs();
   const { scale, fabSize } = useAndroidControlSizing();
   const floatingTabs = floatingTabsMetrics(enabledTabs.length + 1, scale, fabSize);
@@ -653,7 +653,7 @@ function AdaptiveWorkspaceLayoutContent(
 
   const projects = useProjects();
   const compactAndroidSettings =
-    Platform.OS === "android" && androidSettingsOpen && !layout.usesSplitView;
+    !embedded && Platform.OS === "android" && androidSettingsOpen && !layout.usesSplitView;
   // Reads the open page when pressed, so the layout context doesn't change on every navigation.
   const handleStartNewTask = () => {
     const state = rootStackState(navigation);
@@ -694,11 +694,24 @@ function AdaptiveWorkspaceLayoutContent(
     const connectedEnvironmentIds = new Set(
       appAtomRegistry
         .get(workspaceConnections.environmentsAtom)
-        .filter((environment) => environment.connectionState === "connected")
+        .filter(
+          (environment) => environment.isEnabled && environment.connectionState === "connected",
+        )
         .map((environment) => environment.environmentId),
     );
+    const preferredEnvironment =
+      embedded && listEnvironmentId && connectedEnvironmentIds.has(listEnvironmentId)
+        ? listEnvironmentId
+        : null;
     const destination = newTaskDestination({
-      projects,
+      projects:
+        embedded && connectedEnvironmentIds.size > 0
+          ? projects.filter((project) =>
+              preferredEnvironment
+                ? project.environmentId === preferredEnvironment
+                : connectedEnvironmentIds.has(project.environmentId),
+            )
+          : projects,
       requestId: uuidv4(),
       useLastProject: saved?.useLastProjectForNewThreads,
       currentProject: environmentId && projectId ? { environmentId, projectId } : undefined,

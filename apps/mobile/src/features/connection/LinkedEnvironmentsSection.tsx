@@ -5,7 +5,7 @@ import { peerLinkHealth } from "@t3tools/client-runtime/state/peerLinks";
 import { useFocusEffect } from "@react-navigation/native";
 import { AuthAccessReadScope, type EnvironmentId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
-import { useCallback, useContext, useState } from "react";
+import { useCallback, useContext, useState, type ReactNode } from "react";
 import { AppState, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
@@ -18,6 +18,10 @@ import { SettingsSection } from "../settings/components/SettingsSection";
 export function LinkedEnvironmentsSection(props: {
   readonly environmentId: EnvironmentId;
   readonly environmentLabel: string;
+  readonly renderAction?: (link: {
+    readonly environmentId: EnvironmentId;
+    readonly label: string;
+  }) => ReactNode;
 }) {
   const gt = useGT();
   const config = useEnvironmentServerConfig(props.environmentId);
@@ -95,6 +99,7 @@ export function LinkedEnvironmentsSection(props: {
               >
                 {status}
               </Text>
+              {props.renderAction?.({ environmentId: link.environmentId, label: link.label })}
             </View>
           );
         })}

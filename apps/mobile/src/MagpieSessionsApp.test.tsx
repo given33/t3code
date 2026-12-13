@@ -65,6 +65,7 @@ vi.mock("./state/threads", () => ({
   startOpeningEnvironmentThread: mocks.open,
 }));
 vi.mock("./state/shell", () => ({ environmentShell: {} }));
+vi.mock("./connection/catalog", () => ({ environmentCatalog: {} }));
 vi.mock("./state/atom-registry.magpie", () => ({
   replaceMagpieAtomRegistry: () => ({ dispose: mocks.disposeRegistry }),
 }));
@@ -201,6 +202,27 @@ it("opens the thread synchronously while storage is pending and cleans the gener
   expect(mocks.disposeRuntime).toHaveBeenCalledOnce();
   for (const install of mocks.installs) expect(install).toHaveBeenCalledOnce();
   for (const release of mocks.releases) expect(release).toHaveBeenCalledOnce();
+});
+it("keeps a direct-only launch out of the cached native thread and bridge callbacks", async () => {
+  const bridge = {
+    notifyFirstPaint: mocks.notifyFirstPaint,
+    notifyRouteChanged: mocks.notifyRouteChanged,
+  } as unknown as MagpieOmniBridge;
+  const session = createMagpieSessionsSession(bridge, host, true);
+  try {
+    await act(async () =>
+      root.render(<MagpieSessionsApp host={host} bridge={bridge} session={session} />),
+    );
+    await act(async () => mocks.frames.shift()!(0));
+    expect(mocks.navigation).toHaveBeenCalledWith(
+      expect.objectContaining({ initialState: undefined }),
+    );
+    expect(mocks.open).not.toHaveBeenCalled();
+    expect(mocks.notifyFirstPaint).not.toHaveBeenCalled();
+    expect(mocks.notifyRouteChanged).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => session.dispose());
+  }
 });
 it("ignores a delayed frame after the session is disposed", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });

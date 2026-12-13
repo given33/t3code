@@ -473,6 +473,9 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
   if (
     routeName === "Thread" &&
     !props.inspectorPresentation &&
+    (embed.embeddedMode !== "magpie-omni" ||
+      environmentId !== embed.environmentId ||
+      routeConnectionState === "connected") &&
     threadRouteOpensDraft({
       connectionState: routeConnectionState,
       detailStatus: selectedThreadDetailState.status,
@@ -491,7 +494,8 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
           onReconnectEnvironment(environmentId);
           return;
         }
-        openSettings(navigation, "SettingsEnvironments");
+        if (embed.embeddedMode === "magpie-omni") navigation.navigate("SettingsEnvironments");
+        else openSettings(navigation, "SettingsEnvironments");
       }}
     />,
   );
@@ -529,7 +533,7 @@ function ThreadRouteContent(
   );
   const selectedThreadDetailState = props.selectedThreadDetailState;
   const selectedThreadDetail = Option.getOrNull(selectedThreadDetailState.data);
-  const embed = useMagpieEmbed();
+  const embed = useMagpieEmbed(selectedThread?.environmentId);
   const [detailsVisible, setDetailsVisible] = useState(false);
   const closeDetails = useCallback(() => setDetailsVisible(false), [setDetailsVisible]);
   const [terminalId, setTerminalId] = useState<string | null>(null);
@@ -1312,7 +1316,9 @@ function ThreadRouteContent(
           ) : null
         }
         details={
-          embed.embeddedMode === "magpie-omni" && !props.inspectorPresentation
+          embed.embeddedMode === "magpie-omni" &&
+          !props.inspectorPresentation &&
+          selectedThread.environmentId === embed.environmentId
             ? {
                 environmentId: String(selectedThread.environmentId),
                 threadId: String(selectedThread.id),

@@ -38,6 +38,7 @@ export interface MagpieSessionsIntegration {
     bridge: MagpieOmniBridge,
     host: MagpieHostInitialProps,
   ) => MagpieSessionsSession;
+  readonly createDirectSession?: MagpieSessionsIntegration["createSession"];
   readonly Sessions: ComponentType<{
     readonly host: MagpieHostInitialProps;
     readonly bridge: MagpieOmniBridge;
@@ -70,6 +71,7 @@ interface ActiveSession {
   readonly host: MagpieHostInitialProps;
   readonly bridge: MagpieOmniBridge;
   readonly session: MagpieSessionsSession;
+  readonly directOnly?: boolean;
 }
 
 class MagpieSessionsErrorBoundary extends Component<
@@ -130,6 +132,14 @@ function MagpieSessionsApp(props: MagpieHostInitialProps) {
     const configured = integration;
     let current = initial.current;
     initial.current = null;
+    const preview =
+      current?.host.generation === 1 &&
+      current.host.permissions.readOnly &&
+      !current.host.permissions.actions &&
+      !current.host.permissions.terminal
+        ? current.host
+        : null;
+    let awaitingInitialSnapshot = true;
     let generation = current?.host.generation ?? 0;
     let revision = 0;
     let disposed = false;
@@ -143,6 +153,15 @@ function MagpieSessionsApp(props: MagpieHostInitialProps) {
       if (disposed) return;
       if (value === null) {
         retire();
+        if (snapshot && preview && configured.createDirectSession) {
+          try {
+            const session = configured.createDirectSession(bridge, preview);
+            current = { host: preview, bridge, session, directOnly: true };
+            setActive(current);
+          } catch {
+            retire();
+          }
+        }
         return;
       }
       let host: MagpieHostInitialProps;
@@ -180,12 +199,15 @@ function MagpieSessionsApp(props: MagpieHostInitialProps) {
     };
     const subscription = bridge.addListener("hostStateChanged", (host) => {
       revision += 1;
+      if (host !== null) awaitingInitialSnapshot = false;
       accept(host);
     });
     const initialRevision = revision;
     void bridge.getHostState().then(
       (host) => {
-        if (revision === initialRevision) accept(host, true);
+        if (revision === initialRevision || (awaitingInitialSnapshot && !host && preview))
+          accept(host, true);
+        awaitingInitialSnapshot = false;
       },
       () => {
         if (!disposed && revision === initialRevision) retire();
@@ -241,7 +263,11 @@ function MagpieSessionsApp(props: MagpieHostInitialProps) {
     );
   return (
     <MagpieSessionsErrorBoundary
-      key={active ? JSON.stringify([active.host.hostId, active.host.generation]) : "disconnected"}
+      key={
+        active
+          ? JSON.stringify([active.host.hostId, active.host.generation, active.directOnly])
+          : "disconnected"
+      }
     >
       <GestureHandlerRootView style={styles.fill}>
         <KeyboardProvider statusBarTranslucent>

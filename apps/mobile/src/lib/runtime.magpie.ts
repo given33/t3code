@@ -4,6 +4,7 @@ import * as ManagedRuntime from "effect/ManagedRuntime";
 import { ManagedRelay } from "@t3tools/client-runtime/relay";
 import * as Dpop from "../features/cloud/dpop";
 import * as Persistence from "../persistence/layer";
+import * as NativeWebSocket from "../native/nativeWebSocket";
 import { requireMagpieSessionTransport } from "../connection/magpieSession";
 
 const unavailable = () => Effect.die(new Error("Managed relay is unavailable in Magpie."));
@@ -37,7 +38,7 @@ export const layer = Layer.unwrap(
         createProof: unavailable,
       }),
       transport.httpLayer,
-      transport.socketLayer,
+      transport.socketLayer.pipe(Layer.provide(NativeWebSocket.layer)),
       transport.capabilitiesLayer,
     );
   }),

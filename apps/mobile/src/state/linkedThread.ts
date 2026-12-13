@@ -47,7 +47,9 @@ export type LinkedEnvironmentConnectState =
  * can get a pairing for this app; otherwise the caller opens the add-environment screen, which
  * reads what was learned about the machine.
  */
-export function useConnectLinkedEnvironment(target: LinkedThreadTarget) {
+export function useConnectLinkedEnvironment(
+  target: Pick<LinkedThreadTarget, "environmentId" | "viaEnvironmentId" | "label">,
+) {
   const setPrefill = useAtomSet(linkedEnvironmentPrefillAtom);
   const mayPair = useAtomValue(
     peerLinkEnvironment.pairClient.permissionAtom(target.viaEnvironmentId),

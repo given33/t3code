@@ -74,6 +74,9 @@ export function ConnectionEnvironmentRow(props: {
     environmentPresentations.presentationAtom(props.environment.environmentId),
   );
   const canRetry = presentation !== null && hasSavedBearerRoute(presentation.entry);
+  const nativeHost =
+    presentation?.entry.target._tag === "PrimaryConnectionTarget" &&
+    presentation.entry.target.nativeSession !== undefined;
   const { diagnosis, state: connectionState } = useConnectionDiagnosis(
     props.environment.environmentId,
     presentation,
@@ -192,7 +195,7 @@ export function ConnectionEnvironmentRow(props: {
             environment: props.environment.environmentLabel,
           })}
           style={{ alignSelf: "center" }}
-          disabled={unsupported && !canRetry}
+          disabled={nativeHost || (unsupported && !canRetry)}
           onValueChange={(next) => props.onSetEnabled(props.environment.environmentId, next)}
           value={enabled}
         />
@@ -230,7 +233,7 @@ export function ConnectionEnvironmentRow(props: {
               diagnosis={diagnosis}
             />
           ) : null}
-          {props.environment.isRelayManaged ? (
+          {nativeHost ? null : props.environment.isRelayManaged ? (
             <Text className="text-sm text-foreground-muted">
               {gt("Managed by {product}. Tunnel details update automatically.", {
                 product: "T3 Connect",
@@ -259,7 +262,12 @@ export function ConnectionEnvironmentRow(props: {
             </>
           )}
 
-          {Platform.OS === "android" ? (
+          {nativeHost ? (
+            <Button
+              label={gt("Reconnect environment")}
+              onPress={() => props.onReconnect(props.environment.environmentId)}
+            />
+          ) : Platform.OS === "android" ? (
             <View className="flex-row items-center justify-end gap-2">
               {props.environment.isRelayManaged ? null : (
                 <View className="flex-1">

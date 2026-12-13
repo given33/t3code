@@ -103,7 +103,8 @@ export const projectFaviconDatabaseCache = createSharedProjectFaviconCache({
       runDatabase((database) => database.removeCache(entry.environmentId, CACHE_KIND, key)),
   },
   load: createProjectFaviconImageLoader({
-    fetch: (input, init) => (getMagpieSessionTransport()?.fetch ?? globalThis.fetch)(input, init),
+    fetch: (input, init) =>
+      (getMagpieSessionTransport()?.fetchAsset ?? globalThis.fetch)(input, init),
     downscale: downscaleProjectFavicon,
   }),
 });

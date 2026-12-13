@@ -637,6 +637,19 @@ export function HomeScreen(props: HomeScreenProps) {
     return (
       <View className={containerClassName}>
         <ScreenContent surface={sidebarSurface ? "drawer" : "screen"}>
+          {drawer && props.environments.length > 1 ? (
+            <View>
+              <ThreadListFilters
+                gutter={0}
+                environments={props.environments}
+                projects={[]}
+                selectedEnvironmentId={props.selectedEnvironmentId}
+                selectedProjectKey={null}
+                onEnvironmentChange={props.onEnvironmentChange}
+                onProjectChange={props.onProjectChange}
+              />
+            </View>
+          ) : null}
           <View
             className={cn(
               "flex-1 items-center justify-center px-8",

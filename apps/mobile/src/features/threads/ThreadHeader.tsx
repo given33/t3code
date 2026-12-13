@@ -42,7 +42,7 @@ export function ThreadHeader(props: {
   readonly detailsVisible?: boolean;
   readonly terminalVisible?: boolean;
 }) {
-  const embed = useMagpieEmbed();
+  const embed = useMagpieEmbed(props.gitControls.environmentId);
   const gt = useGT();
   const m = useMessages();
   const goBack = useWorkspaceBackNavigation();
@@ -106,15 +106,17 @@ export function ThreadHeader(props: {
         subtitle={props.subtitle}
         onReturnToThread={props.onReturnToThread}
       >
-        <Pressable
-          accessibilityLabel={gt("Toggle thread details")}
-          accessibilityRole="button"
-          accessibilityState={{ expanded: props.detailsVisible }}
-          onPress={props.onToggleThreadDetails}
-          style={{ width: 32, height: 32, alignItems: "center", justifyContent: "center" }}
-        >
-          <MagpiePanelIcon kind="details" />
-        </Pressable>
+        {!embed.environmentId || props.gitControls.environmentId === embed.environmentId ? (
+          <Pressable
+            accessibilityLabel={gt("Toggle thread details")}
+            accessibilityRole="button"
+            accessibilityState={{ expanded: props.detailsVisible }}
+            onPress={props.onToggleThreadDetails}
+            style={{ width: 32, height: 32, alignItems: "center", justifyContent: "center" }}
+          >
+            <MagpiePanelIcon kind="details" />
+          </Pressable>
+        ) : null}
         <Pressable
           accessibilityLabel={gt("Toggle terminal drawer")}
           accessibilityRole="button"

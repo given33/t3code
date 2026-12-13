@@ -9,6 +9,9 @@ const { Children, harness } = vi.hoisted(() => ({
     // The app-wide error slot other features (composer sends, branch refreshes) write to.
     pendingConnectionError: null as string | null,
     connectPress: vi.fn(),
+    goBack: vi.fn(),
+    dispatch: vi.fn(),
+    focused: true,
   },
 }));
 
@@ -29,7 +32,12 @@ vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ b
 vi.mock("@react-navigation/native", () => ({
   StackActions: { replace: vi.fn() },
   useIsFocused: () => true,
-  useNavigation: () => ({ canGoBack: () => true, goBack: vi.fn(), dispatch: vi.fn() }),
+  useNavigation: () => ({
+    canGoBack: () => true,
+    isFocused: () => harness.focused,
+    goBack: harness.goBack,
+    dispatch: harness.dispatch,
+  }),
   useRoute: () => ({ name: "ConnectionsNew" }),
 }));
 vi.mock("@effect/atom-react", () => ({ useAtomValue: () => null }));
@@ -69,7 +77,22 @@ vi.mock("../../lib/useUniwindTheme", () => ({ useUniwindTheme: () => ({}) }));
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   useAppearancePreferences: () => ({ themeAppearance: "dark" }),
 }));
-vi.mock("../settings/components/SettingsScreen", () => ({ SettingsScreen: Children }));
+vi.mock("../settings/components/SettingsScreen", () => ({
+  SettingsScreen: ({
+    actions,
+    children,
+  }: {
+    actions: { onPress: () => void; disabled: boolean }[];
+    children: ReactNode;
+  }) => (
+    <>
+      <button disabled={actions[0]?.disabled} onClick={actions[0]?.onPress}>
+        Submit
+      </button>
+      {children}
+    </>
+  ),
+}));
 vi.mock("../settings/settings-navigation", () => ({
   leaveSettingsPage: vi.fn(),
   openSettings: vi.fn(),
@@ -103,6 +126,38 @@ vi.mock("../../state/use-remote-environment-registry", () => ({
 }));
 
 import { ConnectionsNewRouteScreen } from "./ConnectionsNewRouteScreen";
+import { ConnectionsNewRouteScreen as MagpieForm } from "./ConnectionsNewRouteScreen.magpie";
+
+it.each([true, false])(
+  "returns only to the embedded caller after pairing when focused=%s",
+  async (focused) => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    vi.stubGlobal("__DEV__", false);
+    harness.connectPress.mockReset().mockResolvedValue({ ok: true, error: null });
+    harness.goBack.mockClear();
+    harness.dispatch.mockClear();
+    harness.focused = focused;
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    try {
+      act(() => root.render(<MagpieForm route={{ params: undefined }} />));
+      const address = container.querySelector<HTMLInputElement>('input[aria-label="Address"]')!;
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+          address,
+          "https://cloud.invalid/pair#token=fixture",
+        );
+        address.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => container.querySelector("button")!.click());
+      expect(harness.connectPress).toHaveBeenCalledOnce();
+      expect(harness.goBack).toHaveBeenCalledTimes(focused ? 1 : 0);
+      expect(harness.dispatch).not.toHaveBeenCalled();
+    } finally {
+      act(() => root.unmount());
+    }
+  },
+);
 
 it("does not show another feature's error as a pairing failure", () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

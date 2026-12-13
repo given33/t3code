@@ -1,4 +1,14 @@
-import { describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import {
+  BearerConnectionProfile,
+  BearerConnectionTarget,
+} from "@t3tools/client-runtime/connection";
+import { EnvironmentId } from "@t3tools/contracts";
+import * as Socket from "effect/socket/Socket";
 import { createMagpieNativeTransport, magpieHostState } from "./magpieNativeTransport";
 import type {
   MagpieBridgeEvents,
@@ -84,6 +94,144 @@ const settle = async () => {
 };
 
 describe("Magpie native transport", () => {
+  it("denies all pinned operations in the direct-only launch preview", async () => {
+    const { bridge, transport: original } = harness();
+    original.dispose();
+    const transport = createMagpieNativeTransport(bridge, initial, undefined, true);
+    const remote = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("direct"));
+    try {
+      await expect(
+        transport.fetchEnvironment(initial.httpBaseUrl + "api/assets/a"),
+      ).rejects.toThrow();
+      expect(() => transport.createSocket(initial.wsUrl)).toThrow();
+      await expect(transport.dictation.start("request")).rejects.toThrow();
+      await expect(transport.fetchEnvironment("https://cloud.invalid/")).resolves.toBeInstanceOf(
+        Response,
+      );
+      expect(bridge.fetch).not.toHaveBeenCalled();
+      expect(bridge.wsOpen).not.toHaveBeenCalled();
+      expect(bridge.dictationStart).not.toHaveBeenCalled();
+      expect(remote).toHaveBeenCalledOnce();
+    } finally {
+      remote.mockRestore();
+      transport.dispose();
+    }
+  });
+  it("limits direct media to enabled bearer routes and their own environment", async () => {
+    const { bridge, transport: original } = harness();
+    original.dispose();
+    const cloud = EnvironmentId.make("cloud");
+    const native = EnvironmentId.make(initial.environmentId);
+    const target = new BearerConnectionTarget({
+      environmentId: cloud,
+      connectionId: "direct",
+      label: "Cloud",
+    });
+    const profile = Option.some(
+      new BearerConnectionProfile({
+        environmentId: cloud,
+        connectionId: "direct",
+        label: "Cloud",
+        httpBaseUrl: "https://cloud.invalid/t3/",
+        wsBaseUrl: "wss://cloud.invalid/t3/",
+      }),
+    );
+    const entries = new Map([[cloud, { target, profile, enabled: true }]]);
+    const transport = createMagpieNativeTransport(bridge, initial, () => ({
+      entries,
+      isReady: true,
+    }));
+    try {
+      const remote = "https://cloud.invalid/t3/api/assets/image";
+      expect(transport.usesNativeAssetTransport(remote, cloud)).toBe(false);
+      expect(
+        transport.usesNativeAssetTransport(initial.httpBaseUrl + "api/assets/image", native),
+      ).toBe(true);
+      expect(() => transport.usesNativeAssetTransport(remote, native)).toThrow();
+      expect(() =>
+        transport.usesNativeAssetTransport(initial.httpBaseUrl + "api/assets/image", cloud),
+      ).toThrow();
+      expect(() =>
+        transport.usesNativeAssetTransport("https://cloud.invalid/t3-extra/api/assets/image"),
+      ).toThrow();
+      expect(() =>
+        transport.usesNativeAssetTransport("https://unknown.invalid/t3/api/assets/image"),
+      ).toThrow();
+      entries.set(cloud, { target, profile, enabled: false });
+      await expect(transport.fetchAsset(remote)).rejects.toThrow();
+      expect(bridge.fetch).not.toHaveBeenCalled();
+    } finally {
+      transport.dispose();
+    }
+  });
+  it.effect("isolates the pinned host from direct HTTPS and WSS across a generation change", () => {
+    const { transport, bridge } = harness();
+    const remote = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("remote"));
+    const directSocket = vi.fn(() => ({}) as WebSocket);
+    return Effect.gen(function* () {
+      bridge.fetch.mockImplementation(async (request) => ({
+        ...request,
+        status: 200,
+        headers: {},
+        bodyBase64: btoa("native"),
+      }));
+      const handle: MagpieNativeRequestInit = {
+        magpieNativeSession: transport.primaryTarget().nativeSession!,
+      };
+      const pinned = initial.httpBaseUrl + "api/assets/a";
+      const cloud = "https://cloud.invalid/api/assets/a";
+      const fetchEnvironment = transport.fetchEnvironment;
+      yield* Effect.promise(async () => {
+        expect(await (await fetchEnvironment(pinned, handle)).text()).toBe("native");
+        expect(
+          await (
+            await fetchEnvironment(cloud, { headers: { authorization: "Bearer fixture" } })
+          ).text(),
+        ).toBe("remote");
+        expect(remote).toHaveBeenCalledWith(
+          cloud,
+          expect.objectContaining({
+            credentials: "omit",
+            redirect: "error",
+            headers: { authorization: "Bearer fixture" },
+          }),
+        );
+        await expect(fetchEnvironment(cloud, handle)).rejects.toThrow();
+        await expect(fetchEnvironment("https://host.invalid/outside")).rejects.toThrow();
+        await expect(fetchEnvironment("http://cloud.invalid/")).rejects.toThrow();
+        await expect(
+          fetchEnvironment(pinned, { headers: { authorization: "Bearer fixture" } }),
+        ).rejects.toThrow();
+      });
+      const open = yield* Socket.WebSocketConstructor.pipe(
+        Effect.provide(
+          transport.socketLayer.pipe(
+            Layer.provide(Layer.succeed(Socket.WebSocketConstructor, directSocket)),
+          ),
+        ),
+      );
+      open(initial.wsUrl);
+      open("wss://cloud.invalid/ws", ["rpc"]);
+      expect(() => open("ws://cloud.invalid/ws")).toThrow();
+      expect(() => open("wss://host.invalid/other/ws")).toThrow();
+      expect(directSocket).toHaveBeenCalledExactlyOnceWith("wss://cloud.invalid/ws", ["rpc"]);
+      expect(bridge.wsOpen).toHaveBeenCalledOnce();
+      transport.updateHost({ ...initial, generation: 2 });
+      expect(() => open("wss://cloud.invalid/ws")).toThrow();
+      yield* Effect.promise(() =>
+        expect(fetchEnvironment(cloud)).rejects.toMatchObject({ name: "AbortError" }),
+      );
+      expect(remote).toHaveBeenCalledOnce();
+      expect(bridge.fetch).toHaveBeenCalledOnce();
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          transport.dispose();
+          remote.mockRestore();
+        }),
+      ),
+    );
+  });
   it("passes only a handle, strips response cookies and never falls back to global fetch", async () => {
     const h = harness();
     const remote = vi.spyOn(globalThis, "fetch");

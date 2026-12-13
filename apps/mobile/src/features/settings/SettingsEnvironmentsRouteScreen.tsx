@@ -9,6 +9,8 @@ import { RefreshControl } from "../../components/ui/RefreshControl";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { SettingsScreen } from "./components/SettingsScreen";
+import { ConnectionsRouteScreen } from "../connection/ConnectionsRouteScreen";
+import { useMagpieEmbed } from "../threads/MagpieEmbedContext";
 import { CloudEnvironmentRows } from "../connection/CloudEnvironmentRows";
 import { LocalEnvironmentList } from "../connection/LocalEnvironmentList";
 import { PullRequestRoutingSettings } from "../connection/PullRequestRoutingSettings";
@@ -27,6 +29,14 @@ import {
 const SHOWCASE_ENABLED = process.env.EXPO_PUBLIC_SHOWCASE === "1";
 
 export function SettingsEnvironmentsRouteScreen() {
+  return useMagpieEmbed().embeddedMode === "magpie-omni" ? (
+    <ConnectionsRouteScreen />
+  ) : (
+    <StandaloneEnvironments />
+  );
+}
+
+function StandaloneEnvironments() {
   const gt = useGT();
   const {
     connectedEnvironments,

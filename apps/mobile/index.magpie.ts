@@ -10,6 +10,7 @@ import MagpieSessionsApp, { createMagpieSessionsSession } from "./src/MagpieSess
 configureMagpieSessionsRoot({
   Sessions: MagpieSessionsApp,
   createSession: createMagpieSessionsSession,
+  createDirectSession: (bridge, host) => createMagpieSessionsSession(bridge, host, true),
 });
 featureFlags.experiment.synchronousScreenUpdatesEnabled = true;
 AppRegistry.registerComponent("T3Sessions", () => MagpieSessionsRoot);

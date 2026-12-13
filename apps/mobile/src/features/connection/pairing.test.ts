@@ -48,6 +48,12 @@ describe("extractPairingUrlFromQrPayload", () => {
 });
 
 describe("parsePairingUrl", () => {
+  it("removes only the pairing suffix and retains the cloud base path", () => {
+    expect(parsePairingUrl("https://host.invalid/t3-cloud/pair#token=fixture")).toEqual({
+      host: "https://host.invalid/t3-cloud",
+      code: "fixture",
+    });
+  });
   it("reads hosted pairing links into backend host fields", () => {
     expect(
       parsePairingUrl(

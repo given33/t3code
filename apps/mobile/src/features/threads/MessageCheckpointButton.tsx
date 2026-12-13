@@ -24,7 +24,7 @@ export function MessageCheckpointButton(props: {
   readonly inputIntent: string | undefined;
 }) {
   const gt = useGT();
-  const embed = useMagpieEmbed();
+  const embed = useMagpieEmbed(props.environmentId);
   const structure = useQuietThreadStructure(scopeThreadRef(props.environmentId, props.threadId));
   const [busy, setBusy] = useState(false);
   const revert = useAtomCommand(threadEnvironment.revertCheckpoint, {

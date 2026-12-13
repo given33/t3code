@@ -2,11 +2,12 @@ import { MagpieWorkspaceDrawerContext } from "../layout/workspace/MagpieWorkspac
 import { useMagpieEmbed } from "../threads/MagpieEmbedContext";
 import { uuidv4 } from "../../lib/uuid";
 import { ThreadUndoNotice } from "./ThreadUndoNotice";
-import { use, useEffect, useEffectEvent } from "react";
+import { use } from "react";
+import { Button } from "../../components/ui/Button";
 import { NativePrimaryColumnContext } from "../../native/v5-workspace-context";
 import { useNavigation } from "@react-navigation/native";
 import { useMemo, useState } from "react";
-import { Platform } from "react-native";
+import { Platform, View } from "react-native";
 import { useGT, useMessages } from "gt-react-native";
 
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
@@ -124,9 +125,13 @@ export function HomeRouteScreen() {
   );
   const {
     options: listOptions,
-    setSelectedEnvironmentId,
+    setSelectedEnvironmentId: selectEnvironment,
     setSelectedProjectKey,
   } = useHomeListOptions(availableEnvironmentIds);
+  const setSelectedEnvironmentId = (value: typeof listOptions.selectedEnvironmentId) => {
+    if (embed.embeddedMode === "magpie-omni") setSelectedProjectKey(null);
+    selectEnvironment(value);
+  };
   const selectedEnvironmentId = listOptions.selectedEnvironmentId;
   const projectScopes = useMemo(
     () =>
@@ -158,31 +163,17 @@ export function HomeRouteScreen() {
   const selectedProjectKey =
     resolveHomeProjectFilterScope(projectScopes, projects, listOptions)?.key ?? null;
 
-  const enterEmbeddedThread = useEffectEvent(() => {
-    const latest = threads
-      .filter((thread) => String(thread.environmentId) === embed.environmentId)
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
-    if (latest) handleSelectThread(latest);
-    else startNewTask();
-  });
-  const enterEmbeddedHome = embed.embeddedMode === "magpie-omni" && !drawer;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Leaves the standalone Home route after the embedded host's initial shell has synchronized.
-  useEffect(() => {
-    if (
-      enterEmbeddedHome &&
-      visible &&
-      catalogState.hasLoadedShellSnapshot &&
-      !catalogState.hasPendingShellSnapshot
-    )
-      enterEmbeddedThread();
-  }, [
-    enterEmbeddedHome,
-    visible,
-    catalogState.hasLoadedShellSnapshot,
-    catalogState.hasPendingShellSnapshot,
-  ]);
-
-  if (enterEmbeddedHome) return null;
+  if (embed.embeddedMode === "magpie-omni" && !drawer && !nativePrimaryColumn) {
+    return (
+      <View className="flex-1 items-center justify-center gap-3 bg-screen">
+        <Button
+          label={gt("Manage environments")}
+          onPress={() => openEnvironmentSettings("SettingsEnvironments")}
+        />
+        <Button label={gt("New task")} onPress={startNewTask} />
+      </View>
+    );
+  }
 
   if (layout.usesSplitView && !nativePrimaryColumn) {
     return (

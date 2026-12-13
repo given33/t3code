@@ -359,7 +359,7 @@ const ThreadSettingsSessionContext = createContext<ThreadSettingsSessionValue | 
 function ThreadSettingsSessionProvider(
   props: ThreadSettingsSessionProps & { readonly children: ReactNode },
 ) {
-  const embed = useMagpieEmbed();
+  const embed = useMagpieEmbed(props.environmentId);
   const hostLocked = embed.permissions?.readOnly === true || embed.permissions?.actions === false;
   const gt = useGT();
   const messages = useMessages();
@@ -991,7 +991,7 @@ function ThreadSettingsOptionsItem(props: {
   const m = useMessages();
   const session = useThreadSettingsSession();
   const appearance = useAppearancePreferences();
-  const embed = useMagpieEmbed();
+  const embed = useMagpieEmbed(session.environmentId);
   const configs = useAtomValue(environmentServerConfigsAtom);
   const selectedProvider = session.environmentId
     ? (configs
@@ -1265,7 +1265,7 @@ function ThreadSettingsChoiceContent(props: {
   const m = useMessages();
   const session = useThreadSettingsSession();
   const appearance = useAppearancePreferences();
-  const embed = useMagpieEmbed();
+  const embed = useMagpieEmbed(session.environmentId);
   const embedded = embed.embeddedMode === "magpie-omni";
   const descriptorId = props.submenu.kind === "descriptor" ? props.submenu.id : null;
 

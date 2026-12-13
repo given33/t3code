@@ -274,7 +274,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   const composerPanel = materialTheme["--color-composer-panel"];
   const navigation = useNavigation();
   const foregroundColor = useUniwindTheme()["--color-foreground"];
-  const embed = useMagpieEmbed();
+  const embed = useMagpieEmbed(props.environmentId);
   const embedded = embed.embeddedMode === "magpie-omni";
   const canvas = useMagpieCanvasColor();
   const scaledBodyText = useComposerTextRole();

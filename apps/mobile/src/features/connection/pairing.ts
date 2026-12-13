@@ -1,4 +1,4 @@
-import { readHostedPairingRequest } from "@t3tools/shared/remote";
+import { getPairingTokenFromUrl, resolveRemotePairingTarget } from "@t3tools/shared/remote";
 import * as Schema from "effect/Schema";
 import { msg } from "gt-react-native";
 
@@ -53,23 +53,19 @@ export function parsePairingUrl(url: string): { host: string; code: string } {
 
   try {
     const parsed = new URL(trimmed);
-    const hostedPairingRequest = readHostedPairingRequest(parsed);
-    if (hostedPairingRequest) {
-      return {
-        host: hostedPairingRequest.host.replace(/\/$/, ""),
-        code: hostedPairingRequest.token,
-      };
+    if (getPairingTokenFromUrl(parsed)) {
+      try {
+        const target = resolveRemotePairingTarget({ pairingUrl: trimmed });
+        return { host: target.httpBaseUrl.replace(/\/$/, ""), code: target.credential };
+      } catch {
+        return { host: "", code: "" };
+      }
     }
-
-    const hashParams = new URLSearchParams(parsed.hash.slice(1));
-    const hashToken = hashParams.get("token");
-    const queryToken = parsed.searchParams.get("token");
-    const code = hashToken || queryToken || "";
 
     parsed.hash = "";
     parsed.search = "";
     parsed.pathname = parsed.pathname.replace(/\/+$/, "") || "/";
-    return { host: parsed.toString().replace(/\/$/, ""), code };
+    return { host: parsed.toString().replace(/\/$/, ""), code: "" };
   } catch {
     return { host: trimmed, code: "" };
   }
