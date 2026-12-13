@@ -286,7 +286,7 @@ export function useComposerChrome() {
  * The inset below a composer pinned to the bottom of a page. Fixed while the keyboard animates:
  * changing it at keyboardDidHide makes the composer land low, then jump back above the safe area.
  */
-export function useComposerBottomInset() {
+export function useComposerBottomInset(keyboardVisible = false) {
   const bottomInsetHandled = use(MagpieBottomInsetHandledContext);
   const embed = useMagpieEmbed();
   const insets = useSafeAreaInsets();
@@ -299,8 +299,12 @@ export function useComposerBottomInset() {
   const bottomSafeArea =
     Platform.OS === "ios" ? (windowMetrics?.safeArea.bottom ?? insets.bottom) : insets.bottom;
   // Host measurement already includes its home indicator; take the maximum, never sum them.
-  if (embed.embeddedMode === "magpie-omni")
-    return bottomInsetHandled ? 2 : Math.max(0, embed.bottomTabInset, bottomSafeArea);
+  const measuredInset = Math.max(0, embed.bottomTabInset, bottomSafeArea);
+  const [closedInset, setClosedInset] = useState(measuredInset);
+  if (embed.embeddedMode === "magpie-omni") {
+    if (!keyboardVisible && closedInset !== measuredInset) setClosedInset(measuredInset);
+    return bottomInsetHandled ? 2 : keyboardVisible ? closedInset : measuredInset;
+  }
   // The pill already adds its own gutter; iPad and Duo align its edge with the native bar.
   const alignedBottomInset =
     bottomBarInset ??

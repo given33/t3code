@@ -137,6 +137,7 @@ import {
 import { MagpieThreadHeader, ThreadHeader } from "./ThreadHeader";
 import { useMagpieEmbed } from "./MagpieEmbedContext";
 import { usePrewarmThreadSubagents } from "./usePrewarmThreadSubagents";
+import { useAppForeground } from "../../lib/appState";
 import { View } from "react-native";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { resumeThread } from "./resume-thread";
@@ -159,6 +160,7 @@ export function usePrewarmRecentThreads(props: {
 }) {
   const { environmentId, threadId, enabled } = props;
   const registry = use(RegistryContext);
+  const active = enabled && environmentId !== null && threadId !== null;
   const retained = useRef<{
     environmentId: EnvironmentId;
     registry: typeof registry;
@@ -167,6 +169,7 @@ export function usePrewarmRecentThreads(props: {
   } | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keep warm atom mounts across thread switches and release them when their environment or registry goes away.
   useEffect(() => {
+    if (!active) return;
     return () => {
       const lease = retained.current;
       if (lease?.environmentId === environmentId && lease.registry === registry) {
@@ -174,47 +177,64 @@ export function usePrewarmRecentThreads(props: {
         retained.current = null;
       }
     };
-  }, [environmentId, registry]);
+  }, [active, environmentId, registry]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Subscribe to recent thread changes and cancel pending prewarm timers when the focused route changes.
   useEffect(() => {
-    if (!enabled || environmentId === null || threadId === null) return;
+    if (!active) return;
     let unsubscribe: (() => void) | undefined;
     let batch: ReturnType<typeof setTimeout> | undefined;
+    let refresh: ReturnType<typeof setTimeout> | undefined;
     let target: readonly ThreadId[] | undefined;
+    const limit = 4;
     const index = environmentThreadShells.environmentThreadIndexAtom(environmentId);
     const retain = (ids: ThreadId[]) => {
       retained.current = {
         environmentId,
         registry,
         ids,
-        release: retainPrewarmedEnvironmentThreads(environmentId, ids, 8, registry),
+        release: retainPrewarmedEnvironmentThreads(environmentId, ids, limit, registry),
       };
     };
     const update = () => {
-      const recent = [...registry.get(index).values()]
-        .filter((thread) => thread.id !== threadId)
-        .sort((a, b) => DateTime.toEpochMillis(b.updatedAt) - DateTime.toEpochMillis(a.updatedAt))
-        .slice(0, 8)
-        .map((thread) => thread.id);
-      if (target && recent.length === target.length && recent.every((id, i) => id === target![i]))
+      refresh = undefined;
+      const recent: ThreadId[] = [];
+      const times: number[] = [];
+      for (const thread of registry.get(index).values()) {
+        if (thread.id === threadId) continue;
+        const updated = DateTime.toEpochMillis(thread.updatedAt);
+        if (recent.length === limit && updated <= times[limit - 1]!) continue;
+        let position = recent.length;
+        while (position > 0 && times[position - 1]! < updated) position--;
+        times.splice(position, 0, updated);
+        recent.splice(position, 0, thread.id);
+        if (recent.length > limit) {
+          times.pop();
+          recent.pop();
+        }
+      }
+      if (target && recent.length === target.length && recent.every((id) => target!.includes(id)))
         return;
       target = recent;
       const previous = retained.current?.ids ?? [];
+      if (previous.length === recent.length && recent.every((id) => previous.includes(id))) return;
       clearTimeout(batch);
-      const first = recent.filter((id, i) => i < 4 || previous.includes(id));
+      const first = recent.filter((id, position) => position < 2 || previous.includes(id));
       retain(first);
-      if (first.length < recent.length) batch = setTimeout(() => retain(recent), 40);
+      if (first.length < recent.length) batch = setTimeout(() => retain(recent), 250);
     };
     const timer = setTimeout(() => {
-      unsubscribe = registry.subscribe(index, update);
+      unsubscribe = registry.subscribe(index, () => {
+        if (refresh === undefined) refresh = setTimeout(update, 500);
+      });
       update();
-    }, 50);
+    }, 350);
     return () => {
       clearTimeout(timer);
+      clearTimeout(refresh);
       clearTimeout(batch);
       unsubscribe?.();
     };
-  }, [enabled, environmentId, threadId, registry]);
+  }, [active, environmentId, threadId, registry]);
 }
 
 function firstRouteParam(value: string | string[] | undefined): string | null {
@@ -382,6 +402,7 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
   const selectedThreadDetailState = useSelectedThreadDetailState();
   const embed = useMagpieEmbed();
   const isFocused = useIsFocused();
+  const foreground = useAppForeground();
   usePrewarmRecentThreads({
     environmentId,
     threadId: threadIdRaw ? ThreadId.make(threadIdRaw) : null,
@@ -389,6 +410,7 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
       embed.embeddedMode === "magpie-omni" &&
       props.inspectorPresentation === undefined &&
       isFocused &&
+      foreground &&
       selectedThreadKey === routeThreadKey &&
       selectedThreadDetailState.status === "live",
   });
@@ -509,6 +531,7 @@ function ThreadRouteContent(
   const selectedThreadDetail = Option.getOrNull(selectedThreadDetailState.data);
   const embed = useMagpieEmbed();
   const [detailsVisible, setDetailsVisible] = useState(false);
+  const closeDetails = useCallback(() => setDetailsVisible(false), [setDetailsVisible]);
   const [terminalId, setTerminalId] = useState<string | null>(null);
   const terminalDismiss = useRef<(() => void) | null>(null);
   const registerTerminalDismiss = useCallback((dismiss: (() => void) | null) => {
@@ -532,12 +555,15 @@ function ThreadRouteContent(
     setChildThreadId(null);
   }
   const isFocused = useIsFocused();
+  const foreground = useAppForeground();
   usePrewarmThreadSubagents({
     environmentId: selectedThread?.environmentId ?? null,
     parentThreadId: selectedThread?.id ?? null,
     subagents: selectedThreadDetail?.subagents ?? [],
     enabled:
       embed.embeddedMode === "magpie-omni" &&
+      props.inspectorPresentation === undefined &&
+      foreground &&
       isFocused &&
       selectedThreadDetail !== null &&
       selectedThreadDetailState.status === "live",
@@ -664,9 +690,12 @@ function ThreadRouteContent(
       ? routeTarget
       : undefined;
   const previewTarget = childTarget ? undefined : routeTarget;
-  const [lastChildTarget, setLastChildTarget] = useState<typeof childTarget>();
-  if (lastChildTarget !== childTarget) {
-    setLastChildTarget(childTarget);
+  const childKey = childTarget
+    ? JSON.stringify([childTarget.environmentId, childTarget.threadId])
+    : null;
+  const [lastChildTarget, setLastChildTarget] = useState<typeof childKey>(null);
+  if (lastChildTarget !== childKey) {
+    setLastChildTarget(childKey);
     if (childTarget) {
       setDetailsVisible(false);
       setChildThreadId(childTarget.threadId);
@@ -1287,20 +1316,9 @@ function ThreadRouteContent(
             ? {
                 environmentId: String(selectedThread.environmentId),
                 threadId: String(selectedThread.id),
-                visible: detailsVisible,
-                onClose: () => setDetailsVisible(false),
+                visible: isFocused && detailsVisible,
+                onClose: closeDetails,
                 onOpenSubagent: setChildThreadId,
-                summary: {
-                  title: selectedThread.title,
-                  cwd: selectedThreadCwd,
-                  branch: selectedThread.branch ?? null,
-                  worktreePath:
-                    selectedThreadDetail?.thread.worktreePath ??
-                    selectedThread.worktreePath ??
-                    null,
-                  status: threadStatusLabel,
-                  subagents: selectedThreadDetail?.subagents ?? [],
-                },
               }
             : undefined
         }

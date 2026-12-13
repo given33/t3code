@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   native: vi.fn(),
   shells: new Map<string, { id: string; updatedAt: import("effect/DateTime").Utc }>(),
   open: vi.fn(),
+  changed: () => {},
 }));
 vi.mock("react-native", () => ({
   View: ({ children }: { children: ReactNode }) => <div>{children}</div>,
@@ -102,7 +103,12 @@ vi.mock("../../state/threads", () => ({
 vi.mock("@effect/atom-react", async () => ({
   RegistryContext: (await import("react")).createContext({
     get: () => mocks.shells,
-    subscribe: () => () => {},
+    subscribe: (_index: unknown, changed: () => void) => {
+      mocks.changed = changed;
+      return () => {
+        mocks.changed = () => {};
+      };
+    },
   }),
 }));
 vi.mock("@t3tools/client-runtime/state/threads", () => ({}));
@@ -156,7 +162,7 @@ function RecentHarness(props: Parameters<typeof usePrewarmRecentThreads>[0]) {
   usePrewarmRecentThreads(props);
   return null;
 }
-it("prewarms the most recent eight after readiness, staggers them and cancels on scope changes", async () => {
+it("bounds recent prewarming, batches streaming updates and releases on focus or scope changes", async () => {
   const { EnvironmentId, ThreadId } =
     await vi.importActual<typeof import("@t3tools/contracts")>("@t3tools/contracts");
   const DateTime = await import("effect/DateTime");
@@ -193,28 +199,29 @@ it("prewarms the most recent eight after readiness, staggers them and cancels on
   act(() => vi.advanceTimersByTime(1000));
   expect(mocks.open).not.toHaveBeenCalled();
   render();
-  act(() => vi.advanceTimersByTime(49));
+  act(() => vi.advanceTimersByTime(349));
   expect(mocks.open).not.toHaveBeenCalled();
   act(() => vi.advanceTimersByTime(1));
-  expect(mocks.open).toHaveBeenCalledExactlyOnceWith(
-    "env",
-    ["8", "7", "6", "5"],
-    8,
-    expect.anything(),
-  );
-  act(() => vi.advanceTimersByTime(40));
-  expect(mocks.open).toHaveBeenLastCalledWith(
-    "env",
-    ["8", "7", "6", "5", "4", "3", "2", "1"],
-    8,
-    expect.anything(),
-  );
-  act(() => vi.advanceTimersByTime(4000));
+  expect(mocks.open).toHaveBeenCalledExactlyOnceWith("env", ["8", "7"], 4, expect.anything());
+  act(() => vi.advanceTimersByTime(250));
+  expect(mocks.open).toHaveBeenLastCalledWith("env", ["8", "7", "6", "5"], 4, expect.anything());
+  for (let update = 0; update < 100; update++) {
+    mocks.shells.set("new", { id: "new", updatedAt: DateTime.makeUnsafe(100 + update) });
+    mocks.changed();
+  }
+  expect(vi.getTimerCount()).toBe(1);
+  act(() => vi.advanceTimersByTime(500));
+  expect(mocks.open).toHaveBeenCalledTimes(3);
+  expect(mocks.open).toHaveBeenLastCalledWith("env", ["new", "8", "7", "6"], 4, expect.anything());
   expect(release).not.toHaveBeenCalled();
-  render(true, "other");
+  render(false);
   expect(release).toHaveBeenCalledOnce();
-  act(() => vi.advanceTimersByTime(150));
-  act(() => root.render(null));
+  render();
+  act(() => vi.advanceTimersByTime(350));
+  render(true, "other");
   expect(release).toHaveBeenCalledTimes(2);
+  act(() => vi.advanceTimersByTime(350));
+  act(() => root.render(null));
+  expect(release).toHaveBeenCalledTimes(3);
   expect(vi.getTimerCount()).toBe(0);
 });

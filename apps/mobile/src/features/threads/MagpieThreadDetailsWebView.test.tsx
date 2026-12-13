@@ -1,4 +1,3 @@
-import * as DateTime from "effect/DateTime";
 import { act, type ComponentProps, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -310,15 +309,15 @@ describe("Magpie thread details WebView", () => {
       importantForAccessibility: "no-hide-descendants",
     });
     expect(mocks.surface?.style).not.toHaveProperty("display");
-    expect(mocks.inject).toHaveBeenLastCalledWith(
-      "window.__MAGPIE_WEB_DETAILS__?.backToDetails();true;",
-    );
+    expect(mocks.inject).toHaveBeenLastCalledWith("window.__MAGPIE_WEB_DETAILS__?.pause();true;");
+    screen.rerender({ threadId: "intermediate" });
+    expect(mocks.inject).toHaveBeenLastCalledWith("window.__MAGPIE_WEB_DETAILS__?.pause();true;");
     screen.rerender({ visible: true, threadId: "second:child" });
     expect(screen.container.querySelector("[data-webview]")).toBe(mounted);
     expect(web().source).toEqual(initialSource);
     expect(mocks.prepare).toHaveBeenCalledOnce();
     expect(mocks.inject).toHaveBeenLastCalledWith(
-      'window.__MAGPIE_WEB_DETAILS__?.setRoute("/env/second%3Achild");true;',
+      'window.__MAGPIE_WEB_DETAILS__?.resume("/env/second%3Achild");true;',
     );
     mocks.state = { ...mocks.state, generation: 5 };
     await act(async () => screen.rerender());
@@ -436,16 +435,16 @@ describe("Magpie thread details WebView", () => {
     vi.useFakeTimers();
     try {
       using screen = await render();
-      expect(screen.container.textContent).toContain("Thread");
+      expect(screen.container.textContent).toBe("Loading");
       act(() => web().onLoadEnd?.({} as never));
-      expect(screen.container.textContent).toContain("Thread");
+      expect(screen.container.textContent).toBe("Loading");
       act(() =>
         web().onMessage?.({
           nativeEvent: { data: '{"type":"viewState","mode":"details","ready":false}' },
         } as never),
       );
       await act(async () => vi.advanceTimersByTimeAsync(19999));
-      expect(screen.container.textContent).toContain("Thread");
+      expect(screen.container.textContent).toBe("Loading");
       act(() =>
         web().onMessage?.({
           nativeEvent: { data: '{"type":"viewState","mode":"details","ready":true}' },
@@ -467,7 +466,7 @@ describe("Magpie thread details WebView", () => {
       );
       // A visible retry owns its deadline as soon as the new surface URL resolves.
       expect(vi.getTimerCount()).toBe(1);
-      expect(screen.container.textContent).toContain("Thread");
+      expect(screen.container.textContent).toBe("Loading");
       act(() => web().onLoadEnd?.({} as never));
     } finally {
       await vi.advanceTimersByTimeAsync(0);
@@ -494,21 +493,56 @@ describe("Magpie thread details WebView", () => {
     await page.flush();
     expect(page.click).toHaveBeenCalledTimes(2);
   });
-  it("bounds hydration retries, releases the boot mask and resets retries on back", async () => {
+  it("backs off during hydration and stops after a bounded number of attempts", async () => {
     using page = coordinator(Infinity);
     await page.flush();
-    for (let attempt = 1; attempt < 140; attempt++) {
-      await vi.advanceTimersByTimeAsync(50);
+    for (let attempt = 1; attempt < 40; attempt++) {
+      await vi.advanceTimersByTimeAsync(500);
       await page.flush();
     }
-    expect(page.click).toHaveBeenCalledTimes(140);
+    const count = page.click.mock.calls.length;
+    expect(count).toBeGreaterThan(1);
+    expect(count).toBeLessThanOrEqual(16);
     await vi.advanceTimersByTimeAsync(20000);
     await page.flush();
-    expect(page.click).toHaveBeenCalledTimes(140);
-    expect(document.documentElement.classList.contains("magpie-booting")).toBe(false);
+    expect(page.click).toHaveBeenCalledTimes(count);
+    expect(document.documentElement.classList.contains("magpie-booting")).toBe(true);
     page.run("window.__MAGPIE_WEB_DETAILS__.backToDetails()");
     await page.flush();
-    expect(page.click).toHaveBeenCalledTimes(141);
+    expect(page.click).toHaveBeenCalledTimes(count + 1);
+  });
+  it("does not toggle an opening panel shut or observe chat streaming while hidden", async () => {
+    using page = coordinator(Infinity);
+    await page.flush();
+    document.querySelector("button")!.setAttribute("aria-expanded", "true");
+    await vi.advanceTimersByTimeAsync(100);
+    await page.flush();
+    expect(page.click).toHaveBeenCalledOnce();
+    page.run("window.__MAGPIE_WEB_DETAILS__.pause()");
+    const count = page.messages.length;
+    document.querySelector("button")!.removeAttribute("aria-expanded");
+    document.body.appendChild(document.createElement("div"));
+    await vi.advanceTimersByTimeAsync(1000);
+    await page.flush();
+    expect(page.messages).toHaveLength(count);
+    expect(page.click).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+    page.run('window.__MAGPIE_WEB_DETAILS__.resume("/env/thread")');
+    await page.flush();
+    expect(page.click).toHaveBeenCalledTimes(2);
+  });
+  it("waits for the official card of the requested thread after a route switch", async () => {
+    using page = coordinator();
+    await page.flush();
+    await page.flush();
+    const popup = document.querySelector('[data-slot="popover-popup"]')!;
+    popup.setAttribute("data-workspace-focus-key", "details:env:thread");
+    page.run('window.__MAGPIE_WEB_DETAILS__.setRoute("/env/second%3Achild")');
+    await page.flush();
+    expect(page.messages.at(-1)).toMatchObject({ mode: "details", ready: false });
+    popup.setAttribute("data-workspace-focus-key", "details:env:second:child");
+    await page.flush();
+    expect(page.messages.at(-1)).toMatchObject({ mode: "details", ready: true });
   });
   it("ignores closed, hidden, transparent and zero-size feature panels", async () => {
     using page = coordinator();
@@ -652,7 +686,7 @@ it("keeps details and dialogs transparent and expands only a feature toolbar", a
   expect(host.style.top).toBe("111px");
   expect(host.style.backgroundColor).toBe("transparent");
   expect(web().style).toEqual({ flex: 1, backgroundColor: "transparent" });
-  expect(web().containerStyle).toEqual({ backgroundColor: "transparent" });
+  expect(web().containerStyle).toEqual({ backgroundColor: "transparent", opacity: 0 });
   expect(screen.container.querySelector('[aria-label="Refresh"]')).toBeNull();
   act(() =>
     web().onMessage?.({
@@ -661,6 +695,7 @@ it("keeps details and dialogs transparent and expands only a feature toolbar", a
   );
   expect(host.style.top).toBe("0px");
   expect(host.style.backgroundColor).toBe("transparent");
+  expect(web().containerStyle).toEqual({ backgroundColor: "transparent", opacity: 1 });
   expect(screen.container.querySelector('[aria-label="Refresh"]')).toBeNull();
 });
 it("dismisses blank space once and lets an open submenu close without dismissing details", async () => {
@@ -700,6 +735,7 @@ it("dismisses blank space once and lets an open submenu close without dismissing
 it("bridges delegate links, thread list items and router jumps without navigating the web thread", async () => {
   using page = coordinator();
   await page.flush();
+  await page.flush();
   for (const value of ["thread:delegated-task:task-a", "/threads/child-b", "/env/child-c"]) {
     const link = document.createElement("a");
     link.setAttribute("href", value);
@@ -719,62 +755,34 @@ it("bridges delegate links, thread list items and router jumps without navigatin
   });
   expect(location.pathname).toBe("/env/thread");
 });
-it("shows immediate native thread fields and opens a child before the web reports ready", async () => {
+it("shows only the official WebView content and opens children from that panel", async () => {
   const open = vi.fn();
-  using screen = await render(true, {
-    onOpenSubagent: open,
-    summary: {
-      title: "Instant parent",
-      cwd: "/workspace",
-      branch: "topic",
-      worktreePath: "/worktree",
-      status: "Working",
-      subagents: [
-        {
-          id: "child",
-          childThreadId: "child",
-          title: "Instant child",
-          prompt: "",
-          model: null,
-          result: null,
-          status: "running",
-          startedAt: null,
-          completedAt: null,
-          updatedAt: DateTime.makeUnsafe(0),
-        },
-      ] as never,
-    },
-  });
-  for (const value of [
-    "Instant parent",
-    "/workspace",
-    "topic",
-    "/worktree",
-    "Working",
-    "Instant child",
-  ])
-    expect(screen.container.textContent).toContain(value);
-  act(() =>
-    screen.container.querySelector<HTMLButtonElement>('[aria-label="Instant child"]')!.click(),
-  );
-  expect(screen.close).toHaveBeenCalledOnce();
-  expect(open).toHaveBeenCalledExactlyOnceWith("child");
-  act(() =>
-    web().onMessage?.({
-      nativeEvent: { data: '{"type":"openSubagent","threadId":"workflow-child"}' },
-    } as never),
-  );
-  expect(screen.close).toHaveBeenCalledTimes(2);
-  expect(open).toHaveBeenLastCalledWith("workflow-child");
+  using screen = await render(true, { onOpenSubagent: open });
+  expect(screen.container.textContent).toBe("Loading");
   act(() =>
     web().onMessage?.({
       nativeEvent: { data: '{"type":"viewState","mode":"details","ready":true}' },
     } as never),
   );
-  expect(screen.container.textContent).not.toContain("Instant parent");
+  expect(screen.container.textContent).toBe("");
+  expect(screen.container.querySelector("[data-webview]")).not.toBeNull();
+  act(() =>
+    web().onMessage?.({
+      nativeEvent: { data: '{"type":"openSubagent","threadId":"workflow-child"}' },
+    } as never),
+  );
+  expect(screen.close).toHaveBeenCalledOnce();
+  expect(open).toHaveBeenLastCalledWith("workflow-child");
+  screen.rerender({ visible: false });
+  act(() =>
+    web().onMessage?.({
+      nativeEvent: { data: '{"type":"openSubagent","threadId":"stale"}' },
+    } as never),
+  );
+  expect(open).toHaveBeenCalledOnce();
 });
 
-it("shows current native information while a retained web surface changes routes and ignores stale readiness", async () => {
+it("keeps old web content covered until the new route is ready", async () => {
   using screen = await render();
   act(() =>
     web().onMessage?.({
@@ -785,7 +793,7 @@ it("shows current native information while a retained web surface changes routes
   );
   expect(screen.container.textContent).not.toContain("Thread");
   screen.rerender({ threadId: "next" });
-  expect(screen.container.textContent).toContain("Thread");
+  expect(screen.container.textContent).toBe("Loading");
   act(() =>
     web().onMessage?.({
       nativeEvent: {
@@ -793,7 +801,7 @@ it("shows current native information while a retained web surface changes routes
       },
     } as never),
   );
-  expect(screen.container.textContent).toContain("Thread");
+  expect(screen.container.textContent).toBe("Loading");
   act(() =>
     web().onMessage?.({
       nativeEvent: {
@@ -801,5 +809,5 @@ it("shows current native information while a retained web surface changes routes
       },
     } as never),
   );
-  expect(screen.container.textContent).not.toContain("Thread");
+  expect(screen.container.textContent).toBe("");
 });

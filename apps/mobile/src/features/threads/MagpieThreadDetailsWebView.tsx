@@ -5,8 +5,7 @@ import { WebView } from "react-native-webview";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useGT, useLocale } from "gt-react-native";
 import { AppText as Text } from "../../components/ui/AppText";
-import type { OrchestrationV2Subagent } from "@t3tools/contracts";
-import { magpieSubagentGroups } from "./magpieSubagentNavigation";
+import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
@@ -27,14 +26,6 @@ type DetailsProps = {
   readonly threadId: string;
   readonly onClose: () => void;
   readonly onOpenSubagent?: (threadId: string) => void;
-  readonly summary?: {
-    readonly title: string;
-    readonly cwd: string | null;
-    readonly branch: string | null;
-    readonly worktreePath: string | null;
-    readonly status: string | null;
-    readonly subagents: readonly OrchestrationV2Subagent[];
-  };
 };
 export function MagpieThreadDetailsWebView(props: DetailsProps) {
   const [revision, setRevision] = useState(0);
@@ -64,22 +55,31 @@ function ThreadDetailsSurface(props: DetailsProps & { readonly onRetry: () => vo
     loadingTimer.current = null;
   }, []);
   const [url, setUrl] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
   const [readyRoute, setReadyRoute] = useState<string | null>(null);
   const [error, setError] = useState(false);
   const [mode, setMode] = useState<"details" | "dialog" | "feature">("details");
   const { environmentId, threadId, visible } = props;
   const routePath = threadDetailsPath(environmentId, threadId);
+  const activeRoute = visible ? routePath : null;
+  if (readyRoute && activeRoute && readyRoute !== activeRoute) setReadyRoute(null);
+  const loading = readyRoute !== routePath;
+  const syncVisibility = useCallback(() => {
+    if (activeRoute && ready.current !== activeRoute) ready.current = null;
+    web.current?.injectJavaScript(
+      activeRoute
+        ? `window.__MAGPIE_WEB_DETAILS__?.resume(${JSON.stringify(activeRoute)});true;`
+        : "window.__MAGPIE_WEB_DETAILS__?.pause();true;",
+    );
+  }, [activeRoute]);
   const startLoadingTimer = useCallback(() => {
     clearLoadingTimer();
-    if (visible && ready.current !== routePath && !error && url !== null) {
+    if (visible && ready.current !== routePath && !error) {
       loadingTimer.current = setTimeout(() => {
         loadingTimer.current = null;
         setError(true);
-        setLoading(false);
       }, 20000);
     }
-  }, [clearLoadingTimer, visible, error, url, routePath]);
+  }, [clearLoadingTimer, visible, error, routePath]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Only a visible native surface owns a readiness deadline; background prewarming must not time out.
   useEffect(() => {
     startLoadingTimer();
@@ -96,7 +96,6 @@ function ThreadDetailsSurface(props: DetailsProps & { readonly onRetry: () => vo
       () => {
         if (active) {
           setError(true);
-          setLoading(false);
         }
       },
     );
@@ -111,22 +110,11 @@ function ThreadDetailsSurface(props: DetailsProps & { readonly onRetry: () => vo
   }, [themeAppearance, locale]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Updates the retained web document route without reloading its module graph.
   useEffect(() => {
-    ready.current = null;
-    // oxlint-disable-next-line react/set-state-in-effect -- The retained native WebView starts a new external document route; keep its loading mask until that route reports ready.
-    setLoading(true);
-    web.current?.injectJavaScript(
-      `window.__MAGPIE_WEB_DETAILS__?.setRoute(${JSON.stringify(threadDetailsPath(environmentId, threadId))});true;`,
-    );
-  }, [environmentId, threadId]);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Dismisses web feature overlays when the native details surface is hidden.
-  useEffect(() => {
-    if (!visible)
-      web.current?.injectJavaScript("window.__MAGPIE_WEB_DETAILS__?.backToDetails();true;");
-  }, [visible]);
+    syncVisibility();
+  }, [syncVisibility]);
   const fail = () => {
     clearLoadingTimer();
     setError(true);
-    setLoading(false);
   };
   const retry = props.onRetry;
   return (
@@ -140,15 +128,15 @@ function ThreadDetailsSurface(props: DetailsProps & { readonly onRetry: () => vo
         opacity: motion.presented ? 1 : 0,
         transform: [{ translateY: motion.offset }],
         position: "absolute",
-        top: mode === "details" ? insets.top + 52 : 0,
+        top: loading || mode === "details" ? insets.top + 52 : 0,
         left: 0,
         right: 0,
         bottom: Math.max(insets.bottom, embed.bottomTabInset),
         zIndex: motion.presented ? 25 : -1,
-        backgroundColor: mode === "feature" ? canvas : "transparent",
+        backgroundColor: !loading && mode === "feature" ? canvas : "transparent",
       }}
     >
-      {mode === "feature" ? (
+      {!loading && mode === "feature" ? (
         <View
           className="flex-row items-center gap-4 px-4 border-b border-border/65"
           style={{ paddingTop: insets.top, height: insets.top + 44, backgroundColor: canvas }}
@@ -177,7 +165,7 @@ function ThreadDetailsSurface(props: DetailsProps & { readonly onRetry: () => vo
             ref={web}
             source={{ uri: url }}
             style={{ flex: 1, backgroundColor: "transparent" }}
-            containerStyle={{ backgroundColor: "transparent" }}
+            containerStyle={{ backgroundColor: "transparent", opacity: loading ? 0 : 1 }}
             // Let our predicate inspect every scheme; the library otherwise opens rejected origins through Linking before invoking it.
             originWhitelist={["*"]}
             sharedCookiesEnabled={false}
@@ -198,16 +186,17 @@ function ThreadDetailsSurface(props: DetailsProps & { readonly onRetry: () => vo
             onMessage={(event) => {
               const state = parseDetailsViewState(event.nativeEvent.data);
               if (state && "type" in state) {
+                if (!visible || loading || (state.route && state.route !== routePath)) return;
                 props.onClose();
                 if (state.type === "openSubagent") props.onOpenSubagent?.(state.threadId);
               } else if (state) {
                 if (state.route !== undefined && state.route !== routePath) return;
-                setMode(state.mode);
                 if (state.ready) {
+                  setMode(state.mode);
                   ready.current = routePath;
                   setReadyRoute(routePath);
                   clearLoadingTimer();
-                  setLoading(false);
+                  if (!visible) syncVisibility();
                 }
               }
             }}
@@ -215,18 +204,11 @@ function ThreadDetailsSurface(props: DetailsProps & { readonly onRetry: () => vo
               clearLoadingTimer();
               ready.current = null;
               setReadyRoute(null);
-              setLoading(true);
               startLoadingTimer();
             }}
             onLoadEnd={() => {
               web.current?.injectJavaScript(detailsThemeScript(themeAppearance, locale));
-              web.current?.injectJavaScript(
-                `window.__MAGPIE_WEB_DETAILS__?.setRoute(${JSON.stringify(threadDetailsPath(environmentId, threadId))});true;`,
-              );
-              if (!visible)
-                web.current?.injectJavaScript(
-                  "window.__MAGPIE_WEB_DETAILS__?.backToDetails();true;",
-                );
+              syncVisibility();
               startLoadingTimer();
             }}
             onError={fail}
@@ -234,87 +216,37 @@ function ThreadDetailsSurface(props: DetailsProps & { readonly onRetry: () => vo
             onContentProcessDidTerminate={fail}
           />
         ) : null}
-        {visible && (loading || error || readyRoute !== routePath) ? (
+        {visible && (loading || error) ? (
           <View className="absolute inset-0">
             <Pressable
               className="absolute inset-0"
               accessibilityLabel={gt("Close thread details")}
               onPress={props.onClose}
             />
-            <View
-              testID={error ? "magpie-details-error-card" : "magpie-details-summary-card"}
-              className="gap-3 border border-border/65 p-4"
-              style={{
-                position: "absolute",
-                top: 6,
-                right: 12,
-                width: 296,
-                maxWidth: "94%",
-                minHeight: 112,
-                borderRadius: 16,
-                backgroundColor:
-                  themeAppearance === "dark" ? "rgba(20,20,20,0.94)" : "rgba(255,255,255,0.94)",
-                boxShadow: "0px 12px 32px -12px rgba(0,0,0,0.28), 0px 2px 8px rgba(0,0,0,0.08)",
-              }}
-            >
-              {error ? (
-                <>
-                  <Text>{gt("无法加载会话详情，请重试")}</Text>
-                  <View className="flex-row gap-4">
-                    <Pressable accessibilityLabel={gt("Retry")} onPress={retry}>
-                      <Text>{gt("Retry")}</Text>
-                    </Pressable>
-                    <Pressable
-                      accessibilityLabel={gt("Close thread details")}
-                      onPress={props.onClose}
-                    >
-                      <Text>{gt("Close")}</Text>
-                    </Pressable>
-                  </View>
-                </>
-              ) : (
-                <>
-                  <Text numberOfLines={2} className="text-sm font-medium">
-                    {props.summary?.title ?? gt("Thread")}
-                  </Text>
-                  {props.summary?.status ? (
-                    <Text className="text-xs text-foreground-muted">{props.summary.status}</Text>
-                  ) : null}
-                  {props.summary?.cwd ? (
-                    <Text numberOfLines={2} className="text-xs text-foreground-muted">
-                      {props.summary.cwd}
-                    </Text>
-                  ) : null}
-                  {props.summary?.branch ? (
-                    <Text className="text-xs">{props.summary.branch}</Text>
-                  ) : null}
-                  {props.summary?.worktreePath ? (
-                    <Text numberOfLines={2} className="text-xs text-foreground-muted">
-                      {props.summary.worktreePath}
-                    </Text>
-                  ) : null}
-                  {magpieSubagentGroups(props.summary?.subagents ?? [])
-                    .flatMap((group) => group.agents)
-                    .map((agent) => (
-                      <Pressable
-                        key={agent.childThreadId}
-                        accessibilityRole="button"
-                        accessibilityLabel={agent.title}
-                        onPress={() => {
-                          props.onClose();
-                          props.onOpenSubagent?.(agent.childThreadId!);
-                        }}
-                        className="flex-row items-center gap-2 py-2"
-                      >
-                        <SymbolView name="robot" size={16} tintColorClassName="accent-foreground" />
-                        <Text numberOfLines={1} className="min-w-0 flex-1 text-sm">
-                          {agent.title}
-                        </Text>
-                      </Pressable>
-                    ))}
-                </>
-              )}
-            </View>
+            {error ? (
+              <View
+                testID="magpie-details-error-card"
+                className="absolute right-3 top-1.5 gap-3 rounded-2xl border border-border/65 p-4"
+                style={{ backgroundColor: canvas, maxWidth: "94%" }}
+              >
+                <Text>{gt("无法加载会话详情，请重试")}</Text>
+                <View className="flex-row gap-4">
+                  <Pressable accessibilityLabel={gt("Retry")} onPress={retry}>
+                    <Text>{gt("Retry")}</Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityLabel={gt("Close thread details")}
+                    onPress={props.onClose}
+                  >
+                    <Text>{gt("Close")}</Text>
+                  </Pressable>
+                </View>
+              </View>
+            ) : (
+              <View pointerEvents="none" className="absolute top-3 right-4">
+                <AppActivityIndicator size="small" />
+              </View>
+            )}
           </View>
         ) : null}
       </View>

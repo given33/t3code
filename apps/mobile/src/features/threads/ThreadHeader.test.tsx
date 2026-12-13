@@ -13,6 +13,8 @@ const mocks = vi.hoisted(() => ({
   setOptions: vi.fn(),
   nativeBar: vi.fn(),
   menu: vi.fn(),
+  restore: vi.fn(),
+  dismissed: [] as string[],
   details: vi.fn(),
   terminal: vi.fn(),
 }));
@@ -72,6 +74,9 @@ vi.mock("../../native/StackHeader", () => ({ useScreenOptionsWriter: () => mocks
 vi.mock("./magpieTheme", () => ({ useMagpieCanvasColor: () => mocks.canvas }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => mocks.insets }));
 vi.mock("./MagpieEmbedContext", () => ({ useMagpieEmbed: () => mocks.embed }));
+vi.mock("./useSideChatVisibility", () => ({
+  useSideChatVisibility: () => ({ dismissed: mocks.dismissed, restore: mocks.restore }),
+}));
 vi.mock("../layout/AdaptiveWorkspaceLayout", () => ({
   useAdaptiveWorkspaceLayout: () => ({
     togglePrimarySidebar: mocks.sidebar,
@@ -90,6 +95,7 @@ vi.mock("./ThreadGitControls", () => ({
 
 function setup(previous: "Home" | "Thread" | null, onReturnToThread?: () => void, cwd = false) {
   vi.clearAllMocks();
+  mocks.dismissed = [];
   mocks.embed.embeddedMode = "magpie-omni";
   mocks.insets = { top: 0, right: 0, bottom: 0, left: 0 };
   mocks.canvas = "#FFFFFF";
@@ -183,6 +189,17 @@ describe("Magpie thread navigation", () => {
     );
     act(() => menu.onPressAction({ nativeEvent: { event: "files-0" } }));
     expect(screen.props.onOpenFilesInspector).toHaveBeenCalledOnce();
+  });
+  it("only offers a way to restore hidden chats in the overflow menu after dismissal", () => {
+    using screen = setup(null);
+    const restore = expect.objectContaining({ id: "restore-side-chats", title: "Side chats" });
+    expect(mocks.menu.mock.lastCall![0].actions).not.toContainEqual(restore);
+    mocks.dismissed = ["side-a"];
+    screen.render();
+    const menu = mocks.menu.mock.lastCall![0];
+    expect(menu.actions).toContainEqual(restore);
+    act(() => menu.onPressAction({ nativeEvent: { event: "restore-side-chats" } }));
+    expect(mocks.restore).toHaveBeenCalledOnce();
   });
   it.each(["policy", "cwd"] as const)("disables the terminal for %s", (reason) => {
     using screen = setup(null, undefined, reason !== "cwd");

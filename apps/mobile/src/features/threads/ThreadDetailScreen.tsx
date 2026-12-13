@@ -1,5 +1,5 @@
 import { useMagpieCanvasColor } from "./magpieTheme";
-import { useMagpieEmbed } from "./MagpieEmbedContext";
+import { MagpiePaneBottomInsetContext, useMagpieEmbed } from "./MagpieEmbedContext";
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { useOpenThreadInspector } from "./thread-inspector-navigation";
@@ -84,6 +84,7 @@ import type { FollowUpBehavior } from "../../lib/followUpBehavior";
 import type { ActiveTurnComposerAction } from "@t3tools/client-runtime/state/composer-dispatch";
 import * as Haptics from "expo-haptics";
 import {
+  use,
   useCallback,
   useEffect,
   useEffectEvent,
@@ -557,8 +558,8 @@ function ThreadDetailBody(
   const [sendingWithKeyboard, setSendingWithKeyboard] = useState(false);
   if (sendingWithKeyboard && !isKeyboardVisible) setSendingWithKeyboard(false);
   const hasSidebarTabBar = useSidebarWorkspaceTabs() === "picker";
-  const composerBottomInset = useComposerBottomInset();
-  const composerKeyboardOffset = composerBottomInset;
+  const composerBottomInset = useComposerBottomInset(isKeyboardVisible);
+  const composerKeyboardOffset = composerBottomInset + use(MagpiePaneBottomInsetContext);
   const contentPresentationKind = props.contentPresentation.kind;
   const interruptThreadTurn = useAtomCommand(threadEnvironment.interruptTurn, {
     reportFailure: false,

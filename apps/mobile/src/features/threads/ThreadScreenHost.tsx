@@ -10,6 +10,7 @@ import {
 } from "react";
 import { View } from "react-native";
 
+import { useAppForeground } from "../../lib/appState";
 import { MagpieBottomInsetHandledContext, useMagpieEmbed } from "./MagpieEmbedContext";
 import { useMagpieCanvasColor } from "./magpieTheme";
 import { ScreenContent } from "../../components/ui/ScreenContent";
@@ -150,20 +151,20 @@ function ThreadScreenOutlet({ allowDetails }: { readonly allowDetails: boolean }
   const embed = useMagpieEmbed();
   const inheritedBottomInsetHandled = useContext(MagpieBottomInsetHandledContext);
   const hostKey = `${embed.hostId}:${embed.generation}`;
+  const foreground = useAppForeground();
+  const canMount = allowDetails && foreground;
+  const visible = canMount && content?.details?.visible === true;
   const [mountedDetailsHost, setMountedDetailsHost] = useState<string | null>(null);
-  if (allowDetails && content?.details?.visible && mountedDetailsHost !== hostKey)
-    setMountedDetailsHost(hostKey);
+  if (visible && mountedDetailsHost !== hostKey) setMountedDetailsHost(hostKey);
+  if (!visible && mountedDetailsHost && (!canMount || mountedDetailsHost !== hostKey))
+    setMountedDetailsHost(null);
   const screenProps = content && "props" in content ? content.props : null;
-  const detailsEnvironmentId = content?.details?.environmentId;
-  const detailsThreadId = content?.details?.threadId;
-  const canPrewarm = allowDetails && embed.embeddedMode === "magpie-omni" && screenProps !== null;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Warm the retained native surface only after the primary thread has had time to paint.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Release the idle WebView after a short window for reopening the card.
   useEffect(() => {
-    if (!canPrewarm || !detailsEnvironmentId || !detailsThreadId || mountedDetailsHost === hostKey)
-      return;
-    const timer = setTimeout(() => setMountedDetailsHost(hostKey), 50);
+    if (visible || !mountedDetailsHost) return;
+    const timer = setTimeout(() => setMountedDetailsHost(null), 30000);
     return () => clearTimeout(timer);
-  }, [canPrewarm, detailsEnvironmentId, detailsThreadId, hostKey, mountedDetailsHost]);
+  }, [visible, mountedDetailsHost]);
   if (content === null) return null;
   const fallback = "fallback" in content ? content.fallback : null;
   return (
@@ -177,7 +178,7 @@ function ThreadScreenOutlet({ allowDetails }: { readonly allowDetails: boolean }
         </ScreenContent>
       </MagpieBottomInsetHandledContext>
       {content.footer}
-      {allowDetails && content.details && mountedDetailsHost === hostKey ? (
+      {canMount && content.details && mountedDetailsHost === hostKey ? (
         <MagpieThreadDetailsWebView {...content.details} />
       ) : null}
       {content.overlay}

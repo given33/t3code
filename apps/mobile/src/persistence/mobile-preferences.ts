@@ -161,6 +161,7 @@ export interface Preferences {
   readonly connectOnboardingOptOutAccounts?: ReadonlyArray<string>;
   readonly collapsedProjectGroups?: readonly string[];
   readonly dismissedDatabaseStorageNotices?: readonly string[];
+  readonly dismissedSideChats?: Readonly<Record<string, readonly string[]>>;
   /** Per host, when the newest T3 Connect device this phone has announced first signed in. */
   readonly connectDevicesSeenThrough?: Readonly<Record<string, number>>;
   /** Hardware-keyboard Return behavior in the composer. */
@@ -258,6 +259,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     connectOnboardingOptOutAccounts?: ReadonlyArray<string>;
     collapsedProjectGroups?: readonly string[];
     dismissedDatabaseStorageNotices?: readonly string[];
+    dismissedSideChats?: Record<string, readonly string[]>;
     connectDevicesSeenThrough?: Readonly<Record<string, number>>;
     composerEnterBehavior?: ComposerEnterBehavior;
     followUpBehavior?: FollowUpBehavior;
@@ -372,6 +374,14 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   if (Array.isArray(parsed.dismissedDatabaseStorageNotices)) {
     preferences.dismissedDatabaseStorageNotices = parsed.dismissedDatabaseStorageNotices.filter(
       (value): value is string => typeof value === "string",
+    );
+  }
+  const dismissed = parsed.dismissedSideChats;
+  if (dismissed && typeof dismissed === "object" && !Array.isArray(dismissed)) {
+    preferences.dismissedSideChats = Object.fromEntries(
+      Object.entries(dismissed).filter(
+        ([, ids]) => Array.isArray(ids) && ids.every((id) => typeof id === "string"),
+      ),
     );
   }
   if (

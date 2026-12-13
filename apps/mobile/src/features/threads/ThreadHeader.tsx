@@ -9,6 +9,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { Menu } from "../../components/ui/Menu";
+import { useSideChatVisibility } from "./useSideChatVisibility";
 import type { MenuAction } from "@react-native-menu/menu";
 import type { AppBarMenuItem } from "../../components/ui/AppBar.types";
 import { useGT, useMessages } from "gt-react-native";
@@ -49,6 +50,10 @@ export function ThreadHeader(props: {
   const { panes } = useWorkspacePaneState();
   const gitMenu = useThreadGitMenuDefinition(props.gitControls);
   const terminalMenu = threadTerminalMenu(props.gitControls, m);
+  const sideChats = useSideChatVisibility(
+    props.gitControls.environmentId,
+    props.gitControls.threadId,
+  );
   const filesVisible = props.inspectorMode === "files" && panes.auxiliaryPaneVisible;
   const actions: AppBarAction[] = props.hasThreadCwd
     ? [
@@ -65,6 +70,21 @@ export function ThreadHeader(props: {
   const menus = [gitMenu, embed.permissions?.terminal === false ? null : terminalMenu].filter(
     (menu): menu is AppBarMenu => menu !== null,
   );
+  if (sideChats.dismissed?.length) {
+    const title = gt("Side chats");
+    menus.push({
+      title,
+      icon: "bubble.left.and.bubble.right",
+      items: [
+        {
+          id: "restore-side-chats",
+          title,
+          icon: "bubble.left.and.bubble.right",
+          onPress: sideChats.restore,
+        },
+      ],
+    });
+  }
 
   if (embed.embeddedMode === "magpie-omni") {
     const leafActions = new Map<string, () => void>();

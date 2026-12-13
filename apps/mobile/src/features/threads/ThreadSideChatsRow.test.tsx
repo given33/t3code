@@ -4,9 +4,27 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 const harness = vi.hoisted(() => ({
   chats: [{ id: "side-a", title: "Side A", hasPendingApprovals: true }],
+  preferences: {} as import("../../persistence/mobile-preferences").Preferences,
   open: vi.fn(),
   remove: vi.fn(),
   menus: [] as Record<string, unknown>[],
+}));
+vi.mock("../../state/preferences", () => ({
+  mobilePreferencesAtom: {},
+  saveMobilePreferences: {},
+}));
+vi.mock("@effect/atom-react", async () => {
+  const { AsyncResult } = await import("effect/reactivity");
+  return {
+    useAtomValue: (_atom: unknown, select: (value: unknown) => unknown) =>
+      select(AsyncResult.success(harness.preferences)),
+  };
+});
+vi.mock("../../state/use-atom-command", () => ({
+  useAtomCommand:
+    () => (update: { transform: (current: typeof harness.preferences) => object }) => {
+      harness.preferences = { ...harness.preferences, ...update.transform(harness.preferences) };
+    },
 }));
 vi.mock("../../state/entities", () => ({ useSideChats: () => harness.chats }));
 vi.mock("./useOpenLinkedThread", () => ({ useOpenLinkedThread: () => harness.open }));
@@ -53,11 +71,17 @@ vi.mock("react-native", () => ({
   ),
 }));
 import { ThreadSideChatsRow } from "./ThreadSideChatsRow";
+import { useSideChatVisibility } from "./useSideChatVisibility";
+function RestoreButton() {
+  const { restore } = useSideChatVisibility("env", "parent");
+  return <button onClick={restore}>Restore</button>;
+}
 let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   harness.chats = [{ id: "side-a", title: "Side A", hasPendingApprovals: true }];
+  harness.preferences = {};
   harness.menus = [];
   harness.open.mockClear();
   harness.remove.mockClear();
@@ -65,11 +89,11 @@ beforeEach(() => {
   root = createRoot(container);
 });
 afterEach(() => act(() => root.unmount()));
-function render(thread = "parent") {
+function render(thread = "parent", environment = "env") {
   act(() =>
     root.render(
       <ThreadSideChatsRow
-        environmentId={EnvironmentId.make("env")}
+        environmentId={EnvironmentId.make(environment)}
         threadId={ThreadId.make(thread)}
       />,
     ),
@@ -77,6 +101,7 @@ function render(thread = "parent") {
 }
 function close() {
   act(() => container.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click());
+  render();
 }
 describe("side chat row", () => {
   it("uses the thread canvas, opens chats, and confirms deletion from long press and accessibility", () => {
@@ -101,7 +126,7 @@ describe("side chat row", () => {
     expect(harness.remove).toHaveBeenCalledTimes(2);
     expect(harness.remove).toHaveBeenLastCalledWith(harness.chats[0]);
   });
-  it("stays dismissed across updates, but reopens for a new side chat or a different thread", () => {
+  it("remembers closed chats per environment and parent across navigation and remounts", () => {
     render();
     close();
     expect(container.textContent).toBe("");
@@ -113,10 +138,24 @@ describe("side chat row", () => {
     harness.chats.push({ id: "side-b", title: "Side B", hasPendingApprovals: false });
     render();
     expect(container.textContent).toContain("Side B");
+    expect(container.textContent).not.toContain("Updated title");
     close();
     render("other");
     expect(container.textContent).toContain("Side B");
-    render("parent");
+    render("parent", "another-env");
     expect(container.textContent).toContain("Side B");
+    render("parent");
+    expect(container.textContent).toBe("");
+    act(() => root.render(null));
+    harness.chats = [];
+    render();
+    harness.chats = [{ id: "side-a", title: "Restored", hasPendingApprovals: false }];
+    render();
+    expect(container.textContent).toBe("");
+    expect(harness.remove).not.toHaveBeenCalled();
+    act(() => root.render(<RestoreButton />));
+    act(() => container.querySelector("button")!.click());
+    render();
+    expect(container.textContent).toContain("Restored");
   });
 });

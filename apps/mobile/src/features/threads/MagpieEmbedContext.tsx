@@ -30,6 +30,7 @@ export interface MagpieEmbedConfig {
 }
 
 export const MagpieBottomInsetHandledContext = createContext(false);
+export const MagpiePaneBottomInsetContext = createContext(0);
 
 const standalone: MagpieEmbedConfig = { embeddedMode: "standalone", bottomTabInset: 0 };
 const MagpieEmbedContext = createContext<MagpieEmbedConfig>(standalone);

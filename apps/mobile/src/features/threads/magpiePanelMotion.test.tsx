@@ -25,6 +25,7 @@ vi.mock("react-native", () => ({
   Animated: {
     Value: class {
       constructor(readonly value: number) {}
+      setValue() {}
       stopAnimation = native.stop;
     },
     spring: (...args: unknown[]) => {
@@ -76,11 +77,25 @@ it("uses the zero-overshoot spring on enter and exit and retains the panel until
     useNativeDriver: true,
   });
   act(() => root.render(<Panel visible={false} />));
-  await act(async () => native.resolve?.(false));
   expect(motion.presented).toBe(true);
   expect(native.spring.mock.lastCall?.[1]).toMatchObject({ toValue: 320 });
   act(() => native.callbacks.at(-1)?.({ finished: true }));
   expect(motion.presented).toBe(false);
+});
+it("skips idle transitions and starts the drawer synchronously with the cached preference", async () => {
+  act(() => root.render(<Panel visible={false} />));
+  const query = native.resolve;
+  await act(async () => query?.(false));
+  expect(native.spring).not.toHaveBeenCalled();
+  expect(native.timing).not.toHaveBeenCalled();
+  act(() => root.render(<Panel visible />));
+  expect(native.resolve).toBe(query);
+  expect(native.spring).toHaveBeenCalledOnce();
+  act(() => root.render(<Panel visible={false} />));
+  const stale = native.callbacks.at(-1)!;
+  act(() => root.render(<Panel visible />));
+  act(() => stale({ finished: true }));
+  expect(motion.presented).toBe(true);
 });
 it("finishes an in-flight close immediately when Reduce Motion turns on and ignores stale callbacks", async () => {
   await act(async () => root.render(<Panel visible />));

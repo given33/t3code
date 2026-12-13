@@ -13,7 +13,7 @@ import {
 } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
-import { KeyboardProvider } from "react-native-keyboard-controller";
+import { KeyboardProvider, useKeyboardState } from "react-native-keyboard-controller";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { NativeLayoutMetricsProvider } from "./native/native-layout-metrics";
 import { CloudAuthProvider } from "./features/cloud/CloudAuthProvider.magpie";
@@ -199,21 +199,23 @@ function MagpieSessionsApp(props: MagpieHostInitialProps) {
       current = null;
     };
   }, []);
-  const propBottomTabInset =
+  const measuredBottomInset =
     typeof props.bottomTabInset === "number" &&
     Number.isFinite(props.bottomTabInset) &&
-    props.bottomTabInset >= 0
+    (props.bottomTabInset > 0 || (props.bottomTabInset === 0 && active?.host.bottomTabInset === 0))
       ? props.bottomTabInset
-      : undefined;
+      : (active?.host.bottomTabInset ?? 0);
+  const keyboardVisible = useKeyboardState((state) => state.isVisible);
+  const [layout, setLayout] = useState({ session: active, inset: measuredBottomInset });
+  const freezeInset = keyboardVisible && layout.session === active;
+  const bottomTabInset = freezeInset ? layout.inset : measuredBottomInset;
+  if (layout.session !== active || layout.inset !== bottomTabInset) {
+    setLayout({ session: active, inset: bottomTabInset });
+  }
   const propColorScheme =
     props.colorScheme === "light" || props.colorScheme === "dark" ? props.colorScheme : undefined;
   const effectiveHost = useMemo(() => {
     if (!active) return null;
-    const bottomTabInset =
-      propBottomTabInset !== undefined &&
-      (propBottomTabInset > 0 || active.host.bottomTabInset === 0)
-        ? propBottomTabInset
-        : active.host.bottomTabInset;
     const colorScheme = propColorScheme ?? active.host.colorScheme;
     if (bottomTabInset === active.host.bottomTabInset && colorScheme === active.host.colorScheme) {
       return active.host;
@@ -223,7 +225,7 @@ function MagpieSessionsApp(props: MagpieHostInitialProps) {
       bottomTabInset,
       ...(colorScheme ? { colorScheme } : {}),
     });
-  }, [active, propBottomTabInset, propColorScheme]);
+  }, [active, bottomTabInset, propColorScheme]);
   const Sessions = integration?.Sessions;
   const Provider = integration?.Provider;
   const sessions =
@@ -242,7 +244,7 @@ function MagpieSessionsApp(props: MagpieHostInitialProps) {
       key={active ? JSON.stringify([active.host.hostId, active.host.generation]) : "disconnected"}
     >
       <GestureHandlerRootView style={styles.fill}>
-        <KeyboardProvider>
+        <KeyboardProvider statusBarTranslucent>
           <View testID="magpie-sessions-frame" style={styles.fill}>
             <SafeAreaProvider>
               <NativeLayoutMetricsProvider>

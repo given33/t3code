@@ -6,7 +6,10 @@ import type {
   MagpieHostInitialProps,
   MagpieOmniBridge,
 } from "./native/magpieBridge";
-const native = vi.hoisted(() => ({ bridge: null as MagpieOmniBridge | null }));
+const native = vi.hoisted(() => ({
+  bridge: null as MagpieOmniBridge | null,
+  keyboardVisible: false,
+}));
 vi.mock("./native/magpieBridge", () => ({ getMagpieOmniBridge: () => native.bridge }));
 vi.mock("../global.css", () => ({}));
 vi.mock("gt-react-native", () => {
@@ -59,6 +62,8 @@ vi.mock("react-native-gesture-handler", () => ({
 }));
 vi.mock("react-native-keyboard-controller", () => ({
   KeyboardProvider: ({ children }: { children?: ReactNode }) => children,
+  useKeyboardState: (select: (state: { isVisible: boolean }) => boolean) =>
+    select({ isVisible: native.keyboardVisible }),
 }));
 vi.mock("react-native-safe-area-context", () => ({
   SafeAreaProvider: ({ children }: { children?: ReactNode }) => children,
@@ -136,6 +141,7 @@ function harness() {
 }
 let root: Root, element: HTMLDivElement;
 beforeEach(() => {
+  native.keyboardVisible = false;
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   element = document.createElement("div");
   document.body.append(element);
@@ -300,6 +306,18 @@ describe("Magpie embedded root host gate", () => {
       root.render(<MagpieSessionsRoot {...host} bottomTabInset={83} colorScheme="dark" />),
     );
     expect(element.textContent).toContain("inset=83|scheme=dark|host=host");
+    native.keyboardVisible = true;
+    for (const bottomTabInset of [0, 34, 274, 85]) {
+      await act(async () =>
+        root.render(
+          <MagpieSessionsRoot {...host} bottomTabInset={bottomTabInset} colorScheme="dark" />,
+        ),
+      );
+      expect(element.textContent).toContain("inset=83|scheme=dark|host=host");
+    }
+    native.keyboardVisible = false;
+    await act(async () => root.render(<MagpieSessionsRoot {...host} bottomTabInset={85} />));
+    expect(element.textContent).toContain("inset=85|scheme=none|host=host");
     expect(element.textContent).toContain("same");
     expect(createSession).toHaveBeenCalledOnce();
     expect(createSession.mock.results[0]?.value?.dispose).not.toHaveBeenCalled();

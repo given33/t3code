@@ -21,7 +21,7 @@ const child = (id: string | null, time: number, status: "running" | "completed" 
   status,
 });
 
-it("prewarms every child, deduplicates and reconciles warm atoms, then releases every hold on parent changes and unmount", () => {
+it("staggers active and recent children, deduplicates and releases holds on blur, parent change and unmount", () => {
   vi.clearAllMocks();
   vi.useFakeTimers();
   using _timers = { [Symbol.dispose]: () => vi.useRealTimers() };
@@ -51,24 +51,27 @@ it("prewarms every child, deduplicates and reconciles warm atoms, then releases 
     act(() => root.render(<Harness {...props} {...updates} />));
   render();
   expect(mocks.mount).not.toHaveBeenCalled();
-  act(() => vi.advanceTimersByTime(0));
+  act(() => vi.advanceTimersByTime(200));
+  expect(mocks.mount).toHaveBeenCalledExactlyOnceWith("env:active");
+  act(() => vi.advanceTimersByTime(240));
   expect(mocks.mount.mock.calls.map(([atom]) => atom)).toEqual([
     "env:active",
-    ...Array.from({ length: 10 }, (_, i) => "env:child-" + i),
+    "env:child-9",
+    "env:child-8",
   ]);
   render({ subagents: [...props.subagents] });
-  expect(mocks.mount).toHaveBeenCalledTimes(11);
+  expect(mocks.mount).toHaveBeenCalledTimes(3);
   expect(releases.every((release) => release.mock.calls.length === 0)).toBe(true);
   render({ subagents: [child("child-9", 20), child("new", 21)] });
   act(() => vi.advanceTimersByTime(250));
-  expect(mocks.mount).toHaveBeenCalledTimes(12);
-  expect(releases.filter((release) => release.mock.calls.length === 1)).toHaveLength(10);
+  expect(mocks.mount).toHaveBeenCalledTimes(4);
+  expect(releases.filter((release) => release.mock.calls.length === 1)).toHaveLength(2);
   render({
     environmentId: EnvironmentId.make("other"),
     parentThreadId: ThreadId.make("other-parent"),
     subagents: [child("new", 1)],
   });
-  expect(releases.slice(0, 12).every((release) => release.mock.calls.length === 1)).toBe(true);
+  expect(releases.every((release) => release.mock.calls.length === 1)).toBe(true);
   act(() => vi.advanceTimersByTime(250));
   expect(mocks.mount).toHaveBeenLastCalledWith("other:new");
   render({ enabled: false });
@@ -110,7 +113,7 @@ it("also prewarms workflow members when the coordinator has no child thread", ()
         />,
       ),
     );
-    act(() => vi.advanceTimersByTime(0));
+    act(() => vi.advanceTimersByTime(200));
     expect(mocks.mount).toHaveBeenCalledExactlyOnceWith("env:member");
   } finally {
     act(() => root.unmount());

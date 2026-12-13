@@ -94,9 +94,19 @@ vi.mock("./thread-preview-route", () => ({
     children: (route: unknown) => ReactNode;
   }) => children({ params: { threadId } }),
 }));
-import { MagpieBottomInsetHandledContext } from "./MagpieEmbedContext";
+import {
+  MagpieBottomInsetHandledContext,
+  MagpiePaneBottomInsetContext,
+} from "./MagpieEmbedContext";
 function PreviewBody({ id }: { id: string }) {
-  return <div data-inset-handled={String(use(MagpieBottomInsetHandledContext))}>{id}</div>;
+  return (
+    <div
+      data-inset-handled={String(use(MagpieBottomInsetHandledContext))}
+      data-pane-inset={use(MagpiePaneBottomInsetContext)}
+    >
+      {id}
+    </div>
+  );
 }
 import * as DateTime from "effect/DateTime";
 const agent = (id: string, title: string) => ({
@@ -138,6 +148,7 @@ describe("Magpie subagent side pane", () => {
       expect(body.style.minHeight).toBe("0px");
       expect(body.style.opacity).toBe("");
       expect(body.textContent).toBe("child-a");
+      expect(body.querySelector("[data-pane-inset]")?.getAttribute("data-pane-inset")).toBe("96");
       expect(body.querySelector("[data-inset-handled]")?.getAttribute("data-inset-handled")).toBe(
         "true",
       );

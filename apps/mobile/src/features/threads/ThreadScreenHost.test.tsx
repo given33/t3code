@@ -10,9 +10,11 @@ const screen = vi.hoisted(() => ({
   renders: 0,
   bottomHandled: false,
   details: vi.fn(),
+  foreground: true,
   props: null as null | Record<string, unknown>,
 }));
 
+vi.mock("../../lib/appState", () => ({ useAppForeground: () => screen.foreground }));
 vi.mock("./MagpieThreadDetailsWebView", () => ({
   MagpieThreadDetailsWebView: (props: unknown) => {
     screen.details(props);
@@ -212,7 +214,7 @@ it("retains the lazy details surface across a covered thread loading fallback", 
   }
 });
 
-it("prewarms hidden details at idle, opens immediately on demand, and cancels on fallback", () => {
+it("mounts details on demand, reuses quick reopens and releases the idle or background WebView", () => {
   vi.useFakeTimers();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   using _cleanup = {
@@ -221,7 +223,8 @@ it("prewarms hidden details at idle, opens immediately on demand, and cancels on
       vi.unstubAllGlobals();
     },
   };
-  const root = createRoot(document.createElement("div"));
+  const container = document.createElement("div");
+  const root = createRoot(container);
   using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
   const details = { environmentId: "env", threadId: "a", visible: false, onClose: vi.fn() };
   const draw = (visible: boolean, fallback = false, generation = 1) =>
@@ -247,10 +250,25 @@ it("prewarms hidden details at idle, opens immediately on demand, and cancels on
     );
   screen.details.mockClear();
   draw(false);
-  act(() => vi.advanceTimersByTime(49));
+  act(() => vi.advanceTimersByTime(60000));
   expect(screen.details).not.toHaveBeenCalled();
-  act(() => vi.advanceTimersByTime(1));
+  draw(true);
+  const initial = container.querySelector("aside");
+  expect(initial).not.toBeNull();
+  draw(false);
   expect(screen.details).toHaveBeenLastCalledWith(details);
+  act(() => vi.advanceTimersByTime(29000));
+  draw(true);
+  act(() => vi.advanceTimersByTime(5000));
+  expect(container.querySelector("aside")).toBe(initial);
+  draw(false);
+  act(() => vi.advanceTimersByTime(30000));
+  expect(container.querySelector("aside")).toBeNull();
+  draw(true);
+  screen.foreground = false;
+  draw(false);
+  expect(container.querySelector("aside")).toBeNull();
+  screen.foreground = true;
   screen.details.mockClear();
   draw(false, false, 2);
   act(() => vi.advanceTimersByTime(100));

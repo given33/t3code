@@ -49,9 +49,9 @@ let actual: {
   chrome: ReturnType<typeof useComposerChrome>;
   editor: ReturnType<typeof useCompactComposerEditor>;
 };
-function Harness() {
+function Harness({ keyboardVisible }: { keyboardVisible: boolean }) {
   const value = {
-    bottom: useComposerBottomInset(),
+    bottom: useComposerBottomInset(keyboardVisible),
     chrome: useComposerChrome(),
     editor: useCompactComposerEditor({ fontSize: 16, lineHeight: 26 }, "", false),
   };
@@ -60,7 +60,7 @@ function Harness() {
   });
   return null;
 }
-async function render(handled = false, embedded = true) {
+async function render(handled = false, embedded = true, keyboardVisible = false) {
   await act(async () =>
     root.render(
       <MagpieEmbedProvider
@@ -70,7 +70,7 @@ async function render(handled = false, embedded = true) {
         }}
       >
         <MagpieBottomInsetHandledContext value={handled}>
-          <Harness />
+          <Harness keyboardVisible={keyboardVisible} />
         </MagpieBottomInsetHandledContext>
       </MagpieEmbedProvider>,
     ),
@@ -94,6 +94,17 @@ it("uses the host measurement once instead of adding the home indicator or stale
   mocks.host = 0;
   await render();
   expect(actual.bottom).toBe(34);
+});
+it("keeps the same sticky view and list offset through transient UIKit bar measurements", async () => {
+  for (const inset of [0, 36, 300, 74]) {
+    mocks.host = inset;
+    await render(false, true, true);
+    expect(actual.bottom).toBe(80);
+  }
+  await render(true, true, true);
+  expect(actual.bottom).toBe(2);
+  await render();
+  expect(actual.bottom).toBe(74);
 });
 it("keeps the two-row editor expanded and uses a 16pt corner even on iPad", () => {
   expect(actual.chrome).toMatchObject({

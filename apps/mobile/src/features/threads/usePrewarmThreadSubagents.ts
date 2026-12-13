@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef } from "react";
+import * as DateTime from "effect/DateTime";
 import { type EnvironmentId, type OrchestrationV2Subagent, ThreadId } from "@t3tools/contracts";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { environmentThreads } from "../../state/threads";
@@ -13,19 +14,32 @@ export function usePrewarmThreadSubagents(props: {
   readonly enabled: boolean;
   readonly deferMs?: number;
 }) {
-  const { environmentId, parentThreadId, subagents, enabled, deferMs = 0 } = props;
+  const { environmentId, parentThreadId, subagents, enabled, deferMs = 200 } = props;
   const targets = useMemo(() => {
     if (!enabled || environmentId === null || parentThreadId === null) return "[]";
-    return JSON.stringify([
-      ...new Set(
-        subagents
-          .flatMap((agent) => [
-            agent.childThreadId,
-            ...(agent.workflow?.agents.map((member) => member.childThreadId) ?? []),
-          ])
-          .filter((id): id is NonNullable<typeof id> => id != null && id !== parentThreadId),
-      ),
-    ]);
+    const recent: { id: ThreadId; active: boolean; updated: number }[] = [];
+    const consider = (id: ThreadId | null | undefined, status: string, updated: number) => {
+      if (!id || id === parentThreadId) return;
+      const active = status === "running" || status === "pending" || status === "waiting";
+      const position = recent.findIndex((other) =>
+        other.active === active ? updated > other.updated : active,
+      );
+      const duplicate = recent.findIndex((other) => other.id === id);
+      if (duplicate !== -1) {
+        if (position === -1 || position > duplicate) return;
+        recent.splice(duplicate, 1);
+      }
+      recent.splice(position === -1 ? recent.length : position, 0, { id, active, updated });
+      if (recent.length > 3) recent.pop();
+    };
+    for (const agent of subagents) {
+      const updated = DateTime.toEpochMillis(agent.updatedAt);
+      consider(agent.childThreadId, agent.status, updated);
+      for (const member of agent.workflow?.agents ?? []) {
+        consider(member.childThreadId, member.state, updated);
+      }
+    }
+    return JSON.stringify(recent.map((agent) => agent.id));
   }, [enabled, environmentId, parentThreadId, subagents]);
   const parentKey = JSON.stringify([environmentId, parentThreadId]);
   const mounted = useRef({ parentKey: "", holds: new Map<string, () => void>() });
@@ -55,13 +69,16 @@ export function usePrewarmThreadSubagents(props: {
     }
     if (environmentId === null) return;
     const pending = [...wanted].filter((id) => !holds.has(id));
-    const timers = pending.map((id) =>
-      setTimeout(() => {
-        holds.set(
-          id,
-          appAtomRegistry.mount(environmentThreads.stateAtom(environmentId, ThreadId.make(id))),
-        );
-      }, deferMs),
+    const timers = pending.map((id, position) =>
+      setTimeout(
+        () => {
+          holds.set(
+            id,
+            appAtomRegistry.mount(environmentThreads.stateAtom(environmentId, ThreadId.make(id))),
+          );
+        },
+        deferMs + position * 120,
+      ),
     );
     return () => {
       for (const timer of timers) clearTimeout(timer);

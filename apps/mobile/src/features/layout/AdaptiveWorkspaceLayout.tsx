@@ -35,7 +35,9 @@ import {
   useNavigation,
 } from "@react-navigation/native";
 import {
+  Activity,
   use,
+  useCallback,
   useEffect,
   useEffectEvent,
   useLayoutEffect,
@@ -290,6 +292,7 @@ function AdaptiveWorkspaceLayoutContent(
   const embedded = embed.embeddedMode === "magpie-omni";
   const { themeAppearance } = useAppearancePreferences();
   const [magpieDrawerOpen, setMagpieDrawerOpen] = useState(false);
+  const closeMagpieDrawer = useCallback(() => setMagpieDrawerOpen(false), []);
   const [magpieDrawerTab, setMagpieDrawerTab] = useState<WorkspaceTab | "settings">("threads");
   const floatingTabsEnabled = useAndroidFloatingTabs();
   const projectGroupingMode = props.projectGroupingMode;
@@ -1043,18 +1046,31 @@ function AdaptiveWorkspaceLayoutContent(
       content={workspaceInspector?.content}
     />
   );
-  const drawerMotion = useMagpiePanelMotion(
-    compactMagpie && magpieDrawerOpen,
-    -Math.min(viewportWidth * 0.86, 356),
+  const drawerWidth = Math.min(viewportWidth * 0.86, 356);
+  const drawerMotion = useMagpiePanelMotion(compactMagpie && magpieDrawerOpen, -drawerWidth);
+  const drawerOffset = drawerMotion.offset;
+  const backdropOpacity = useMemo(
+    () =>
+      drawerOffset.interpolate({
+        inputRange: [-Math.max(1, drawerWidth), 0],
+        outputRange: [0, 1],
+        extrapolate: "clamp",
+      }),
+    [drawerOffset, drawerWidth],
   );
-  const magpieDrawer =
-    compactMagpie && drawerMotion.presented ? (
-      <View style={{ position: "absolute", inset: 0, zIndex: 100, elevation: 30 }}>
-        <Pressable
-          accessibilityLabel={gt("Close sidebar")}
-          onPress={() => setMagpieDrawerOpen(false)}
-          style={{ position: "absolute", inset: 0, backgroundColor: "rgba(0,0,0,0.18)" }}
-        />
+  const magpieDrawer = compactMagpie ? (
+    <Activity mode={drawerMotion.presented ? "visible" : "hidden"}>
+      <View
+        pointerEvents={magpieDrawerOpen ? "auto" : "none"}
+        style={{ position: "absolute", inset: 0, zIndex: 100, elevation: 30 }}
+      >
+        <NativeAnimated.View style={{ position: "absolute", inset: 0, opacity: backdropOpacity }}>
+          <Pressable
+            accessibilityLabel={gt("Close sidebar")}
+            onPress={closeMagpieDrawer}
+            style={{ flex: 1, backgroundColor: "rgba(0,0,0,0.18)" }}
+          />
+        </NativeAnimated.View>
         <NativeAnimated.View
           accessibilityViewIsModal
           className="border-drawer-border bg-drawer"
@@ -1062,7 +1078,7 @@ function AdaptiveWorkspaceLayoutContent(
             position: "absolute",
             ...drawerGeometry,
             transform: [{ translateX: drawerMotion.offset }],
-            width: Math.min(viewportWidth * 0.86, 356),
+            width: drawerWidth,
             bottom: Math.max(drawerGeometry.bottom, embed.bottomTabInset + 10),
             boxShadow: [
               {
@@ -1077,17 +1093,15 @@ function AdaptiveWorkspaceLayoutContent(
         >
           <View style={{ flex: 1, overflow: "hidden", borderRadius: 14 }}>
             <PaneContext value="sidebar">
-              <MagpieWorkspaceDrawerScope
-                initialTab={magpieDrawerTab}
-                onClose={() => setMagpieDrawerOpen(false)}
-              >
+              <MagpieWorkspaceDrawerScope initialTab={magpieDrawerTab} onClose={closeMagpieDrawer}>
                 <WorkspaceRootScreen />
               </MagpieWorkspaceDrawerScope>
             </PaneContext>
           </View>
         </NativeAnimated.View>
       </View>
-    ) : null;
+    </Activity>
+  ) : null;
   if (nativeWorkspace) {
     return (
       <HomeListOptionsProvider

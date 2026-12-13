@@ -1,6 +1,5 @@
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { T, useGT } from "gt-react-native";
-import { useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
@@ -8,6 +7,7 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { Menu } from "../../components/ui/Menu";
 import { cn } from "../../lib/cn";
 import { useSideChats } from "../../state/entities";
+import { useSideChatVisibility } from "./useSideChatVisibility";
 import { useThreadListActions } from "../home/useThreadListActions";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 
@@ -19,21 +19,16 @@ export function ThreadSideChatsRow(props: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
 }) {
-  const sideChats = useSideChats({ environmentId: props.environmentId, threadId: props.threadId });
+  const chats = useSideChats({ environmentId: props.environmentId, threadId: props.threadId });
+  const { dismissed, dismiss } = useSideChatVisibility(props.environmentId, props.threadId);
   const openLinkedThread = useOpenLinkedThread();
   const { confirmDeleteThread } = useThreadListActions();
   const gt = useGT();
-  const threadKey = JSON.stringify([props.environmentId, props.threadId]);
-  const [dismissed, setDismissed] = useState<{
-    readonly threadKey: string;
-    readonly ids: readonly string[];
-  } | null>(null);
-  const hidden =
-    dismissed?.threadKey === threadKey &&
-    sideChats.every((chat) => dismissed.ids.includes(chat.id));
-  // A thread switch or a newly added side chat starts a fresh dismissal lifetime.
-  if (dismissed && !hidden) setDismissed(null);
-  if (sideChats.length === 0 || hidden) return null;
+  if (!chats.length || dismissed === null) return null;
+  const hidden = new Set(dismissed);
+  const sideChats = chats.filter((chat) => !hidden.has(chat.id));
+  if (!sideChats.length) return null;
+  const close = () => dismiss(sideChats.map((chat) => chat.id));
   return (
     <View className="flex-row items-center gap-2 bg-thread-canvas py-2 pl-4">
       <SymbolView
@@ -112,7 +107,7 @@ export function ThreadSideChatsRow(props: {
         accessibilityLabel={gt("Close")}
         hitSlop={8}
         className="mr-2 h-8 w-8 items-center justify-center rounded-full"
-        onPress={() => setDismissed({ threadKey, ids: sideChats.map((chat) => chat.id) })}
+        onPress={close}
       >
         <SymbolView name="xmark" size={14} tintColorClassName="accent-foreground-muted" />
       </Pressable>

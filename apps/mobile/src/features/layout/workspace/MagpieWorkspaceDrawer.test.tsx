@@ -500,7 +500,18 @@ describe("embedded drawer row density and navigation", () => {
     expect(updated.routes[0]!.key).toBe(initial.routes[0]!.key);
     expect(updated.routes[0]!.params).toMatchObject({ threadId: "warm" });
     const draft = router.getRehydratedState(
-      { stale: true, routes: [{ name: "Thread", params: { draft: { requestId: "draft" } } }] },
+      {
+        stale: true,
+        routes: [
+          {
+            name: "Thread",
+            params: {
+              draft: { requestId: "draft" },
+              inspector: { type: "thread", environmentId: "env", threadId: "previous-child" },
+            },
+          },
+        ],
+      },
       options,
     );
     const live = router.getStateForAction(
@@ -514,6 +525,7 @@ describe("embedded drawer row density and navigation", () => {
     )!;
     expect(live.routes[0]!.params).toMatchObject({
       draft: undefined,
+      inspector: undefined,
       environmentId: "env",
       threadId: "live",
     });

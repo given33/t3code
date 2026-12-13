@@ -40,6 +40,7 @@ export function magpieWorkspaceDetailAction(
         environmentId: undefined,
         threadId: undefined,
         draft: undefined,
+        inspector: undefined,
         ...detail.params,
       }),
       source: topRouteKey,

@@ -61,9 +61,13 @@ export function subscribeReduceMotion(onChange: Listener): () => void {
     // observation, and drop a seed that resolves after observation stopped.
     void AccessibilityInfo.isReduceMotionEnabled().then(
       (enabled) => {
-        if (reduceMotionSubscription === subscription) setReduceMotionEnabled(enabled);
+        if (reduceMotionSubscription === subscription && reduceMotionEnabled === null)
+          setReduceMotionEnabled(enabled);
       },
-      () => undefined,
+      () => {
+        if (reduceMotionSubscription === subscription && reduceMotionEnabled === null)
+          setReduceMotionEnabled(true);
+      },
     );
   }
   return () => {
@@ -80,6 +84,10 @@ export function subscribeReduceMotion(onChange: Listener): () => void {
 
 export function readReduceMotionEnabled(): boolean {
   return reduceMotionEnabled ?? true;
+}
+
+export function readReduceMotionPreference(): boolean | null {
+  return reduceMotionEnabled;
 }
 
 export function useReduceMotionEnabled(): boolean {
