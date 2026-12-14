@@ -36,6 +36,10 @@ const replacements = new Map(
       "src/features/connection/ConnectionsNewRouteScreen.magpie.tsx",
     ],
     [
+      "src/features/connection/WelcomeRouteScreen",
+      "src/features/connection/WelcomeRouteScreen.magpie.tsx",
+    ],
+    [
       "src/features/diagnostics/SettingsDiagnosticsRouteScreen",
       "src/features/diagnostics/SettingsDiagnosticsRouteScreen.magpie.tsx",
     ],

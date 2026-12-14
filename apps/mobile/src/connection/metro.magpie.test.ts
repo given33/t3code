@@ -145,6 +145,7 @@ const isolated = [
   "features/cloud/ConnectOnboardingRouteScreen",
   "features/connection/CloudEnvironmentRows",
   "features/connection/ConnectionsNewRouteScreen",
+  "features/connection/WelcomeRouteScreen",
   "features/settings/SettingsRouteScreen",
   "features/settings/SettingsAuthRouteScreen",
   "features/settings/SettingsNotificationsRouteScreen",
