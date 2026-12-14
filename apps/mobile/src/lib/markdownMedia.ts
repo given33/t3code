@@ -7,6 +7,8 @@ import {
   mediaMimeTypeFromExtension,
 } from "@t3tools/shared/mediaPreview";
 import { splitFilePathPosition } from "@t3tools/shared/fileLinks";
+import { hostPreviewMimeTypeFromExtension } from "@t3tools/shared/filePreview";
+import { isNetworkPath } from "@t3tools/shared/path";
 import { parseMarkdownFileLink } from "@t3tools/shared/markdownLinks";
 import {
   mediaFileReference,
@@ -54,6 +56,7 @@ export function resolveMarkdownMediaPreview(
   if (classified._tag !== "Blocked") {
     const path =
       classified._tag === "Direct" ? classified.uri : splitFilePathPosition(classified.path).path;
+    if (classified._tag === "WorkspaceFile" && isNetworkPath(path)) return null;
     const reference =
       classified._tag === "Direct"
         ? mediaUrlReference(path)
@@ -79,7 +82,8 @@ export function resolveMarkdownMediaPreview(
             : "document";
       const mimeType =
         audioMimeType ??
-        (kind === "file" ? "text/plain" : DOCUMENT_MIME_TYPES[extension]) ??
+        DOCUMENT_MIME_TYPES[extension] ??
+        hostPreviewMimeTypeFromExtension(extension) ??
         "application/octet-stream";
       const common = {
         kind: kind === "pdf" ? ("pdf" as const) : ("document" as const),
@@ -103,10 +107,19 @@ export function resolveMarkdownMediaPreview(
         };
       }
       if (input.captured) return null;
+      const disposition =
+        kind === "file" || !hostPreviewMimeTypeFromExtension(extension)
+          ? { disposition: "attachment" as const }
+          : {};
       const resource = input.threadId
-        ? { _tag: "media-file" as const, threadId: input.threadId, path }
+        ? { _tag: "media-file" as const, threadId: input.threadId, path, ...disposition }
         : input.workspaceRoot
-          ? { _tag: "draft-workspace-file" as const, cwd: input.workspaceRoot, path }
+          ? {
+              _tag: "draft-workspace-file" as const,
+              cwd: input.workspaceRoot,
+              path,
+              ...disposition,
+            }
           : null;
       if (!resource) return null;
       return {

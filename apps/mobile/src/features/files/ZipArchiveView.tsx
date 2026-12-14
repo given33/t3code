@@ -366,6 +366,7 @@ function ZipArchiveHeader(props: {
   readonly name: string;
   readonly subtitle: string;
   readonly onSave: () => void;
+  readonly onShare?: (() => void) | undefined;
   readonly onRemove: (() => void) | null;
 }) {
   const navigation = useNavigation();
@@ -378,7 +379,16 @@ function ZipArchiveHeader(props: {
         if (navigation.canGoBack()) navigation.goBack();
       }}
       actions={[
-        { accessibilityLabel: gt`Save ZIP`, icon: "square.and.arrow.up", onPress: props.onSave },
+        { accessibilityLabel: gt`Save ZIP`, icon: "arrow.down", onPress: props.onSave },
+        ...(props.onShare
+          ? [
+              {
+                accessibilityLabel: gt`Share`,
+                icon: "square.and.arrow.up" as const,
+                onPress: props.onShare,
+              },
+            ]
+          : []),
         ...(props.onRemove
           ? [
               {
@@ -586,6 +596,7 @@ export function ZipArchiveView(props: {
   readonly draftKey: string | null;
   readonly maxAttachmentBytes: number | undefined;
   readonly onSave: () => void;
+  readonly onShare?: () => void;
   readonly onRemove: (() => void) | null;
 }) {
   const { state, unlock, retry, loadAnyway, cancel } = useZipArchive(props);
@@ -626,6 +637,7 @@ export function ZipArchiveView(props: {
               : props.subtitle
           }
           onSave={props.onSave}
+          onShare={props.onShare}
           onRemove={props.onRemove}
         />
       )}

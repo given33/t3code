@@ -71,7 +71,10 @@ function LoadedMediaVideo(props: {
   const { status } = useEvent(player, "statusChange", { status: player.status });
   const loadSource = useEffectEvent(async (signal: AbortSignal) => {
     const playIfUninterrupted = createPlayRequest();
-    const uri = props.resolvePlaybackUri ? await props.resolvePlaybackUri() : props.uri;
+    const uri =
+      props.resolvePlaybackUri && !props.uri.startsWith("file:")
+        ? await props.resolvePlaybackUri()
+        : props.uri;
     if (signal.aborted) return;
     if (uri === null) throw new Error("Video unavailable");
     playback.pause();

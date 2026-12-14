@@ -4,7 +4,7 @@ import { msg } from "gt-react-native";
 import { useRef } from "react";
 import { m } from "../i18n/messages";
 import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS, type ServerConfig } from "@t3tools/contracts";
-import { clampFileAttachmentUploadBytes } from "@t3tools/client-runtime/state/attachments";
+import { directFileAttachmentUploadBytes } from "@t3tools/client-runtime/state/attachments";
 import { nextPastedTextFileName } from "@t3tools/client-runtime/text-paste";
 import { imageMimeType } from "@t3tools/shared/image";
 import type { ComposerTextPaste } from "../components/ComposerEditor";
@@ -161,7 +161,7 @@ export function useComposerAttachmentActions(props: {
           name: file.name,
           mimeType: file.mimeType || "application/octet-stream",
           sizeBytes: null,
-          maxBytes: clampFileAttachmentUploadBytes(maxBytes),
+          maxBytes: directFileAttachmentUploadBytes(maxBytes, true),
         }).finally(file.dispose);
         const rejected = await append(key, signal, [attachment], insertion);
         if (rejected) await removePersistedComposerAttachmentFile(attachment.fileUri);
@@ -196,7 +196,7 @@ export function useComposerAttachmentActions(props: {
         const attachment = await createPastedTextComposerAttachment({
           text: paste.text,
           name,
-          maxBytes: clampFileAttachmentUploadBytes(maxBytes),
+          maxBytes: directFileAttachmentUploadBytes(maxBytes, true),
         });
         const rejected = await append(key, signal, [attachment], {
           text: paste.value,

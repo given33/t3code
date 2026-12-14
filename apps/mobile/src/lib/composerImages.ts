@@ -1,5 +1,5 @@
 import {
-  clampFileAttachmentUploadBytes,
+  directFileAttachmentUploadBytes,
   fileAttachmentTooLargeMessage,
 } from "@t3tools/client-runtime/state/attachments";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -209,7 +209,16 @@ export async function persistComposerAttachmentFile(
     throw new Error(fileAttachmentTooLargeMessage(name, maxBytes, m));
   }
   try {
-    await source.copy(destination);
+    if (typeof source.move === "function" && isDocumentPickerCacheFile(uri, Paths.cache.uri)) {
+      try {
+        await source.move(destination);
+      } catch (error) {
+        if (!source.exists || destination.exists) throw error;
+        await source.copy(destination);
+      }
+    } else {
+      await source.copy(destination);
+    }
   } catch (error) {
     // Failed copies may leave untracked partial files; delete before surfacing failure.
     try {
@@ -379,8 +388,9 @@ export async function pickComposerFiles(input: {
       return { files: [], error: null };
     }
 
-    const maxBytes = clampFileAttachmentUploadBytes(
+    const maxBytes = directFileAttachmentUploadBytes(
       input.maxBytes ?? PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+      true,
     );
     const attachments: DraftComposerAttachment[] = [];
     let error: string | null = null;
@@ -570,7 +580,7 @@ async function prepareComposerMedia(
             name: asset.fileName?.trim() || file.name || "video",
             mimeType: mimeType || file.type || "application/octet-stream",
             sizeBytes: asset.fileSize ?? null,
-            maxBytes: clampFileAttachmentUploadBytes(maxVideoBytes),
+            maxBytes: directFileAttachmentUploadBytes(maxVideoBytes, true),
           }),
         );
       } catch (cause) {

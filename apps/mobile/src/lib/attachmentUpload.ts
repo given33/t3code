@@ -256,6 +256,10 @@ async function uploadFileBytes(
             method: "POST",
             mimeType: composerAttachmentWireMimeType(attachment),
             signal,
+            onProgress: ({ bytesTransferred, totalBytes }) => {
+              armStallCheck();
+              if (totalBytes > 0) onProgress?.(Math.min(1, bytesTransferred / totalBytes));
+            },
           })
         : await file.upload(url, {
             httpMethod: "POST",

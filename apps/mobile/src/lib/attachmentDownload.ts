@@ -1,4 +1,6 @@
 import { localizeMagpieAssetUrl } from "../connection/magpieSession";
+import type { FileTransferProgress } from "../native/magpieBridge";
+export type { FileTransferProgress } from "../native/magpieBridge";
 import type { ChatFileAttachment } from "@t3tools/contracts";
 import type { Directory } from "expo-file-system";
 import type { SharingOptions } from "expo-sharing";
@@ -6,7 +8,6 @@ import { msg } from "gt-react-native";
 
 import { m } from "../i18n/messages";
 import { beginForegroundHandoff } from "./foreground-handoff";
-import { uuidv4 } from "./uuid";
 
 const ATTACHMENT_DOWNLOAD_DIRECTORY = "t3-attachment-downloads";
 const DOWNLOAD_RETENTION_MS = 24 * 60 * 60_000;
@@ -77,6 +78,65 @@ function removeDownloadDirectory(directory: Directory): void {
 
 type AttachmentFileMetadata = Pick<ChatFileAttachment, "name" | "mimeType">;
 
+interface TransferInput {
+  readonly attachment: AttachmentFileMetadata;
+  readonly signal: AbortSignal;
+  readonly onProgress?: (progress: FileTransferProgress) => void;
+}
+
+async function transferToCache(
+  input: TransferInput,
+  url: string,
+  destination: import("expo-file-system").File,
+) {
+  const { File } = await import("expo-file-system");
+  const uri = await localizeMagpieAssetUrl(
+    url,
+    input.signal,
+    downloadFileName(input.attachment.name, input.attachment.mimeType),
+    input.onProgress,
+  );
+  if (input.signal.aborted) return;
+  if (/^(file|content):/.test(uri)) {
+    const source = new File(uri);
+    if (uri !== url && uri.startsWith("file://")) {
+      try {
+        await source.move(destination);
+        return;
+      } catch (error) {
+        if (!source.exists || destination.exists) throw error;
+      }
+    }
+    await source.copy(destination);
+    return;
+  }
+  let lastTime = Date.now();
+  let lastBytes = 0;
+  await File.downloadFileAsync(uri, destination, {
+    signal: input.signal,
+    ...(input.onProgress
+      ? {
+          onProgress: ({
+            bytesWritten,
+            totalBytes,
+          }: import("expo-file-system").DownloadProgress) => {
+            const now = Date.now();
+            const bytes = Number(bytesWritten);
+            const total = Number(totalBytes);
+            if (input.signal.aborted || (now - lastTime < 100 && bytes !== total)) return;
+            input.onProgress?.({
+              bytesTransferred: bytes,
+              totalBytes: Math.max(0, total),
+              bytesPerSecond: ((bytes - lastBytes) * 1000) / Math.max(1, now - lastTime),
+            });
+            lastBytes = bytes;
+            lastTime = now;
+          },
+        }
+      : {}),
+  });
+}
+
 export interface AttachmentPreviewFile {
   readonly uri: string;
   readonly share: (signal: AbortSignal, sourceIdentifier?: string) => Promise<void>;
@@ -94,7 +154,39 @@ async function availableSharing(signal: AbortSignal) {
   return Sharing;
 }
 
+async function shareFile(
+  uri: string,
+  attachment: AttachmentFileMetadata,
+  signal: AbortSignal,
+  sourceIdentifier: string | undefined,
+  disposed: () => boolean,
+) {
+  const Sharing = await availableSharing(signal);
+  if (Sharing === null || disposed()) return false;
+  const endHandoff = beginForegroundHandoff();
+  try {
+    const options: SharingOptions = {
+      mimeType: attachment.mimeType.split(";", 1)[0]?.trim() || "application/octet-stream",
+      dialogTitle: attachment.name,
+    };
+    if (sourceIdentifier) {
+      const { shareFileFromSource } = await import("./shareFileFromSource");
+      if (signal.aborted || disposed()) return false;
+      await shareFileFromSource(uri, options, sourceIdentifier);
+    } else {
+      await Sharing.shareAsync(uri, options);
+    }
+    return true;
+  } catch (cause) {
+    if (signal.aborted) return false;
+    throw new Error(m(msg("Could not open the share sheet. Try again.")), { cause });
+  } finally {
+    endHandoff();
+  }
+}
+
 async function createCachedAttachmentFile(attachment: AttachmentFileMetadata) {
+  const { uuidv4 } = await import("./uuid");
   const { Directory, File, Paths } = await import("expo-file-system");
   const cache = new Directory(Paths.cache, ATTACHMENT_DOWNLOAD_DIRECTORY);
   cache.create({ idempotent: true, intermediates: true });
@@ -144,29 +236,8 @@ async function createCachedAttachmentFile(attachment: AttachmentFileMetadata) {
       if (disposed || sharing || signal.aborted) return;
       sharing = true;
       try {
-        const Sharing = await availableSharing(signal);
-        if (Sharing === null || disposed) return;
-        const endHandoff = beginForegroundHandoff();
-        try {
-          const options: SharingOptions = {
-            mimeType: attachment.mimeType.split(";", 1)[0]?.trim() || "application/octet-stream",
-            dialogTitle: attachment.name,
-          };
-          if (sourceIdentifier) {
-            const { shareFileFromSource } = await import("./shareFileFromSource");
-            if (signal.aborted || disposed) return;
-            await shareFileFromSource(file.uri, options, sourceIdentifier);
-          } else {
-            await Sharing.shareAsync(file.uri, options);
-          }
+        if (await shareFile(file.uri, attachment, signal, sourceIdentifier, () => disposed))
           shared = true;
-        } catch (cause) {
-          if (!signal.aborted) {
-            throw new Error(m(msg("Could not open the share sheet. Try again.")), { cause });
-          }
-        } finally {
-          endHandoff();
-        }
       } finally {
         sharing = false;
         release();
@@ -194,17 +265,11 @@ export async function openAttachmentInViewer(input: {
   readonly attachment: AttachmentFileMetadata;
   readonly signal: AbortSignal;
 }): Promise<void> {
-  const { File } = await import("expo-file-system");
   const { requireNativeModule } = await import("expo");
   if (input.signal.aborted) return;
   const cached = await createCachedAttachmentFile(input.attachment);
   try {
-    const uri = await localizeMagpieAssetUrl(input.uri, input.signal);
-    if (/^(file|content):/.test(uri)) {
-      await new File(uri).copy(cached.file);
-    } else {
-      await File.downloadFileAsync(uri, cached.file, { signal: input.signal });
-    }
+    await transferToCache(input, input.uri, cached.file);
     if (input.signal.aborted) return;
     const endHandoff = beginForegroundHandoff();
     try {
@@ -224,14 +289,13 @@ export async function openAttachmentInViewer(input: {
 }
 
 /** The caller owns this cached file until disposal, unless it has been shared with another app. */
-export async function downloadAttachmentForPreview(input: {
-  readonly url: string;
-  readonly attachment: AttachmentFileMetadata;
-  readonly signal: AbortSignal;
-  readonly allowInlineImage?: boolean;
-}): Promise<AttachmentPreviewFile | null> {
+export async function downloadAttachmentForPreview(
+  input: TransferInput & {
+    readonly url: string;
+    readonly allowInlineImage?: boolean;
+  },
+): Promise<AttachmentPreviewFile | null> {
   if (input.signal.aborted) return null;
-  const { File } = await import("expo-file-system");
   const cached = await createCachedAttachmentFile(input.attachment);
   try {
     if (input.signal.aborted) {
@@ -256,9 +320,7 @@ export async function downloadAttachmentForPreview(input: {
         await cached.file.write(Uint8Array.from(bytes));
       }
     } else {
-      const uri = await localizeMagpieAssetUrl(input.url, input.signal);
-      if (/^(file|content):/.test(uri)) await new File(uri).copy(cached.file);
-      else await File.downloadFileAsync(uri, cached.file, { signal: input.signal });
+      await transferToCache(input, input.url, cached.file);
     }
     if (input.signal.aborted) {
       cached.preview.dispose();
@@ -278,17 +340,70 @@ export async function downloadAttachmentForPreview(input: {
   }
 }
 
-export async function downloadAndShareAttachment(input: {
-  readonly url: string;
-  readonly attachment: AttachmentFileMetadata;
-  readonly signal: AbortSignal;
-  readonly sourceIdentifier?: string;
-}): Promise<void> {
+export async function downloadAndShareAttachment(
+  input: TransferInput & {
+    readonly url: string;
+    readonly sourceIdentifier?: string;
+  },
+): Promise<void> {
   if ((await availableSharing(input.signal)) === null) return;
   const file = await downloadAttachmentForPreview(input);
   if (file === null) return;
   try {
     await file.share(input.signal, input.sourceIdentifier);
+  } finally {
+    file.dispose();
+  }
+}
+
+export async function exportFileToFiles(
+  uri: string,
+  title: string,
+  signal: AbortSignal,
+  save: ((uri: string, title: string) => Promise<boolean>) | undefined,
+  share: () => Promise<void>,
+): Promise<boolean> {
+  if (signal.aborted) return false;
+  if (!save) {
+    await share();
+    return false;
+  }
+  const endHandoff = beginForegroundHandoff();
+  try {
+    return await save(uri, title);
+  } finally {
+    endHandoff();
+  }
+}
+
+export async function saveLocalFileToFiles(
+  input: TransferInput & { readonly uri: string; readonly share?: () => Promise<void> },
+): Promise<boolean> {
+  if (input.signal.aborted) return false;
+  const { requireOptionalNativeModule } = await import("expo");
+  const controls = requireOptionalNativeModule<{
+    saveFileToFiles?: (uri: string, title: string) => Promise<boolean>;
+  }>("T3NativeControls");
+  return exportFileToFiles(
+    input.uri,
+    downloadFileName(input.attachment.name, input.attachment.mimeType),
+    input.signal,
+    controls?.saveFileToFiles?.bind(controls),
+    input.share ?? (() => shareLocalAttachment(input)),
+  );
+}
+
+export async function downloadAndSaveToFiles(
+  input: TransferInput & { readonly url: string },
+): Promise<boolean> {
+  const file = await downloadAttachmentForPreview(input);
+  if (!file) return false;
+  try {
+    return await saveLocalFileToFiles({
+      ...input,
+      uri: file.uri,
+      share: () => file.share(input.signal),
+    });
   } finally {
     file.dispose();
   }
@@ -300,6 +415,14 @@ export async function shareLocalAttachment(input: {
   readonly signal: AbortSignal;
   readonly sourceIdentifier?: string;
 }): Promise<void> {
+  if (
+    /^file:\/\/\/.*\/MagpieRN-[\da-f-]{36}\/[\da-f-]{36}\/[^/]+$/i.test(input.uri) &&
+    decodeURIComponent(input.uri.split("/").at(-1)!) ===
+      downloadFileName(input.attachment.name, input.attachment.mimeType)
+  ) {
+    await shareFile(input.uri, input.attachment, input.signal, input.sourceIdentifier, () => false);
+    return;
+  }
   if ((await availableSharing(input.signal)) === null) return;
   const { File } = await import("expo-file-system");
   const cached = await createCachedAttachmentFile(input.attachment);

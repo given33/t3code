@@ -94,6 +94,128 @@ const settle = async () => {
 };
 
 describe("Magpie native transport", () => {
+  it("preserves explicit ranges and validators for the native file task", async () => {
+    const { transport, bridge } = harness();
+    await transport.download(`${initial.httpBaseUrl}api/assets/fixture`, {
+      headers: { Range: "bytes=1-12", "If-Range": '"revision"' },
+      suggestedFilename: "document.pdf",
+    });
+    expect(bridge.downloadToTempFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        headers: { range: "bytes=1-12", "if-range": '"revision"' },
+        suggestedFilename: "document.pdf",
+      }),
+    );
+    transport.dispose();
+  });
+
+  it.each(["upload", "download"] as const)(
+    "scopes %s progress to a live generation and operation",
+    async (direction) => {
+      const { transport, bridge, emit } = harness();
+      const url = `${initial.httpBaseUrl}api/assets/fixture`;
+      const onProgress = vi.fn();
+      const controller = new AbortController();
+      const options = { onProgress, signal: controller.signal, suggestedFilename: "archive.zip" };
+      const pending =
+        direction === "download"
+          ? transport.download(url, options)
+          : transport.upload(url, "file:///tmp/archive.zip", options);
+      await Promise.resolve();
+      const request =
+        direction === "download"
+          ? bridge.downloadToTempFile.mock.calls[0]![0]
+          : bridge.uploadFromFile.mock.calls[0]![0];
+      const counters = {
+        bytesTransferred: 3 * 1024 ** 3,
+        totalBytes: 5 * 1024 ** 3,
+        bytesPerSecond: 12_000_000,
+      };
+      const event = { ...request, direction, ...counters };
+      emit("transferProgress", { ...event, generation: initial.generation + 1 });
+      emit("transferProgress", { ...event, requestId: "unrelated" });
+      emit("transferProgress", {
+        ...event,
+        direction: direction === "upload" ? "download" : "upload",
+      });
+      emit("transferProgress", event);
+      expect(onProgress).toHaveBeenCalledWith(counters);
+      controller.abort();
+      await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+      expect(bridge.cancelFetch).toHaveBeenCalledWith(request.requestId);
+      emit("transferProgress", event);
+      expect(onProgress).toHaveBeenCalledTimes(1);
+      transport.dispose();
+    },
+  );
+  it("uses a distinct environment identity until the server reports its name and opens host settings", async () => {
+    const { bridge, transport } = harness();
+    for (const hostLabel of ["", "  T3 Code  "]) {
+      expect(magpieHostState({ ...initial, hostLabel }).hostLabel).toBe(initial.environmentId);
+    }
+    expect(transport.primaryTarget().label).toBe("Native");
+    await transport.openHostSettings();
+    expect(bridge.requestHostAction).toHaveBeenCalledWith({ kind: "openHostSettings" });
+    transport.dispose();
+  });
+  it("prepares an isolated PreviewStreamWebView entry per viewer without forwarding native credentials", async () => {
+    const { bridge, transport } = harness();
+    const session = transport.primaryTarget().nativeSession!;
+    const entry = (letter: string) =>
+      `http://127.0.0.1:4567/__magpie_enter/${letter.repeat(43)}?to=/__magpie_preview_stream`;
+    bridge.prepareWebSurface
+      .mockResolvedValueOnce({ url: entry("a") })
+      .mockResolvedValueOnce({ url: entry("b") });
+    const player = await transport.preparePreviewSurface(session);
+    const full = await transport.preparePreviewSurface(session);
+    expect(player.uri).not.toBe(full.uri);
+    expect(player.documentUrl).toBe("http://127.0.0.1:4567/__magpie_preview_stream");
+    expect(player.access).toEqual({
+      httpBase: "http://127.0.0.1:4567/api/preview-stream",
+      wsBase: "ws://127.0.0.1:4567/api/preview-stream",
+      credentials: true,
+      query: {},
+    });
+    expect(bridge.prepareWebSurface).toHaveBeenCalledWith({
+      ...session,
+      routePath: "/__magpie_preview_stream",
+    });
+    const download = `${player.access.httpBase}/download?threadId=t&tabId=a&id=f`;
+    expect(player.fileUrl(download, "download")).toBe(
+      `${initial.httpBaseUrl}api/preview-stream/download?threadId=t&tabId=a&id=f`,
+    );
+    expect(() => player.fileUrl(download, "upload")).toThrow();
+    expect(() => player.fileUrl(`${download}&id=other`, "download")).toThrow();
+    expect(() => player.fileUrl(download.replace("id=f", "unknown=f"), "download")).toThrow();
+    const upload = `${full.access.httpBase}/upload?threadId=t&tabId=a&chooser=f`;
+    await transport.upload(full.fileUrl(upload, "upload"), "file:///temporary/chooser");
+    expect(bridge.uploadFromFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ...session,
+        url: `${initial.httpBaseUrl}api/preview-stream/upload?threadId=t&tabId=a&chooser=f`,
+      }),
+    );
+    expect(() =>
+      player.fileUrl(download.replace("127.0.0.1", "foreign.invalid"), "download"),
+    ).toThrow();
+    for (const url of [
+      entry("c") + "&extra=1",
+      entry("d").replace("127.0.0.1", "foreign.invalid"),
+      entry("e").replace("__magpie_preview_stream", "other"),
+    ]) {
+      bridge.prepareWebSurface.mockResolvedValueOnce({ url });
+      await expect(transport.preparePreviewSurface(session)).rejects.toThrow();
+    }
+    const pending = deferred<{ url: string }>();
+    bridge.prepareWebSurface.mockReturnValueOnce(pending.promise);
+    const opening = transport.preparePreviewSurface(session);
+    transport.updateHost({ ...initial, generation: 2 });
+    pending.resolve({ url: entry("f") });
+    await expect(opening).rejects.toThrow();
+    await expect(transport.preparePreviewSurface(session)).rejects.toThrow();
+    expect(() => player.fileUrl(download, "download")).toThrow();
+    transport.dispose();
+  });
   it("denies all pinned operations in the direct-only launch preview", async () => {
     const { bridge, transport: original } = harness();
     original.dispose();

@@ -21,7 +21,11 @@ import { ListSection } from "../../components/ui/ListSection";
 import { collectMobileAssistantTextSelectors } from "../../lib/assistantCitationSelection";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
-import { ASSISTANT_CITATION_MAX_TEXT_LENGTH, type AssistantCitation } from "@t3tools/contracts";
+import {
+  ASSISTANT_CITATION_MAX_TEXT_LENGTH,
+  PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+  type AssistantCitation,
+} from "@t3tools/contracts";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
 import { useWorkspaceSettledContentWidth } from "../layout/workspace-content-width";
 import { useVisibleSecondClock } from "./use-visible-second-clock";
@@ -150,7 +154,9 @@ import { useNativeWorkspaceColumnsSupported } from "../../native/NativeWorkspace
 import { useDeviceType } from "../../native/native-layout-metrics";
 import { isDuoDevice } from "../../lib/device-type";
 import {
+  lazy,
   memo,
+  Suspense,
   useCallback,
   useEffect,
   useEffectEvent,
@@ -222,7 +228,12 @@ import {
   subscribeClipboardWriteStart,
 } from "../../lib/clipboardWriteObserver";
 import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
-import { downloadAndShareAttachment } from "../../lib/attachmentDownload";
+import {
+  downloadAndSaveToFiles,
+  downloadAndShareAttachment,
+  type FileTransferProgress,
+} from "../../lib/attachmentDownload";
+import { isNetworkPath } from "@t3tools/shared/path";
 import type { AttachPreviewFile } from "../../lib/mediaActionsSource";
 import { splitMarkdownDetails } from "../../lib/markdownDetails";
 import { markdownReferenceDefinitions, withReferenceDefinitions } from "../../lib/markdownDocument";
@@ -495,6 +506,7 @@ export interface ThreadFeedProps {
   readonly sendingWithKeyboard?: boolean;
   readonly fitShortFeedToViewport?: boolean;
   readonly contentBottomInset?: number;
+  readonly contentTopInset?: number;
   readonly historyControls?: ThreadFeedHistoryControls;
   readonly contentMaxWidth?: number;
   readonly contentSideInsets?: { readonly left: number; readonly right: number };
@@ -819,7 +831,11 @@ function MessageAttachmentImage(props: {
 }
 
 function isImageAttachment(attachment: ChatAttachment): attachment is ChatImageAttachment {
-  return attachment.type === "image" || imageMimeType(attachment) !== null;
+  return (
+    attachment.type === "image" ||
+    (attachment.sizeBytes <= PROVIDER_SEND_TURN_MAX_IMAGE_BYTES &&
+      imageMimeType(attachment) !== null)
+  );
 }
 
 function isFileAttachment(attachment: ChatAttachment): attachment is ChatFileAttachment {
@@ -832,6 +848,10 @@ function isMediaAttachment(attachment: ChatAttachment): boolean {
     (isFileAttachment(attachment) && videoMimeType(attachment) !== null)
   );
 }
+
+const InlineTransferProgress = lazy(async () => ({
+  default: (await import("../files/FileTransfer")).TransferProgressView,
+}));
 
 function MessageAttachmentFile(props: {
   readonly environmentId: EnvironmentId;
@@ -864,11 +884,12 @@ function MessageAttachmentFile(props: {
     ? preparedConnection.value.httpBaseUrl
     : null;
   const openingRef = useRef<AbortController | null>(null);
-  const [opening, setOpening] = useState(false);
+  const [progress, setProgress] = useState<FileTransferProgress | null>(null);
+  const opening = progress !== null;
 
   useFocusEffect(
     useCallback(() => {
-      setOpening(false);
+      setProgress(null);
       return () => {
         openingRef.current?.abort();
         openingRef.current = null;
@@ -877,18 +898,18 @@ function MessageAttachmentFile(props: {
     }, [props.environmentId, attachment.id, httpBaseUrl]),
   );
 
-  const shareFile = (sourceIdentifier?: string) => {
+  const shareFile = (sourceIdentifier?: string, save = false) => {
     if (props.available === false || httpBaseUrl === null || openingRef.current) return;
     const controller = new AbortController();
     openingRef.current = controller;
-    setOpening(true);
+    setProgress({ bytesTransferred: 0, totalBytes: attachment.sizeBytes, bytesPerSecond: 0 });
     const finish = (message: string | null) => {
       if (message !== null && !controller.signal.aborted) {
         Dialog.alert(gt`Could not open attachment`, message);
       }
       if (openingRef.current === controller) {
         openingRef.current = null;
-        setOpening(false);
+        setProgress(null);
       }
     };
     void (async () => {
@@ -900,6 +921,7 @@ function MessageAttachmentFile(props: {
             attachmentId: attachment.id,
             fileName: attachment.name,
             mimeType: attachment.mimeType,
+            disposition: "attachment",
           },
         },
       });
@@ -910,14 +932,17 @@ function MessageAttachmentFile(props: {
       }
       const url = resolveAssetUrl(httpBaseUrl, result.value.relativeUrl);
       if (url === null) return finish(gt`The attachment could not be opened.`);
-      const shared = await settlePromise(() =>
-        downloadAndShareAttachment({
+      const shared = await settlePromise(async () => {
+        await (save ? downloadAndSaveToFiles : downloadAndShareAttachment)({
           url,
           attachment,
           signal: controller.signal,
           sourceIdentifier,
-        }),
-      );
+          onProgress: (value: FileTransferProgress) => {
+            if (openingRef.current === controller) setProgress(value);
+          },
+        });
+      });
       if (shared._tag === "Failure") {
         const error = squashAtomCommandFailure(shared);
         return finish(errorDisplayMessage(error, m) ?? gt`The attachment is unavailable.`);
@@ -994,50 +1019,69 @@ function MessageAttachmentFile(props: {
       className="my-1"
       style={{ width: 280, maxWidth: "100%" }}
     >
-      <View className="min-w-0 flex-row items-center overflow-hidden rounded-xl border border-border bg-card">
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={gt`Open ${{ name: attachment.name }}`}
-          accessibilityValue={{ text: `${fileTypeLabel}, ${sizeLabel}` }}
-          accessibilityState={{ disabled, busy: opening }}
-          disabled={disabled}
-          className="min-w-0 flex-1 flex-row items-center gap-3 p-3 active:bg-subtle"
-          onLongPress={() => shareFile(sourceIdentifier)}
-          onPress={openAttachment}
-        >
-          <View className="h-12 w-10 shrink-0 items-center justify-center rounded-lg bg-subtle">
-            {opening ? (
-              <AppActivityIndicator size="small" />
-            ) : (
-              <PierreEntryIcon path={attachment.name} kind="file" size={26} />
-            )}
-          </View>
-          <View className="min-w-0 flex-1 gap-1">
-            <Text className="font-t3-medium text-sm text-foreground" numberOfLines={2}>
-              {attachment.name}
-            </Text>
-            <Text className="text-xs text-foreground-muted" numberOfLines={1}>
-              {fileTypeLabel} · {sizeLabel}
-            </Text>
-          </View>
-          <SymbolView
-            name="chevron.right"
-            size={12}
-            tintColorClassName="accent-foreground-muted"
-            type="monochrome"
-          />
-        </Pressable>
-        {props.standaloneFile ? (
+      <View>
+        <View className="min-w-0 flex-row items-center overflow-hidden rounded-xl border border-border bg-card">
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={gt`Download ${{ name: attachment.name }}`}
+            accessibilityLabel={gt`Open ${{ name: attachment.name }}`}
+            accessibilityValue={{ text: `${fileTypeLabel}, ${sizeLabel}` }}
             accessibilityState={{ disabled, busy: opening }}
             disabled={disabled}
-            className="mr-1 min-h-11 w-11 items-center justify-center rounded-lg active:bg-subtle disabled:opacity-40"
-            onPress={() => shareFile(sourceIdentifier)}
+            className="min-w-0 flex-1 flex-row items-center gap-3 p-3 active:bg-subtle"
+            onLongPress={() => shareFile(sourceIdentifier)}
+            onPress={openAttachment}
           >
-            <SymbolView name="arrow.down" size={16} tintColorClassName="accent-foreground-muted" />
+            <View className="h-12 w-10 shrink-0 items-center justify-center rounded-lg bg-subtle">
+              {opening ? (
+                <AppActivityIndicator size="small" />
+              ) : (
+                <PierreEntryIcon path={attachment.name} kind="file" size={26} />
+              )}
+            </View>
+            <View className="min-w-0 flex-1 gap-1">
+              <Text className="font-t3-medium text-sm text-foreground" numberOfLines={2}>
+                {attachment.name}
+              </Text>
+              <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+                {fileTypeLabel} · {sizeLabel}
+              </Text>
+            </View>
+            <SymbolView
+              name="chevron.right"
+              size={12}
+              tintColorClassName="accent-foreground-muted"
+              type="monochrome"
+            />
           </Pressable>
+          {props.standaloneFile ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={gt`Download ${{ name: attachment.name }}`}
+              accessibilityState={{ disabled, busy: opening }}
+              disabled={disabled}
+              className="mr-1 min-h-11 w-11 items-center justify-center rounded-lg active:bg-subtle disabled:opacity-40"
+              onPress={() => shareFile(sourceIdentifier, true)}
+            >
+              <SymbolView
+                name="arrow.down"
+                size={16}
+                tintColorClassName="accent-foreground-muted"
+              />
+            </Pressable>
+          ) : null}
+        </View>
+        {progress ? (
+          <Suspense fallback={null}>
+            <InlineTransferProgress
+              inline
+              progress={progress}
+              onCancel={() => {
+                openingRef.current?.abort();
+                openingRef.current = null;
+                setProgress(null);
+              }}
+            />
+          </Suspense>
         ) : null}
       </View>
     </PresentationSource>
@@ -3579,9 +3623,11 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const columnTopInset = useContentTopInset();
   const bottomContentInset = props.contentBottomInset ?? 18;
   const usesNativeAutomaticInsets =
-    props.usesAutomaticContentInsets === true && Platform.OS === "ios";
+    props.contentTopInset === undefined &&
+    props.usesAutomaticContentInsets === true &&
+    Platform.OS === "ios";
   // Without the native contentInset, a list-header spacer clears the bar the column lays content under.
-  const topContentInset = usesNativeAutomaticInsets ? 0 : columnTopInset;
+  const topContentInset = props.contentTopInset ?? (usesNativeAutomaticInsets ? 0 : columnTopInset);
   const anchorTopInset = usesNativeAutomaticInsets ? barInset : topContentInset;
 
   const theme = useUniwindTheme();
@@ -3777,6 +3823,24 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       workspaceRoot: props.workspaceRoot,
       imageEmbed,
     });
+    if (
+      media &&
+      "resource" in media.source &&
+      media.source.resource._tag === "media-file" &&
+      (media.kind === "file" || (!imageEmbed && /^file:/i.test(href)))
+    ) {
+      const path = media.source.resource.path;
+      if (isNetworkPath(path)) return;
+      if (/^file:/i.test(href) || isAbsolutePath(href)) {
+        void Haptics.selectionAsync();
+        navigation.navigate("ThreadFile", {
+          environmentId: String(props.environmentId),
+          threadId: String(props.threadId),
+          path: fileRoutePathSegments(path),
+        });
+        return;
+      }
+    }
     if (media && media.kind !== "file") {
       void Haptics.selectionAsync();
       const scope = markdownLinkScope;
@@ -3818,6 +3882,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
 
     const presentation = resolveMarkdownLinkPresentation(href);
     if (presentation.kind === "file") {
+      if (isNetworkPath(presentation.path)) return;
       const path = resolveFileLinkPath(props.workspaceRoot, presentation.path);
       if (path === null) return;
       void findFileLinkTarget(presentation.path, path, request.signal, reply).then((target) => {
@@ -5259,7 +5324,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             pointerEvents="none"
             className="absolute z-[100]"
             style={{
-              top: barInset + 8,
+              top: (props.contentTopInset ?? barInset) + 8,
               left: contentLeftInset + 12,
               right: contentRightInset + 12,
             }}

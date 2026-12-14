@@ -11,6 +11,33 @@ const input = {
 };
 
 describe("resolveMarkdownMediaPreview", () => {
+  it.each(["ipa", "dmg", "apk", "exe", "pkg", "tar.gz", "zip", "docx", "xlsx", "pptx", "unknown"])(
+    "signs an exact Windows host file as a download for %s",
+    (extension) => {
+      const name = `Example.${extension}`;
+      expect(
+        resolveMarkdownMediaPreview(`file:///C:/Users/Example/dsh%20mobile/${name}`, input),
+      ).toMatchObject({
+        kind: "file",
+        source: {
+          name,
+          resource: {
+            _tag: "media-file",
+            threadId: input.threadId,
+            path: `C:/Users/Example/dsh mobile/${name}`,
+            disposition: "attachment",
+          },
+        },
+      });
+    },
+  );
+  it("rejects network files and preserves Windows PDF previews", () => {
+    expect(resolveMarkdownMediaPreview("file://share.invalid/folder/file.ipa", input)).toBeNull();
+    expect(resolveMarkdownMediaPreview("file:///C:/docs/my%20guide.pdf", input)).toMatchObject({
+      kind: "pdf",
+      source: { resource: { path: "C:/docs/my guide.pdf" } },
+    });
+  });
   it("provides extensionless image actions only for image embeds", () => {
     const href = "https://cdn.example.com/render?id=42";
     expect(resolveMarkdownMediaPreview(href, input)).toBeNull();

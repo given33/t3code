@@ -1,8 +1,6 @@
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { Atom, AsyncResult } from "effect/reactivity";
-import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import * as Dialog from "../components/ui/Dialog";
 import { msg, useMessages } from "gt-react-native";
 import { m } from "../i18n/messages";
 import { filePreviewDelimiter, parseDelimitedPreview } from "@t3tools/shared/delimitedPreview";
@@ -14,12 +12,11 @@ import { File } from "expo-file-system";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 
 import type { FileBackedComposerAttachment } from "./composerImages";
 import { localAttachmentPreviewAtom, localAttachmentPreviewState } from "./localAttachmentPreview";
-import { downloadAndShareAttachment, shareLocalAttachment } from "./attachmentDownload";
-import { refreshAssetUrl, useFreshAssetUrl, useRefreshAssetUrl } from "../state/assets";
+import { refreshAssetUrl, useFreshAssetUrl } from "../state/assets";
 import { attachmentDocumentPresentation } from "./attachmentDocumentPresentation";
 
 const isLocalUri = (uri: string) => /^(file|content):/.test(uri);
@@ -96,6 +93,7 @@ export function useAttachmentDocument(input: {
   readonly attachmentId: string;
   readonly environmentId: EnvironmentId | null;
   readonly attachment: FileBackedComposerAttachment | null;
+  readonly skipRemotePreview?: boolean;
 }) {
   const resolve = useMessages();
   const richKind = filePreviewKind(input);
@@ -104,9 +102,6 @@ export function useAttachmentDocument(input: {
       ? "epub"
       : filePreviewKind(input, { richDocuments: false });
   const delimiter = filePreviewDelimiter(input);
-  const shareController = useRef<AbortController | null>(null);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- aborts the in-flight attachment share download when the component unmounts
-  useEffect(() => () => shareController.current?.abort(), []);
   const resource = {
     _tag: "attachment" as const,
     attachmentId: input.attachmentId,
@@ -115,15 +110,17 @@ export function useAttachmentDocument(input: {
     disposition: "inline" as const,
   };
   const environmentId = input.attachment ? null : input.environmentId;
-  const refresh = useRefreshAssetUrl(environmentId, resource);
   const [rendered, setRendered] = useState(true);
   const [revision, setRevision] = useState(0);
-  const [sharing, setSharing] = useState(false);
   const attachment = input.attachment;
   const localPreviewAtom = localAttachmentPreviewAtom(attachment);
   const localPreview = localAttachmentPreviewState(useAtomValue(localPreviewAtom));
   const refreshLocalPreview = useAtomRefresh(localPreviewAtom);
-  const remote = useFreshAssetUrl(environmentId, attachment ? null : resource, revision);
+  const remote = useFreshAssetUrl(
+    environmentId,
+    attachment || input.skipRemotePreview ? null : resource,
+    revision,
+  );
   const remoteUrl = AsyncResult.isSuccess(remote) && !remote.waiting ? remote.value : null;
   const uri = attachment ? localPreview.uri : (remoteUrl?.url ?? null);
   const needsText = kind === "text" || kind === "markdown" || (kind === "html" && !rendered);
@@ -161,30 +158,6 @@ export function useAttachmentDocument(input: {
       ? (Option.getOrNull(AsyncResult.error(remote))?.message ??
         resolve(msg("The attachment is unavailable.")))
       : null;
-  const share = async () => {
-    if (!uri || sharing) return;
-    setSharing(true);
-    const controller = new AbortController();
-    shareController.current = controller;
-    const request = {
-      attachment: { name: input.name, mimeType: input.mimeType },
-      signal: controller.signal,
-    };
-    const result = await settlePromise(async () => {
-      if (isLocalUri(uri)) await shareLocalAttachment({ ...request, uri });
-      else await downloadAndShareAttachment({ ...request, url: (await refresh()) ?? uri });
-    });
-    if (shareController.current === controller) shareController.current = null;
-    if (controller.signal.aborted) return;
-    setSharing(false);
-    if (AsyncResult.isFailure(result)) {
-      const cause = squashAtomCommandFailure(result);
-      Dialog.alert(
-        m(msg("Could not share file")),
-        errorDisplayMessage(cause, m) ?? m(msg("Please try again.")),
-      );
-    }
-  };
   return {
     kind,
     ...presentation,
@@ -202,7 +175,5 @@ export function useAttachmentDocument(input: {
       setRevision((value) => value + 1);
       if (attachment) refreshLocalPreview();
     },
-    share,
-    sharing,
   };
 }

@@ -1,4 +1,5 @@
 import { getMagpieSessionTransport, localizeMagpieAssetUrl } from "../connection/magpieSession";
+import type { FileTransferProgress } from "../native/magpieBridge";
 import { useAtomMount, useAtomSubscribe, useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { resolveFilesystemReadAccess } from "@t3tools/client-runtime/state/filesystem";
@@ -163,6 +164,8 @@ export async function refreshAssetUrl(
   environmentId: EnvironmentId,
   resource: AssetResource,
   signal?: AbortSignal,
+  suggestedFilename?: string,
+  onProgress?: (progress: FileTransferProgress) => void,
 ): Promise<string | null> {
   const connectionAtom = environmentSession.preparedConnectionValueAtom(environmentId);
   if (appAtomRegistry.get(connectionAtom)._tag === "None") return null;
@@ -178,7 +181,9 @@ export async function refreshAssetUrl(
   const connection = appAtomRegistry.get(connectionAtom);
   if (connection._tag === "None") return null;
   const state = assetUrlStateFromResult(result, connection.value.httpBaseUrl);
-  return state._tag === "Success" ? localizeMagpieAssetUrl(state.url) : null;
+  return state._tag === "Success"
+    ? localizeMagpieAssetUrl(state.url, signal, suggestedFilename, onProgress)
+    : null;
 }
 
 export interface AuthorizedAssetUrl {

@@ -9,6 +9,8 @@ import * as Dialog from "./Dialog";
 import { useContext, useEffect, useEffectEvent, useState, type ComponentType } from "react";
 
 import { loadLocalAttachmentPreview } from "../../lib/localAttachmentPreview";
+import { isMagpiePreviewUrl, localizeMagpieAssetUrl } from "../../connection/magpieSession";
+import type { FileTransferProgress } from "../../native/magpieBridge";
 import {
   downloadAndShareAttachment,
   nativeViewerErrorMessage,
@@ -36,6 +38,7 @@ interface FilePreviewSessionOptions {
   /** Opens before every image resolves; the viewer takes later URLs as they arrive. */
   readonly progressiveGallery: boolean;
   readonly Viewer: ComponentType<FilePreviewViewerProps>;
+  readonly Transfer?: ComponentType<{ progress: FileTransferProgress; onCancel: () => void }>;
 }
 
 class PreviewResolutionError extends Schema.TaggedError<PreviewResolutionError>()(
@@ -69,8 +72,17 @@ interface ResolvedPreviewUri {
 async function resolvePreviewUri(
   item: FilePreviewItem,
   signal: AbortSignal,
+  onProgress?: (progress: FileTransferProgress) => void,
 ): Promise<ResolvedPreviewUri | null> {
-  if ("uri" in item) return { uri: item.uri };
+  if ("uri" in item)
+    return {
+      uri: await localizeMagpieAssetUrl(
+        item.uri.split("#", 1)[0]!,
+        signal,
+        filePreviewName(item),
+        onProgress,
+      ),
+    };
   if ("attachment" in item) {
     return loadLocalAttachmentPreview(item.attachment, signal).catch((error: unknown) => {
       throw new PreviewResolutionError({
@@ -80,7 +92,13 @@ async function resolvePreviewUri(
     });
   }
   // Refresh expired URLs before handing them to Quick Look or ACTION_VIEW, which retain them.
-  const url = await refreshAssetUrl(item.environmentId, item.resource, signal)
+  const url = await refreshAssetUrl(
+    item.environmentId,
+    item.resource,
+    signal,
+    filePreviewName(item),
+    onProgress,
+  )
     .then((value) => {
       if (!value) throw new Error(m(msg("Reconnect to this environment and try again.")));
       return value;
@@ -96,7 +114,7 @@ async function resolvePreviewUri(
         fallbackMessage: remotePreviewFailureMessage(error),
       });
     });
-  return { uri: url + (item.srcFragment ?? "") };
+  return { uri: url.startsWith("file:") ? url : url + (item.srcFragment ?? "") };
 }
 
 // Shares from the unresolved item so remote URLs refresh and draft files take their own lease.
@@ -121,14 +139,15 @@ function ResolvedFilePreview(
   },
 ) {
   const gt = useGT();
-  const { progressiveGallery, Viewer } = props;
+  const { progressiveGallery, Viewer, Transfer } = props;
+  const [progress, setProgress] = useState<FileTransferProgress | null>(null);
   // Freeze the group at opening; streaming messages and URL refreshes must not reopen the viewer.
   const [items] = useState(() => filePreviewGallery(props.source, []));
   const selectedKey = filePreviewKey(props.source);
   const selectedIndex = items.findIndex((item) => filePreviewKey(item) === selectedKey);
   // Undefined while resolving, null once it cannot be.
   const [uris, setUris] = useState<readonly (string | null | undefined)[]>(() =>
-    items.map((item) => ("uri" in item ? item.uri : undefined)),
+    items.map((item) => ("uri" in item && !isMagpiePreviewUrl(item.uri) ? item.uri : undefined)),
   );
   const onResolutionError = useEffectEvent((error: PreviewResolutionError) => {
     if (props.onOpenError) props.onOpenError(error.cause);
@@ -143,8 +162,12 @@ function ResolvedFilePreview(
     const settle = (index: number, uri: string | null) =>
       setUris((current) => current.map((value, at) => (at === index ? uri : value)));
     items.forEach((item, index) => {
-      if ("uri" in item) return;
-      void resolvePreviewUri(item, controller.signal).then(
+      if ("uri" in item && !isMagpiePreviewUrl(item.uri)) return;
+      void resolvePreviewUri(
+        item,
+        controller.signal,
+        index === selectedIndex ? setProgress : undefined,
+      ).then(
         (resolved) => {
           if (controller.signal.aborted) return resolved?.dispose?.();
           if (resolved?.dispose) leases.push(resolved.dispose);
@@ -173,8 +196,10 @@ function ResolvedFilePreview(
     if (!progressiveGallery && uris.some((uri) => uri === undefined)) return null;
     const images = items.map((item, index) => {
       const uri = uris[index];
+      const metadata = { ...item };
+      if ("uri" in metadata) Reflect.deleteProperty(metadata, "uri");
       return {
-        ...item,
+        ...metadata,
         name: filePreviewName(item),
         sourceIdentifier: filePreviewSourceIdentifier(item),
         ...(uri ? { uri } : uri === null ? { failed: true } : {}),
@@ -191,7 +216,10 @@ function ResolvedFilePreview(
     );
   }
   const uri = uris[selectedIndex];
-  if (!uri) return null;
+  if (!uri)
+    return progress && Transfer ? (
+      <Transfer progress={progress} onCancel={props.onRequestClose} />
+    ) : null;
   const onOpenError = (error: unknown) => {
     if (props.onOpenError) return props.onOpenError(error);
     Dialog.alert(gt`Could not open preview`, nativeViewerErrorMessage(error), [
@@ -285,6 +313,7 @@ export function FilePreviewSession(props: FilePreviewModalProps & FilePreviewSes
       onRequestClose={props.onRequestClose}
       progressiveGallery={props.progressiveGallery}
       Viewer={props.Viewer}
+      {...(props.Transfer ? { Transfer: props.Transfer } : {})}
       onAttachFile={props.onAttachFile}
       onPresent={onPresent}
       {...(props.onOpenError ? { onOpenError: props.onOpenError } : {})}

@@ -1,6 +1,7 @@
 import * as Layer from "effect/Layer";
 import * as Effect from "effect/Effect";
 import { layerRemoteHttpClient } from "@t3tools/client-runtime/rpc";
+import { PREVIEW_STREAM_BASE_PATH } from "@t3tools/client-runtime/preview/server-browser-stream";
 import { ClientCapabilities } from "@t3tools/client-runtime/platform";
 import * as Socket from "effect/socket/Socket";
 import { EnvironmentId } from "@t3tools/contracts";
@@ -12,6 +13,7 @@ import {
   routeHttpBaseUrl,
 } from "@t3tools/client-runtime/connection";
 import type {
+  FileTransferProgress,
   MagpieBridgeDownloadResponse,
   MagpieBridgeEvents,
   MagpieBridgeFetchResponse,
@@ -31,6 +33,8 @@ const forbiddenHeader =
 const responseHeaders = new Set([
   "content-type",
   "content-length",
+  "accept-ranges",
+  "content-range",
   "content-disposition",
   "etag",
   "last-modified",
@@ -59,7 +63,10 @@ export function magpieHostState(value: MagpieHostInitialProps): MagpieHostInitia
     embeddedMode: "magpie-omni",
     hostId: value.hostId,
     environmentId: value.environmentId,
-    hostLabel: value.hostLabel,
+    hostLabel:
+      !value.hostLabel.trim() || value.hostLabel.trim().toLowerCase() === "t3 code"
+        ? value.environmentId
+        : value.hostLabel.trim(),
     httpBaseUrl: http.toString(),
     wsUrl: ws.toString(),
     generation: value.generation,
@@ -84,6 +91,9 @@ function safeHeaders(input?: HeadersInit): Record<string, string> {
         "accept-language",
         "content-type",
         "range",
+        "if-range",
+        "if-none-match",
+        "if-modified-since",
         "x-t3-orchestration-protocol",
       ].includes(key.toLowerCase())
     )
@@ -155,6 +165,52 @@ export function createMagpieNativeTransport(
     !suspended &&
     handle.hostId === state.hostId &&
     handle.generation === state.generation;
+  const preparePreviewSurface = async (session: MagpieSessionHandle) => {
+    if (directOnly || !current(session)) throw cancelled();
+    const routePath = "/__magpie_preview_stream";
+    const result = await bridge.prepareWebSurface({ ...session, routePath });
+    if (!current(session)) throw cancelled();
+    const entry = new URL(result.url);
+    if (
+      entry.protocol !== "http:" ||
+      entry.hostname !== "127.0.0.1" ||
+      !entry.port ||
+      entry.username ||
+      entry.password ||
+      entry.hash ||
+      !/^\/__magpie_enter\/[A-Za-z0-9_-]{43}$/.test(entry.pathname) ||
+      [...entry.searchParams].length !== 1 ||
+      entry.searchParams.get("to") !== routePath
+    )
+      throw failure();
+    const httpBase = entry.origin + PREVIEW_STREAM_BASE_PATH;
+    return {
+      uri: result.url,
+      documentUrl: entry.origin + routePath,
+      access: {
+        httpBase,
+        wsBase: `ws://${entry.host}${PREVIEW_STREAM_BASE_PATH}`,
+        credentials: true,
+        query: {},
+      },
+      fileUrl: (raw: string, operation: "upload" | "download") => {
+        if (!current(session)) throw cancelled();
+        const url = new URL(raw);
+        const required = ["threadId", "tabId", operation === "upload" ? "chooser" : "id"];
+        if (
+          url.origin !== entry.origin ||
+          url.username ||
+          url.password ||
+          url.hash ||
+          url.pathname !== `${PREVIEW_STREAM_BASE_PATH}/${operation}` ||
+          [...url.searchParams].length !== required.length ||
+          required.some((key) => !url.searchParams.get(key)?.trim())
+        )
+          throw failure();
+        return new URL(url.pathname.slice(1) + url.search, state.httpBaseUrl).href;
+      },
+    };
+  };
   const handle = (): MagpieSessionHandle => ({
     hostId: state.hostId,
     generation: state.generation,
@@ -210,13 +266,38 @@ export function createMagpieNativeTransport(
   const operation = <A extends MagpieSessionHandle>(
     run: (requestId: string, session: MagpieSessionHandle) => Promise<A>,
     signal?: AbortSignal | null,
+    direction?: "upload" | "download",
+    onProgress?: (progress: FileTransferProgress) => void,
   ): Promise<A> => {
     if (disposed || suspended || signal?.aborted) return Promise.reject(cancelled());
     const session = handle();
     const requestId = operationId();
     return new Promise<A>((resolve, reject) => {
       let settled = false;
+      const progress =
+        onProgress &&
+        bridge.addListener("transferProgress", (event) => {
+          if (
+            settled ||
+            event.requestId !== requestId ||
+            event.direction !== direction ||
+            !current(event) ||
+            !current(session)
+          )
+            return;
+          const bytesTransferred = Number(event.bytesTransferred);
+          const totalBytes = Number(event.totalBytes);
+          const bytesPerSecond = Number(event.bytesPerSecond);
+          if (
+            ![bytesTransferred, totalBytes, bytesPerSecond].every(
+              (value) => Number.isFinite(value) && value >= 0,
+            )
+          )
+            return;
+          onProgress({ bytesTransferred, totalBytes, bytesPerSecond });
+        });
       const cleanup = () => {
+        progress?.remove();
         pending.delete(requestId);
         signal?.removeEventListener("abort", abort);
       };
@@ -299,20 +380,29 @@ export function createMagpieNativeTransport(
   };
   const download = (
     url: string,
-    options?: { signal?: AbortSignal; suggestedFilename?: string },
+    options?: {
+      signal?: AbortSignal;
+      headers?: HeadersInit;
+      suggestedFilename?: string;
+      onProgress?: (progress: FileTransferProgress) => void;
+    },
   ): Promise<MagpieBridgeDownloadResponse> => {
     const safeUrl = boundUrl(url);
+    const headers = options?.headers ? safeHeaders(options.headers) : undefined;
     return operation(
       (requestId, session) =>
         bridge.downloadToTempFile({
           requestId,
           ...session,
           url: safeUrl,
+          ...(headers ? { headers } : {}),
           ...(options?.suggestedFilename === undefined
             ? {}
             : { suggestedFilename: options.suggestedFilename }),
         }),
       options?.signal,
+      "download",
+      options?.onProgress,
     ).then((result) => {
       if (!result.fileUri.startsWith("file://")) throw failure();
       return result;
@@ -321,7 +411,13 @@ export function createMagpieNativeTransport(
   const upload = (
     url: string,
     fileUri: string,
-    options?: { method?: string; mimeType?: string; headers?: HeadersInit; signal?: AbortSignal },
+    options?: {
+      method?: string;
+      mimeType?: string;
+      headers?: HeadersInit;
+      signal?: AbortSignal;
+      onProgress?: (progress: FileTransferProgress) => void;
+    },
   ): Promise<MagpieBridgeFetchResponse> => {
     const safeUrl = boundUrl(url);
     const headers = safeHeaders(options?.headers);
@@ -338,6 +434,8 @@ export function createMagpieNativeTransport(
           ...(options?.mimeType === undefined ? {} : { mimeType: options.mimeType }),
         }),
       options?.signal,
+      "upload",
+      options?.onProgress,
     );
   };
 
@@ -535,6 +633,11 @@ export function createMagpieNativeTransport(
     upload,
     updateHost,
     getHostState: () => state,
+    preparePreviewSurface,
+    openHostSettings: async () => {
+      if (disposed || suspended) throw cancelled();
+      await bridge.requestHostAction({ kind: "openHostSettings" });
+    },
     isActive: () => !disposed && !suspended,
     primaryTarget: () =>
       new PrimaryConnectionTarget({

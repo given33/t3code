@@ -28,13 +28,14 @@ import { environmentSession } from "./session";
 import {
   downloadAndShareAttachment,
   downloadAttachmentForPreview,
+  saveLocalFileToFiles,
   shareLocalAttachment,
 } from "../lib/attachmentDownload";
 import { copyTextWithHaptic } from "../lib/copyTextWithHaptic";
 import { loadLocalAttachmentPreview } from "../lib/localAttachmentPreview";
 import { mediaLibraryKind, saveToMediaLibrary } from "../lib/saveToMediaLibrary";
 
-type MediaMenuActionId = MediaActionId | "add-to-chat";
+type MediaMenuActionId = MediaActionId | "add-to-chat" | "save-to-files";
 
 const SAVED_CONFIRMATION_MS = 2_000;
 
@@ -77,7 +78,9 @@ export function useMediaActions(
   const libraryKind = source ? mediaLibraryKind(source.mimeType) : null;
   const controller = useRef<AbortController | null>(null);
   const savedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [busy, setBusy] = useState<"share" | "save-to-library" | "attach-file" | null>(null);
+  const [busy, setBusy] = useState<
+    "share" | "save-to-files" | "save-to-library" | "attach-file" | null
+  >(null);
   const [saved, setSaved] = useState(false);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cancels page-owned work and stops updating busy state on unmount
   useEffect(
@@ -106,13 +109,15 @@ export function useMediaActions(
           Dialog.alert(
             kind === "share"
               ? m(msg("Could not share file"))
-              : kind === "attach-file"
-                ? /^(image|video)\//.test(source?.mimeType ?? "")
-                  ? m(msg("Could not attach photo or video"))
-                  : m(msg("Could not attach file"))
-                : libraryKind === "video"
-                  ? m(msg("Could not save video"))
-                  : m(msg("Could not save image")),
+              : kind === "save-to-files"
+                ? m(msg("Could not save file"))
+                : kind === "attach-file"
+                  ? /^(image|video)\//.test(source?.mimeType ?? "")
+                    ? m(msg("Could not attach photo or video"))
+                    : m(msg("Could not attach file"))
+                  : libraryKind === "video"
+                    ? m(msg("Could not save video"))
+                    : m(msg("Could not save image")),
             errorDisplayMessage(error, m) ?? m(msg("Try again.")),
           );
         }
@@ -171,6 +176,17 @@ export function useMediaActions(
       allowInlineImage,
     });
   };
+
+  const saveToFiles = () =>
+    run("save-to-files", async (source, signal) => {
+      const file = await localMediaFile(source, signal, true);
+      if (!file) return;
+      try {
+        await saveLocalFileToFiles({ uri: file.uri, attachment: source, signal });
+      } finally {
+        file.dispose();
+      }
+    });
 
   const saveToLibrary = () =>
     run("save-to-library", async (source, signal) => {
@@ -290,12 +306,22 @@ export function useMediaActions(
                 },
               ]
             : []),
+          ...(Platform.OS === "ios"
+            ? [
+                {
+                  id: "save-to-files" as const,
+                  title: gt`Save to Files`,
+                  run: saveToFiles,
+                  disabled: busy !== null || !canReadMedia,
+                },
+              ]
+            : []),
           {
             id: "save" as const,
             title:
               busy === "share"
                 ? gt`Opening share sheet…`
-                : libraryKind !== null
+                : libraryKind !== null || Platform.OS === "ios"
                   ? gt({ context: "verb, opens the system share sheet" })`Share`
                   : gt`Save or share`,
             run: share,
