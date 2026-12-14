@@ -261,7 +261,6 @@ it("routes the terminal button to the selected child's existing terminal control
           childThreadId="child"
           subagents={[agent("child", "Child")] as never}
           parentThreadId="parent"
-          parentTitle="Parent"
           onSelect={vi.fn()}
           onClose={vi.fn()}
           onMaximize={vi.fn()}
@@ -273,8 +272,9 @@ it("routes the terminal button to the selected child's existing terminal control
     expect(terminal.disabled).toBe(false);
     act(() => terminal.click());
     expect(toggle).toHaveBeenCalledOnce();
-    expect(container.querySelector('[data-testid="magpie-subagent-context"]')).not.toBeNull();
-    expect(container.querySelector('[aria-label="Open parent"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="magpie-subagent-context"]')).toBeNull();
+    expect(container.querySelector('[aria-label="Open parent"]')).toBeNull();
+    expect(container.textContent).not.toContain("Parent thread");
   } finally {
     act(() => root.unmount());
     vi.unstubAllGlobals();

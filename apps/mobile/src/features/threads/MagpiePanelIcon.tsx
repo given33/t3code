@@ -3,6 +3,8 @@ import { Platform } from "react-native";
 import IconListDetails from "@tabler/icons-react-native/IconListDetails";
 import IconLayoutBottombar from "@tabler/icons-react-native/IconLayoutBottombar";
 import { withUniwind } from "uniwind";
+export { MagpieCanvasFade } from "./MagpieCanvasFade";
+export { useMagpieCanvasColor } from "./magpieTheme";
 
 const NativeSymbol = withUniwind(SymbolView, {
   tintColor: { fromClassName: "tintColorClassName", styleProperty: "accentColor" },

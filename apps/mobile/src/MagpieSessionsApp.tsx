@@ -70,7 +70,8 @@ function makeSession(bridge: MagpieOmniBridge, host: MagpieHostInitialProps, dir
         environmentId: host.environmentId,
         bottomTabInset: host.bottomTabInset,
         permissions: { readOnly: true, actions: false, terminal: false },
-        initialThreadId: null,
+        initialThreadId: host.initialThreadId ?? null,
+        onNotifyFirstPaint: createMagpieEmbedConfig(bridge, host, transport).onNotifyFirstPaint,
       }
     : createMagpieEmbedConfig(bridge, host, transport);
   const cleanups = new Set<() => void>();

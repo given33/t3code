@@ -753,7 +753,7 @@ describe("Magpie thread details WebView", () => {
 it("keeps details and dialogs transparent and expands only a feature toolbar", async () => {
   using screen = await render();
   const host = screen.container.firstElementChild as HTMLElement;
-  expect(host.style.top).toBe("111px");
+  expect(host.style.top).toBe("103px");
   expect(host.style.backgroundColor).toBe("transparent");
   expect(web().style).toEqual({ flex: 1, backgroundColor: "transparent" });
   expect(web().containerStyle).toEqual({ backgroundColor: "transparent", opacity: 0 });
@@ -867,6 +867,8 @@ it("shows only the official WebView content and opens children from that panel",
   );
   expect(screen.close).toHaveBeenCalledOnce();
   expect(open).toHaveBeenLastCalledWith("workflow-child");
+  expect(screen.container.querySelector('[data-testid="magpie-subagent-context"]')).toBeNull();
+  expect(screen.container.textContent).not.toContain("Parent thread");
   screen.rerender({ visible: false });
   act(() =>
     web().onMessage?.({

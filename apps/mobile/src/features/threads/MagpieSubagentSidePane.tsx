@@ -1,4 +1,5 @@
 import { useMagpiePanelMotion } from "./magpiePanelMotion";
+import { MAGPIE_THREAD_HEADER_HEIGHT } from "../../lib/layoutMetrics";
 import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Animated,
@@ -40,7 +41,6 @@ export function MagpieSubagentSidePane(props: {
   readonly environmentId: string;
   readonly childThreadId: string;
   readonly parentThreadId?: string;
-  readonly parentTitle?: string;
   readonly subagents: readonly OrchestrationV2Subagent[];
   readonly onSelect: (id: string) => void;
   readonly onMaximize: () => void;
@@ -174,7 +174,11 @@ export function MagpieSubagentSidePane(props: {
         <View
           testID="magpie-subagent-toolbar"
           className="flex-row items-center border-b border-border px-2"
-          style={{ paddingTop: insets.top, height: 52 + insets.top, gap: 2 }}
+          style={{
+            paddingTop: insets.top,
+            height: MAGPIE_THREAD_HEADER_HEIGHT + insets.top,
+            gap: 2,
+          }}
         >
           <SymbolView name="robot" size={16} tintColorClassName="accent-foreground" />
           <Text
@@ -227,26 +231,6 @@ export function MagpieSubagentSidePane(props: {
           </Pressable>
           {button(gt`Close subagent`, "sidebar.right", close)}
         </View>
-        {props.parentTitle ? (
-          <View testID="magpie-subagent-context" className="gap-2 border-b border-border px-3 py-3">
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={gt`Open parent`}
-              onPress={close}
-              className="flex-row items-center gap-2"
-            >
-              <SymbolView name="robot" size={14} tintColorClassName="accent-foreground" />
-              <Text numberOfLines={1} className="min-w-0 flex-1 text-xs text-foreground-muted">
-                {gt`Parent thread`} ? {props.parentTitle}
-              </Text>
-            </Pressable>
-            {agents[index] && deriveSubagentElapsedMs(agents[index]!, now) !== null ? (
-              <Text className="text-xs text-foreground-muted">
-                {gt`Worked for ${{ duration: formatDuration(deriveSubagentElapsedMs(agents[index]!, now)!, messages) }}`}
-              </Text>
-            ) : null}
-          </View>
-        ) : null}
         <View
           testID="magpie-subagent-body"
           className="flex-1"
@@ -280,7 +264,7 @@ export function MagpieSubagentSidePane(props: {
             pointerEvents={menu ? "auto" : "none"}
             className="absolute inset-x-2 rounded-xl border border-border p-2"
             style={{
-              top: 52 + insets.top,
+              top: MAGPIE_THREAD_HEADER_HEIGHT + insets.top,
               maxHeight: "65%",
               opacity: switcher.opacity,
               transform: [{ translateY: switcher.offset }],

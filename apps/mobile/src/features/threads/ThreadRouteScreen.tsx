@@ -1804,7 +1804,6 @@ function ThreadRouteContent(
                   environmentId={String(selectedThread.environmentId)}
                   childThreadId={childThreadId}
                   parentThreadId={String(selectedThread.id)}
-                  parentTitle={selectedThread.title}
                   subagents={selectedThreadDetail?.subagents ?? []}
                   onSelect={setChildThreadId}
                   onClose={() => setChildThreadId(null)}

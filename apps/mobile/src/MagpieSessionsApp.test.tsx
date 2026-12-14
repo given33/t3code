@@ -203,7 +203,7 @@ it("opens the thread synchronously while storage is pending and cleans the gener
   for (const install of mocks.installs) expect(install).toHaveBeenCalledOnce();
   for (const release of mocks.releases) expect(release).toHaveBeenCalledOnce();
 });
-it("keeps a direct-only launch out of the cached native thread and bridge callbacks", async () => {
+it("restores the cached thread and reports only first paint for a direct-only launch", async () => {
   const bridge = {
     notifyFirstPaint: mocks.notifyFirstPaint,
     notifyRouteChanged: mocks.notifyRouteChanged,
@@ -215,10 +215,10 @@ it("keeps a direct-only launch out of the cached native thread and bridge callba
     );
     await act(async () => mocks.frames.shift()!(0));
     expect(mocks.navigation).toHaveBeenCalledWith(
-      expect.objectContaining({ initialState: undefined }),
+      expect.objectContaining({ initialState: expect.any(Object) }),
     );
-    expect(mocks.open).not.toHaveBeenCalled();
-    expect(mocks.notifyFirstPaint).not.toHaveBeenCalled();
+    expect(mocks.open).toHaveBeenCalledWith(host.environmentId, host.initialThreadId);
+    expect(mocks.notifyFirstPaint).toHaveBeenCalledOnce();
     expect(mocks.notifyRouteChanged).not.toHaveBeenCalled();
   } finally {
     await act(async () => session.dispose());

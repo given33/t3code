@@ -416,7 +416,7 @@ describe("Magpie thread panels", () => {
       expect(pane.style.width).toBe("88%");
       expect(pane.style.backgroundColor).toBe(background);
       expect(header.style.paddingTop).toBe(`${top}px`);
-      expect(header.style.height).toBe(`${52 + top}px`);
+      expect(header.style.height).toBe(`${44 + top}px`);
     },
   );
   it.each([

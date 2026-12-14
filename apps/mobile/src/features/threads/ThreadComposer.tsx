@@ -5,6 +5,8 @@ import {
 } from "@t3tools/client-runtime/model-traits";
 import { resolveProviderOptionDescriptors } from "../../lib/providerOptions";
 import { MagpieVoiceHud } from "../voice-input/MagpieVoiceHud";
+import { MagpieCanvasFade } from "./MagpieCanvasFade";
+import { useMagpieCanvasColor } from "./magpieTheme";
 import { useMagpieEmbed } from "./MagpieEmbedContext";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
@@ -79,7 +81,6 @@ import { VideoPreviewModal, type VideoPreviewSource } from "../../components/ui/
 import { ComposerEditor, type ComposerEditorHandle } from "../../components/ComposerEditor";
 import {
   COMPOSER_BOTTOM_GUTTER,
-  COMPOSER_LAYOUT_TRANSITION,
   COMPOSER_TRANSITION_DURATION_MS,
   ComposerSurface,
   INLINE_EDITOR_MIN_WIDTH,
@@ -158,13 +159,10 @@ function ComposerRows(props: {
   return (
     <>
       {props.editor}
-      <Animated.View
-        className="flex-row items-center gap-[6px]"
-        layout={COMPOSER_LAYOUT_TRANSITION}
-      >
+      <View className="flex-row items-center gap-[6px]">
         {props.attachmentButton}
         {props.children}
-      </Animated.View>
+      </View>
     </>
   );
 }
@@ -305,6 +303,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   const foregroundColor = useUniwindTheme()["--color-foreground"];
   const embed = useMagpieEmbed(props.environmentId);
   const embedded = embed.embeddedMode === "magpie-omni";
+  const canvas = useMagpieCanvasColor();
   const scaledBodyText = useComposerTextRole();
   const bodyText = embedded ? { ...scaledBodyText, fontSize: 16, lineHeight: 26 } : scaledBodyText;
   const fallbackInputRef = useRef<ComposerEditorHandle>(null);
@@ -933,15 +932,11 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
           Platform.OS === "android" ? themeColorWithAlpha(composerPanel, 1) : undefined,
       }}
     >
-      {/* Use a plain View: Reanimated Animated.View drops experimental_backgroundImage on Android. */}
-      <View
-        className={
-          Platform.OS === "android"
-            ? "hidden"
-            : "absolute inset-0 bg-linear-to-b from-screen/0 via-screen/60 to-screen/90"
-        }
-        pointerEvents="none"
-      />
+      {Platform.OS !== "android" ? (
+        <View className="absolute inset-0" pointerEvents="none">
+          <MagpieCanvasFade canvas={canvas} />
+        </View>
+      ) : null}
       <Animated.View
         className="relative w-full self-center"
         style={{ maxWidth: props.contentMaxWidth }}
@@ -999,6 +994,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
         ) : null}
 
         <ComposerSurface
+          animateLayout={false}
           style={{
             borderRadius,
             borderCurve: "circular",
@@ -1064,7 +1060,6 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                         : undefined
                     }
                     style={compactEditor.editorStyle}
-                    layout={embedded ? COMPOSER_LAYOUT_TRANSITION : undefined}
                   >
                     {/* Keep the editor mounted at opacity 0 under the bars so its draft, height, and focus stay intact. */}
                     <View

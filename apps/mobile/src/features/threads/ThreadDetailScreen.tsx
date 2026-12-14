@@ -231,10 +231,7 @@ import {
   ESTIMATED_KEYBOARD_HEIGHT,
   USER_INPUT_TOGGLE_DURATION_MS,
 } from "./pendingUserInputLayout";
-import {
-  COMPOSER_LAYOUT_TRANSITION,
-  useComposerBottomInset,
-} from "../../components/ComposerSurface";
+import { useComposerBottomInset } from "../../components/ComposerSurface";
 import {
   COMPOSER_COLLAPSED_CHROME,
   ThreadComposer,
@@ -1836,7 +1833,6 @@ function ThreadDetailBody(
               instead of the auto-sized host jumping to Yoga's destination. */}
             <Animated.View
               pointerEvents="box-none"
-              layout={embed.embeddedMode === "magpie-omni" ? COMPOSER_LAYOUT_TRANSITION : undefined}
               style={
                 questionInFlow
                   ? (columnComposerWidthStyle ?? (isSplitLayout ? composerWidthStyle : undefined))

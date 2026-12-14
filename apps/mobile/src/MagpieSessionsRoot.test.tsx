@@ -153,7 +153,7 @@ afterEach(async () => {
   native.bridge = null;
 });
 describe("Magpie embedded root host gate", () => {
-  it("handles an initial bridge reset before the empty launch snapshot without restoring the pinned session", async () => {
+  it("keeps the preview visible across resets before and after the empty launch snapshot", async () => {
     const harnessState = harness();
     native.bridge = harnessState.bridge;
     let resolve!: (state: MagpieHostInitialProps | null) => void;
@@ -180,14 +180,15 @@ describe("Magpie embedded root host gate", () => {
       ),
     );
     await act(async () => harnessState.emit("hostStateChanged", null));
-    expect(dispose).toHaveBeenCalledOnce();
-    expect(element.textContent).toContain("Connecting");
+    expect(dispose).not.toHaveBeenCalled();
+    expect(element.textContent).toBe("native");
     await act(async () => resolve(null));
+    expect(dispose).toHaveBeenCalledOnce();
     expect(element.textContent).toBe("direct");
     expect(createSession).toHaveBeenCalledOnce();
     await act(async () => harnessState.emit("hostStateChanged", null));
-    expect(direct.dispose).toHaveBeenCalledOnce();
-    expect(element.textContent).toContain("Connecting");
+    expect(direct.dispose).not.toHaveBeenCalled();
+    expect(element.textContent).toBe("direct");
   });
   it("retires a read-only cold preview before direct-only fallback and never reuses it after a host event", async () => {
     const harnessState = harness();
@@ -210,6 +211,9 @@ describe("Magpie embedded root host gate", () => {
       ),
     );
     expect(dispose).toHaveBeenCalledOnce();
+    expect(element.textContent).toBe("direct");
+    await act(async () => harnessState.emit("hostStateChanged", null));
+    expect(direct.dispose).not.toHaveBeenCalled();
     expect(element.textContent).toBe("direct");
     await act(async () => harnessState.emit("hostStateChanged", { ...host, generation: 2 }));
     expect(direct.dispose).toHaveBeenCalledOnce();

@@ -179,7 +179,11 @@ function ThreadDetailsSurface(props: DetailsProps & { readonly onRetry: () => vo
       {!loading && mode === "feature" ? (
         <View
           className="flex-row items-center gap-4 px-4 border-b border-border/65"
-          style={{ paddingTop: insets.top, height: insets.top + 44, backgroundColor: canvas }}
+          style={{
+            paddingTop: insets.top,
+            height: insets.top + MAGPIE_THREAD_HEADER_HEIGHT,
+            backgroundColor: canvas,
+          }}
         >
           <Pressable
             className="flex-1 flex-row items-center gap-1"

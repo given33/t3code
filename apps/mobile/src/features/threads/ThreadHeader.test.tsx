@@ -38,7 +38,11 @@ vi.mock("../../state/entities", () => ({
 vi.mock("../../state/peerLinks", () => ({
   useLinkedEnvironments: (id: string | null) => (id ? mocks.linked : new Map()),
 }));
-vi.mock("./MagpiePanelIcon", () => ({ MagpiePanelIcon: () => <i /> }));
+vi.mock("./MagpiePanelIcon", () => ({
+  MagpiePanelIcon: () => <i />,
+  MagpieCanvasFade: () => <svg />,
+  useMagpieCanvasColor: () => "#FFFFFF",
+}));
 vi.mock("@effect/atom-react", () => ({ useAtomValue: () => null }));
 vi.mock("../../state/server", () => ({ serverEnvironment: { configValueAtom: () => null } }));
 vi.mock("../../state/session", () => ({ useEnvironmentScope: () => false }));
@@ -206,10 +210,10 @@ describe("Magpie thread navigation", () => {
       '[aria-label="Open sidebar"]',
     )!.parentElement!;
     expect(header.style.paddingTop).toBe(`${top}px`);
-    expect(header.style.height).toBe(`${52 + top}px`);
+    expect(header.style.height).toBe(`${44 + top}px`);
     expect(header.style.position).toBe("absolute");
-    expect(header.style.backgroundColor).toBe("");
-    expect(header.firstElementChild?.classList.contains("bg-linear-to-b")).toBe(true);
+    expect(header.style.backgroundColor).toBe("rgb(255, 255, 255)");
+    expect(header.firstElementChild).toHaveProperty("style.bottom", "-16px");
   });
   it("shows exactly three right actions, connects toggles, and keeps files in More", () => {
     using screen = setup(null, undefined, true);

@@ -152,6 +152,12 @@ function MagpieSessionsApp(props: MagpieHostInitialProps) {
     const accept = (value: MagpieHostInitialProps | null, snapshot = false) => {
       if (disposed) return;
       if (value === null) {
+        if (
+          preview &&
+          current?.host === preview &&
+          (!snapshot || current.directOnly || !configured.createDirectSession)
+        )
+          return;
         retire();
         if (snapshot && preview && configured.createDirectSession) {
           try {
@@ -210,7 +216,7 @@ function MagpieSessionsApp(props: MagpieHostInitialProps) {
         awaitingInitialSnapshot = false;
       },
       () => {
-        if (!disposed && revision === initialRevision) retire();
+        if (!disposed && revision === initialRevision && !preview) retire();
       },
     );
     return () => {

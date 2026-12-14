@@ -1,4 +1,4 @@
-import { MagpiePanelIcon } from "./MagpiePanelIcon";
+import { MagpieCanvasFade, MagpiePanelIcon, useMagpieCanvasColor } from "./MagpiePanelIcon";
 import { MAGPIE_THREAD_HEADER_HEIGHT } from "../../lib/layoutMetrics";
 import { NavigationContext, NavigationRouteContext, useNavigation } from "@react-navigation/native";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
@@ -281,6 +281,7 @@ export function MagpieThreadHeader(props: {
 }) {
   const gt = useGT();
   const insets = useSafeAreaInsets();
+  const canvas = useMagpieCanvasColor();
   const navigation = use(NavigationContext);
   const route = use(NavigationRouteContext);
   const goBack = useWorkspaceBackNavigation();
@@ -308,6 +309,7 @@ export function MagpieThreadHeader(props: {
         right: 0,
         zIndex: 10,
         paddingTop: insets.top,
+        backgroundColor: canvas,
         height: MAGPIE_THREAD_HEADER_HEIGHT + insets.top,
         flexDirection: "row",
         alignItems: "center",
@@ -317,8 +319,10 @@ export function MagpieThreadHeader(props: {
     >
       <View
         pointerEvents="none"
-        className="absolute inset-x-0 top-0 -bottom-4 bg-linear-to-b from-screen via-screen/95 to-screen/0"
-      />
+        style={{ position: "absolute", left: 0, right: 0, height: 16, bottom: -16 }}
+      >
+        <MagpieCanvasFade canvas={canvas} header />
+      </View>
       <Pressable
         accessibilityLabel={isSecondaryThread ? gt`Return to chat` : gt`Open sidebar`}
         onPress={isSecondaryThread ? (props.onReturnToThread ?? goBack) : togglePrimarySidebar}
