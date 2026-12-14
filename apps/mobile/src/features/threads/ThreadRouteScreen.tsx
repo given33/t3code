@@ -89,7 +89,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
-import { useSelectedThreadDetailState } from "../../state/use-thread-detail";
+import { useSelectedThreadQuietDetailState } from "../../state/use-thread-detail";
 import { useThreadSelection } from "../../state/use-thread-selection";
 import { GitActionProgressOverlay } from "./GitActionProgressOverlay";
 import {
@@ -157,6 +157,7 @@ import {
 import { MagpieThreadHeader, ThreadHeader } from "./ThreadHeader";
 import { useMagpieEmbed } from "./MagpieEmbedContext";
 import { usePrewarmThreadSubagents } from "./usePrewarmThreadSubagents";
+import { ThreadPrefetchContext } from "./threadPrefetch";
 import { useAppForeground } from "../../lib/appState";
 import { resumeThread } from "@t3tools/client-runtime/state/resume-thread";
 import {
@@ -181,7 +182,8 @@ export function usePrewarmRecentThreads(props: {
 }) {
   const { environmentId, threadId, enabled } = props;
   const registry = use(RegistryContext);
-  const active = enabled && environmentId !== null && threadId !== null;
+  const sessionPrefetch = use(ThreadPrefetchContext);
+  const active = !sessionPrefetch && enabled && environmentId !== null && threadId !== null;
   const retained = useRef<{
     environmentId: EnvironmentId;
     registry: typeof registry;
@@ -591,6 +593,22 @@ export function ThreadRouteScreen(props: ThreadRouteScreenProps) {
   );
 }
 
+export function pendingHostThreadRoute(
+  embed: Pick<ReturnType<typeof useMagpieEmbed>, "embeddedMode" | "environmentId">,
+  environmentId: string,
+  registered: boolean,
+  cached: boolean,
+) {
+  if (
+    registered ||
+    embed.embeddedMode !== "magpie-omni" ||
+    !embed.environmentId ||
+    environmentId !== embed.environmentId
+  )
+    return null;
+  return cached ? "keep" : "wait";
+}
+
 function LiveThreadRouteController(props: ThreadRouteScreenProps) {
   const gt = useGT();
   useAndroidWorkspaceBack();
@@ -618,7 +636,7 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
     selectedThread === null
       ? null
       : scopedThreadKey(selectedThread.environmentId, selectedThread.id);
-  const selectedThreadDetailState = useSelectedThreadDetailState();
+  const selectedThreadDetailState = useSelectedThreadQuietDetailState();
   const embed = useMagpieEmbed();
   const isFocused = useIsFocused();
   const foreground = useAppForeground();
@@ -724,19 +742,27 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
     error: detailError,
     errorBeforeConnected,
   });
-  const reopened = reopenedUnproven
-    ? reopenedThreadOutcome({
-        // A subagent opened beside the chat lives in this route's params, not on a route above.
-        alone: focused && params.inspector === undefined,
-        removed: removedByShell,
-        isLoadingConnections: !connectionsReady,
-        environmentRegistered: routeEnvironmentRuntime !== null,
-        connectionState: routeConnectionState,
-        detailStatus: selectedThreadDetailState.status,
-        detailHasError,
-        thread: routeThreadShown ? selectedThread : null,
-      })
-    : "keep";
+  const pendingHost = pendingHostThreadRoute(
+    embed,
+    environmentId,
+    routeEnvironmentRuntime !== null,
+    routeThreadShown,
+  );
+  const reopened =
+    pendingHost ??
+    (reopenedUnproven
+      ? reopenedThreadOutcome({
+          // A subagent opened beside the chat lives in this route's params, not on a route above.
+          alone: focused && params.inspector === undefined,
+          removed: removedByShell,
+          isLoadingConnections: !connectionsReady,
+          environmentRegistered: routeEnvironmentRuntime !== null,
+          connectionState: routeConnectionState,
+          detailStatus: selectedThreadDetailState.status,
+          detailHasError,
+          thread: routeThreadShown ? selectedThread : null,
+        })
+      : "keep");
   if (reopened === "close") {
     return (
       <ReopenedThreadClose environmentId={environmentId} threadId={ThreadId.make(threadIdRaw)} />
@@ -847,7 +873,7 @@ function ThreadRouteHeader(
 
 function ThreadRouteContent(
   props: ThreadRouteScreenProps & {
-    readonly selectedThreadDetailState: ReturnType<typeof useSelectedThreadDetailState>;
+    readonly selectedThreadDetailState: ReturnType<typeof useSelectedThreadQuietDetailState>;
   },
 ) {
   const gt = useGT();
@@ -1792,7 +1818,6 @@ function ThreadRouteContent(
                 visible: detailsVisible,
                 onOpenExternal: openDetailsLink,
                 onClose: closeDetails,
-                onOpenSubagent: setChildThreadId,
               }
             : undefined
         }

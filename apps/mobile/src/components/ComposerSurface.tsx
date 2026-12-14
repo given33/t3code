@@ -63,7 +63,10 @@ export function useCompactComposerEditor(
   const editorWidth = useSharedValue(0);
   const inset =
     Platform.OS === "android" ? COLLAPSED_EDITOR_DEFAULT_INSET : collapsedEditorInset(text);
-  const minimum = Math.max(INLINE_EDITOR_HEIGHT, Math.ceil(text.lineHeight) + 2 * inset);
+  const minimum = Math.max(
+    twoRows ? 42 : INLINE_EDITOR_HEIGHT,
+    Math.ceil(text.lineHeight) + 2 * inset,
+  );
   const height = Math.max(
     minimum,
     Math.min(text.lineHeight * 4 + 2 * inset, contentHeight + 2 * inset),
@@ -127,7 +130,6 @@ export function useCompactComposerEditor(
     editorStyle: twoRows
       ? {
           width: "100%" as const,
-          paddingHorizontal: 4,
           height,
           overflow: "hidden" as const,
         }
@@ -149,7 +151,16 @@ export function useCompactComposerEditor(
       scrollEnabled: Platform.OS === "android" || contentHeight >= text.lineHeight * 4,
       contentInsetVertical: inset,
       onContentSizeChange: (size: { width: number; height: number }) => {
-        setContentSize(size);
+        setContentSize((current) => {
+          if (Math.abs(current.height - size.height) > 0.5) return size;
+          if (twoRows) return current;
+          if (compactWidth > 0) {
+            const wasOverflowing = current.width > compactWidth;
+            const nextOverflowing = size.width > compactWidth;
+            return wasOverflowing === nextOverflowing ? current : size;
+          }
+          return Math.abs(current.width - size.width) <= 0.5 ? current : size;
+        });
       },
       style: { flex: 1 },
     },
@@ -260,8 +271,8 @@ export function useComposerChrome() {
   return {
     usesLargeControls,
     controlSize: usesLargeControls ? ("large" as const) : ("regular" as const),
-    borderRadius: embedded ? 20 : usesLargeControls ? 31 : 27,
-    paddingVertical: embedded ? 4 : usesLargeControls ? 9 : floatingSidebarComposer ? 6 : 2,
+    borderRadius: embedded ? 22 : usesLargeControls ? 31 : 27,
+    paddingVertical: embedded ? 8 : usesLargeControls ? 9 : floatingSidebarComposer ? 6 : 2,
   };
 }
 

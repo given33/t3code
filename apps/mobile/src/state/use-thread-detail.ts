@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { PendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
 import type { EnvironmentThreadStructure } from "@t3tools/client-runtime/state/models";
-import type { EnvironmentThread } from "@t3tools/client-runtime/state/shell";
+import { EMPTY_ENVIRONMENT_THREAD_STATE } from "@t3tools/client-runtime/state/threads";
 import type {
   EnvironmentId,
   OrchestrationV2ThreadProjection,
@@ -9,13 +9,15 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
+import * as Option from "effect/Option";
+import { useMemo } from "react";
 
 import { environmentThreadDetails, useEnvironmentThread } from "./threads";
 import { useThreadSelection } from "./use-thread-selection";
 
-const EMPTY_THREAD_PROJECTION_ATOM = Atom.make<EnvironmentThread | null>(null).pipe(
-  Atom.withLabel("mobile-thread-projection:empty"),
-);
+const EMPTY_STATUS = Atom.make(EMPTY_ENVIRONMENT_THREAD_STATE.status);
+const EMPTY_HISTORY = Atom.make(EMPTY_ENVIRONMENT_THREAD_STATE.history);
+const EMPTY_TEXT = Atom.make<string | null>(null);
 const EMPTY_THREAD_STRUCTURE_ATOM = Atom.make<EnvironmentThreadStructure | null>(null).pipe(
   Atom.withLabel("mobile-thread-structure:empty"),
 );
@@ -36,14 +38,26 @@ export function useSelectedThreadDetailState() {
   );
 }
 
-function useThreadProjection(target: ThreadDetailTarget): EnvironmentThread | null {
+export function useSelectedThreadQuietDetailState() {
+  const { selectedThreadDetailRef: ref } = useThreadSelection();
+  const structure = useQuietThreadStructure(ref);
+  const status = useAtomValue(ref ? environmentThreadDetails.statusAtom(ref) : EMPTY_STATUS);
+  const history = useAtomValue(ref ? environmentThreadDetails.historyAtom(ref) : EMPTY_HISTORY);
+  const error = useAtomValue(ref ? environmentThreadDetails.errorAtom(ref) : EMPTY_TEXT);
+  return useMemo(
+    () => ({
+      status,
+      history,
+      error: Option.fromNullishOr(error),
+      data: Option.fromNullishOr(structure?.projection),
+    }),
+    [status, history, error, structure],
+  );
+}
+
+export function useAssistantMessageText(ref: ScopedThreadRef | null, itemId?: string) {
   return useAtomValue(
-    target.environmentId === null || target.threadId === null
-      ? EMPTY_THREAD_PROJECTION_ATOM
-      : environmentThreadDetails.threadAtom({
-          environmentId: target.environmentId,
-          threadId: target.threadId,
-        }),
+    ref && itemId ? environmentThreadDetails.assistantMessageTextAtom(ref, itemId) : EMPTY_TEXT,
   );
 }
 
@@ -56,12 +70,21 @@ export function useQuietThreadStructure(
   );
 }
 
-export function useSelectedThreadProjection(): EnvironmentThread | null {
+export function useSelectedThreadProjection() {
   const { selectedThreadDetailRef } = useThreadSelection();
-  return useThreadProjection({
-    environmentId: selectedThreadDetailRef?.environmentId ?? null,
-    threadId: selectedThreadDetailRef?.threadId ?? null,
-  });
+  const environmentId = selectedThreadDetailRef?.environmentId;
+  const threadId = selectedThreadDetailRef?.threadId;
+  const snapshot = useMemo(
+    () =>
+      Atom.make((get) => {
+        if (!environmentId || !threadId) return null;
+        const ref = { environmentId, threadId };
+        if (!get(environmentThreadDetails.quietThreadAtom(ref))) return null;
+        return get.once(environmentThreadDetails.threadAtom(ref));
+      }),
+    [environmentId, threadId],
+  );
+  return useAtomValue(snapshot);
 }
 
 function useThreadVisibleTurnItems(
@@ -70,7 +93,7 @@ function useThreadVisibleTurnItems(
   return useAtomValue(
     target.environmentId === null || target.threadId === null
       ? EMPTY_VISIBLE_TURN_ITEMS_ATOM
-      : environmentThreadDetails.visibleTurnItemsAtom({
+      : environmentThreadDetails.timelineVisibleTurnItemsAtom({
           environmentId: target.environmentId,
           threadId: target.threadId,
         }),

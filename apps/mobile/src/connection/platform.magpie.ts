@@ -6,15 +6,13 @@ import {
 import {
   ConnectionBlockedError,
   PrimaryConnectionRegistration,
+  type PrimaryConnectionTarget,
   Connectivity,
   Wakeups,
 } from "@t3tools/client-runtime/connection";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
-import { authClientMetadata } from "../lib/authClientMetadata";
-import * as ConnectionStorage from "./storage";
-import * as EnvironmentOwnedDataCleanup from "./environment-owned-data-cleanup";
 import { requireMagpieSessionTransport } from "./magpieSession";
 
 const blocked = () =>
@@ -24,33 +22,45 @@ const blocked = () =>
       detail: "Connections are managed by the Magpie host.",
     }),
   );
-export const layer = Layer.unwrap(
-  Effect.sync(() => {
-    const transport = requireMagpieSessionTransport();
-    const primary = transport.primaryTarget();
-    const storage = Layer.effect(
+export function magpieConnectionTargets(primary: PrimaryConnectionTarget, directOnly: boolean) {
+  const includeSaved = (id: string) => directOnly || id !== primary.environmentId;
+  return Layer.merge(
+    Layer.effect(
       Persistence.ConnectionTargetStore,
       Effect.map(Persistence.ConnectionTargetStore, (store) => ({
         list: store.list.pipe(
           Effect.map((targets) =>
             targets.filter(
               (target) =>
-                target._tag === "BearerConnectionTarget" &&
-                target.environmentId !== primary.environmentId,
+                target._tag === "BearerConnectionTarget" && includeSaved(target.environmentId),
             ),
           ),
         ),
-        listDisabled: store.listDisabled.pipe(
-          Effect.map((ids) => ids.filter((id) => id !== primary.environmentId)),
-        ),
-        listRemoved: store.listRemoved.pipe(
-          Effect.map((ids) => ids.filter((id) => id !== primary.environmentId)),
-        ),
-        listPinned: store.listPinned.pipe(
-          Effect.map((ids) => ids.filter((id) => id !== primary.environmentId)),
-        ),
+        listDisabled: store.listDisabled.pipe(Effect.map((ids) => ids.filter(includeSaved))),
+        listRemoved: store.listRemoved.pipe(Effect.map((ids) => ids.filter(includeSaved))),
+        listPinned: store.listPinned.pipe(Effect.map((ids) => ids.filter(includeSaved))),
       })),
-    ).pipe(Layer.provideMerge(ConnectionStorage.layer));
+    ),
+    Layer.succeed(PlatformConnectionSource.PlatformConnectionSource, {
+      registrations: Stream.succeed(
+        directOnly ? [] : [new PrimaryConnectionRegistration({ target: primary })],
+      ),
+    }),
+  );
+}
+
+export const layer = Layer.unwrap(
+  Effect.promise(async () => {
+    const transport = requireMagpieSessionTransport();
+    const [{ authClientMetadata }, ConnectionStorage, EnvironmentOwnedDataCleanup] =
+      await Promise.all([
+        import("../lib/authClientMetadata"),
+        import("./storage"),
+        import("./environment-owned-data-cleanup"),
+      ]);
+    const storage = magpieConnectionTargets(transport.primaryTarget(), transport.directOnly).pipe(
+      Layer.provideMerge(ConnectionStorage.layer),
+    );
     return Layer.mergeAll(
       transport.capabilitiesLayer,
       storage,
@@ -63,11 +73,6 @@ export const layer = Layer.unwrap(
       }),
       Connectivity.layer({ status: Effect.succeed("online"), changes: Stream.empty }),
       Wakeups.layer({ changes: Stream.empty }),
-      Layer.succeed(PlatformConnectionSource.PlatformConnectionSource, {
-        registrations: Stream.succeed(
-          transport.directOnly ? [] : [new PrimaryConnectionRegistration({ target: primary })],
-        ),
-      }),
     );
   }),
 );

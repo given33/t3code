@@ -1,7 +1,11 @@
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { OpeningThreadLoadingScreen, usePrewarmRecentThreads } from "./ThreadRouteScreen";
+import {
+  OpeningThreadLoadingScreen,
+  pendingHostThreadRoute,
+  usePrewarmRecentThreads,
+} from "./ThreadRouteScreen";
 const mocks = vi.hoisted(() => ({
   embeddedMode: "magpie-omni" as string | undefined,
   branded: vi.fn(),
@@ -165,6 +169,17 @@ describe("thread opening fallback", () => {
       }
     },
   );
+});
+
+it("keeps cached Magpie threads or waits for their host without masking unrelated missing environments", () => {
+  const embed = { embeddedMode: "magpie-omni", environmentId: "host" } as const;
+  expect(pendingHostThreadRoute(embed, "host", false, true)).toBe("keep");
+  expect(pendingHostThreadRoute(embed, "host", false, false)).toBe("wait");
+  expect(pendingHostThreadRoute(embed, "other", false, false)).toBeNull();
+  expect(pendingHostThreadRoute(embed, "host", true, true)).toBeNull();
+  expect(
+    pendingHostThreadRoute({ ...embed, embeddedMode: "standalone" }, "host", false, false),
+  ).toBeNull();
 });
 
 function RecentHarness(props: Parameters<typeof usePrewarmRecentThreads>[0]) {

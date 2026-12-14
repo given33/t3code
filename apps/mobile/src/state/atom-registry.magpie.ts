@@ -14,6 +14,10 @@ export const appAtomRegistry: AtomRegistry.AtomRegistry = new Proxy(current, {
   },
 });
 
+export function isCurrentMagpieAtomRegistry(registry: AtomRegistry.AtomRegistry) {
+  return current === registry;
+}
+
 export function replaceMagpieAtomRegistry() {
   current.dispose();
   const next = AtomRegistry.make();

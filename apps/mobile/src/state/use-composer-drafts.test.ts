@@ -179,6 +179,10 @@ vi.mock("../features/sharing/incoming-share-storage", () => ({
 import type { DraftComposerAttachment } from "../lib/composerImages";
 import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
 import { appAtomRegistry } from "./atom-registry";
+import {
+  appAtomRegistry as magpieRegistry,
+  replaceMagpieAtomRegistry,
+} from "./atom-registry.magpie";
 import { moveQuestionAttachmentsToThread } from "./question-attachment-preparation";
 import { threadOutboxManager } from "./thread-outbox";
 import {
@@ -192,6 +196,7 @@ import {
   subscribeComposerDraftModelReconciliation,
   clearComposerDraftsEnvironment,
   composerDraftsAtom,
+  composerDraftsLoadedAtom,
   composerCloudDraftsAtom,
   createNewTaskDraft,
   createComposerDraftContextHistory,
@@ -209,7 +214,9 @@ import {
   releaseUnusedComposerAttachmentFiles,
   removeComposerDraftsForEnvironment,
   replaceComposerDraftAttachments,
+  replaceComposerDraftsRegistry,
   resetComposerDraftsLoadState,
+  schedulePersistComposerState,
   restoreCloudComposerDrafts,
   retargetNewTaskDraft,
   setComposerDraftText,
@@ -1486,6 +1493,165 @@ describe("mobile composer drafts", () => {
       worktreePath: null,
       startFromOrigin: true,
     });
+  });
+
+  it.each([true, false])(
+    "retains edits through Magpie preview, retirement and live registries (loaded: %s)",
+    async (loaded) => {
+      vi.useFakeTimers();
+      const first = replaceMagpieAtomRegistry();
+      using _get = vi.spyOn(appAtomRegistry, "get").mockImplementation(magpieRegistry.get);
+      using _set = vi.spyOn(appAtomRegistry, "set").mockImplementation(magpieRegistry.set);
+      const image = {
+        id: "photo",
+        type: "image" as const,
+        name: "photo.png",
+        mimeType: "image/png",
+        sizeBytes: 3,
+        fileUri: "file:///documents/t3-composer-attachments/photo.png",
+        previewUri: "file:///documents/t3-composer-attachments/photo.png",
+      };
+      const saved = { text: "Previous draft", attachments: [image] };
+      const sticky = { instanceId: "codex", model: "model-a" };
+      const memory = { codex: { "model-a": [{ id: "reasoningEffort", value: "high" }] } };
+      const signedOut = { account: { drafts: { archived: saved }, queuedMessages: [] } };
+      composerDraftFileMocks.setDocument({
+        schemaVersion: 1,
+        drafts: { saved },
+        stickyModelSelection: sticky,
+        modelOptionMemory: memory,
+        signedOutDrafts: signedOut,
+      });
+      if (loaded) await waitForComposerDraftsLoaded();
+      else composerDraftFileMocks.blockRead();
+      try {
+        ensureComposerDraftsLoaded();
+        setComposerDraftText("editing", "Unsent");
+        appendComposerDraftAttachments("editing", [image]);
+        const flush = flushComposerDrafts();
+        const retired = replaceComposerDraftsRegistry(replaceMagpieAtomRegistry);
+        const live = replaceComposerDraftsRegistry(replaceMagpieAtomRegistry);
+        expect(() => first.get(composerDraftsAtom)).toThrow("registry is disposed");
+        expect(() => retired.get(composerDraftsAtom)).toThrow("registry is disposed");
+        expect(live.get(composerDraftsLoadedAtom)).toBe(loaded);
+        expect(live.get(composerDraftsAtom).editing).toMatchObject({
+          text: "Unsent",
+          attachments: [image],
+        });
+        if (!loaded) {
+          await vi.advanceTimersByTimeAsync(200);
+          expect(composerDraftFileMocks.getWrites()).toHaveLength(0);
+          composerDraftFileMocks.releaseRead();
+        }
+        await flush;
+        await flushComposerDrafts();
+        expect(live.get(composerDraftsLoadedAtom)).toBe(true);
+        expect(live.get(composerDraftsAtom).saved).toEqual(saved);
+        expect(live.get(composerCloudDraftsAtom).signedOut).toEqual(signedOut);
+        expect(live.get(modelOptionMemoryAtom)).toEqual(memory);
+        expect(live.get(stickyComposerModelSelectionAtom)).toEqual(sticky);
+        expect(composerDraftFileMocks.getWrites().length).toBeGreaterThan(0);
+        for (const document of composerDraftFileMocks.getWrites()) {
+          expect(JSON.parse(document)).toMatchObject({
+            drafts: { saved, editing: { text: "Unsent", attachments: [image] } },
+            signedOutDrafts: signedOut,
+            stickyModelSelection: sticky,
+            modelOptionMemory: memory,
+          });
+        }
+      } finally {
+        composerDraftFileMocks.releaseRead();
+        replaceMagpieAtomRegistry();
+      }
+    },
+  );
+
+  it("rebases owned attachments in active and signed-out drafts after iOS rotates the container", async () => {
+    const { Paths } = await import("expo-file-system");
+    const prefix = "file:///var/mobile/Containers/Data/Application/";
+    const oldRoot = `${prefix}11111111-1111-4111-8111-111111111111/Documents`;
+    const newRoot = `${prefix}22222222-2222-4222-8222-222222222222/Documents`;
+    const path = "/t3-composer-attachments/33333333-3333-4333-8333-333333333333-photo.png";
+    const photo = {
+      id: "photo",
+      type: "image",
+      name: "photo.png",
+      mimeType: "image/png",
+      sizeBytes: 3,
+      fileUri: oldRoot + path,
+      previewUri: oldRoot + path,
+    };
+    const external = {
+      ...photo,
+      id: "external",
+      previewUri: "data:image/png;base64,YWJj",
+      fileUri: "file:///picker/photo.png",
+    };
+    const draft = { text: "Look", attachments: [photo, external] };
+    composerDraftFileMocks.setDocument({
+      schemaVersion: 1,
+      drafts: { current: draft },
+      signedOutDrafts: { account: { drafts: { other: draft }, queuedMessages: [] } },
+    });
+    const original = Paths.document.uri;
+    Object.assign(Paths.document, { uri: newRoot });
+    try {
+      await waitForComposerDraftsLoaded();
+      const expected = [
+        { ...photo, fileUri: newRoot + path, previewUri: newRoot + path },
+        external,
+      ];
+      expect(getComposerDraftSnapshot("current").attachments).toEqual(expected);
+      expect(
+        appAtomRegistry.get(composerCloudDraftsAtom).signedOut.account?.drafts.other?.attachments,
+      ).toEqual(expected);
+    } finally {
+      Object.assign(Paths.document, { uri: original });
+    }
+  });
+
+  it("never writes a blank registry when a queued debounce outlives its hydration", async () => {
+    vi.useFakeTimers();
+    replaceMagpieAtomRegistry();
+    using _get = vi.spyOn(appAtomRegistry, "get").mockImplementation(magpieRegistry.get);
+    using _set = vi.spyOn(appAtomRegistry, "set").mockImplementation(magpieRegistry.set);
+    const image = {
+      id: "saved-image",
+      type: "image",
+      name: "old.png",
+      mimeType: "image/png",
+      sizeBytes: 3,
+      fileUri: "file:///documents/t3-composer-attachments/old.png",
+      previewUri: "file:///documents/t3-composer-attachments/old.png",
+    };
+    const saved = { text: "Saved", attachments: [image] };
+    composerDraftFileMocks.setDocument({ schemaVersion: 1, drafts: { saved } });
+    composerDraftFileMocks.blockRead();
+    try {
+      schedulePersistComposerState();
+      await vi.advanceTimersByTimeAsync(200);
+      const flush = flushComposerDrafts();
+      composerDraftFileMocks.releaseRead();
+      composerDraftFileMocks.blockRead();
+      const live = replaceComposerDraftsRegistry(replaceMagpieAtomRegistry);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(live.get(composerDraftsLoadedAtom)).toBe(false);
+      expect(live.get(composerDraftsAtom)).toEqual({});
+      expect(composerDraftFileMocks.getWrites()).toHaveLength(0);
+      setComposerDraftText("saved", "Typed before loading");
+      composerDraftFileMocks.releaseRead();
+      await flush;
+      expect(live.get(composerDraftsLoadedAtom)).toBe(true);
+      const merged = { text: "Typed before loading\n\nSaved", attachments: [image] };
+      expect(getComposerDraftSnapshot("saved")).toMatchObject(merged);
+      expect(composerDraftFileMocks.getWrites().length).toBeGreaterThan(0);
+      for (const document of composerDraftFileMocks.getWrites()) {
+        expect(JSON.parse(document).drafts.saved).toMatchObject(merged);
+      }
+    } finally {
+      composerDraftFileMocks.releaseRead();
+      replaceMagpieAtomRegistry();
+    }
   });
 
   it("flush waits for pending hydration instead of clobbering disk", async () => {

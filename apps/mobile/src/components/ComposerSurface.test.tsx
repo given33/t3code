@@ -109,11 +109,11 @@ it("keeps the same sticky view and list offset through transient UIKit bar measu
 it("keeps the two-row editor expanded with the same glass shape even on iPad", () => {
   expect(actual.chrome).toMatchObject({
     usesLargeControls: false,
-    borderRadius: 20,
-    paddingVertical: 4,
+    borderRadius: 22,
+    paddingVertical: 8,
   });
   expect(actual.editor.isExpanded).toBe(true);
-  expect(actual.editor.editorStyle).toMatchObject({ width: "100%" });
+  expect(actual.editor.editorStyle).toMatchObject({ width: "100%", height: 42 });
   expect(actual.editor.editorStyle).not.toHaveProperty("position");
   expect(actual.editor.editorProps.scrollEnabled).toBe(false);
 });
@@ -123,6 +123,11 @@ it("keeps the full-width input above the bottom toolbar after content measuremen
   const padding = 2 * actual.editor.editorProps.contentInsetVertical;
   await act(async () => actual.editor.editorProps.onContentSizeChange({ width: 220, height: 78 }));
   expect(actual.editor.editorStyle).toMatchObject({ height: 78 + padding });
+  const sameLine = actual.editor;
+  await act(async () =>
+    actual.editor.editorProps.onContentSizeChange({ width: 300, height: 78.5 }),
+  );
+  expect(actual.editor).toBe(sameLine);
   expect(actual.editor.editorProps.scrollEnabled).toBe(false);
   await act(async () => actual.editor.editorProps.onContentSizeChange({ width: 220, height: 900 }));
   expect(actual.editor.editorStyle).toMatchObject({ height: 104 + padding });

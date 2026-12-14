@@ -324,15 +324,15 @@ describe("Magpie thread details WebView", () => {
       importantForAccessibility: "no-hide-descendants",
     });
     expect(mocks.surface?.style).not.toHaveProperty("display");
-    expect(mocks.inject).toHaveBeenLastCalledWith(expect.stringContaining("backToDetails()"));
+    const pause = "window.__MAGPIE_WEB_DETAILS__?.pause();true;";
+    expect(mocks.inject).toHaveBeenLastCalledWith(pause);
     screen.rerender({ threadId: "intermediate" });
-    expect(mocks.inject).toHaveBeenLastCalledWith(
-      expect.stringContaining('resume("/env/intermediate")'),
-    );
+    expect(mocks.inject).toHaveBeenLastCalledWith(pause);
     screen.rerender({ threadId: "second:child" });
-    expect(mocks.inject).toHaveBeenLastCalledWith(
-      expect.stringContaining('resume("/env/second%3Achild")'),
-    );
+    expect(mocks.inject).toHaveBeenLastCalledWith(pause);
+    expect(mocks.inject.mock.calls.some(([script]) => script.includes("?.resume("))).toBe(false);
+    screen.rerender({ visible: true });
+    expect(screen.container.textContent).toContain("Loading");
     act(() =>
       web().onMessage?.({
         nativeEvent: {
@@ -340,13 +340,12 @@ describe("Magpie thread details WebView", () => {
         },
       } as never),
     );
-    screen.rerender({ visible: true });
     expect(screen.container.textContent).not.toContain("Loading");
     expect(screen.container.querySelector("[data-webview]")).toBe(mounted);
     expect(web().source).toEqual(initialSource);
     expect(mocks.prepare).toHaveBeenCalledOnce();
     expect(mocks.inject).toHaveBeenLastCalledWith(
-      'window.__MAGPIE_WEB_DETAILS__?.resume("/env/second%3Achild");true;',
+      'window.__MAGPIE_WEB_DETAILS__?.refreshVisible("/env/second%3Achild");true;',
     );
     mocks.state = { ...mocks.state, generation: 5 };
     await act(async () => screen.rerender());
@@ -398,7 +397,7 @@ describe("Magpie thread details WebView", () => {
     using screen = await render();
     localStorage.setItem(
       "t3code:client-settings:v1",
-      JSON.stringify({ fontSize: 18, language: "en" }),
+      JSON.stringify({ fontSize: 18, language: "en", sideThreadOpenTarget: "panel" }),
     );
     const storage = vi.fn();
     window.addEventListener("storage", storage);
@@ -407,19 +406,18 @@ describe("Magpie thread details WebView", () => {
       expect(JSON.parse(localStorage.getItem("t3code:client-settings:v1")!)).toEqual({
         fontSize: 18,
         language: "zh",
-        sideThreadOpenTarget: "main",
+        sideThreadOpenTarget: "panel",
       });
       expect(storage).toHaveBeenCalledWith(
         expect.objectContaining({
           key: "t3code:client-settings:v1",
-          newValue: '{"fontSize":18,"language":"zh","sideThreadOpenTarget":"main"}',
+          newValue: '{"fontSize":18,"language":"zh","sideThreadOpenTarget":"panel"}',
         }),
       );
       localStorage.setItem("t3code:client-settings:v1", "invalid");
       new Function(detailsThemeScript("light", "pt-PT"))();
       expect(JSON.parse(localStorage.getItem("t3code:client-settings:v1")!)).toEqual({
         language: "pt-BR",
-        sideThreadOpenTarget: "main",
       });
       mocks.locale = "zh-Hans";
       screen.rerender();
@@ -673,7 +671,7 @@ describe("Magpie thread details WebView", () => {
       ["toast-viewport", "130", "details"],
       ["sheet-backdrop", "60", "details"],
       ["sheet-viewport", "60", "details"],
-      ["sheet-popup", "60", "feature"],
+      ["sheet-popup", "60", "sheet"],
       ["dialog-backdrop", "80", "details"],
       ["dialog-viewport", "80", "details"],
       ["dialog-popup", "80", "dialog"],
@@ -690,7 +688,7 @@ describe("Magpie thread details WebView", () => {
       await page.flush();
     }
     for (const [attribute, value, zIndex, mode] of [
-      ["data-right-panel-sheet", "", "60", "feature"],
+      ["data-right-panel-sheet", "", "60", "sheet"],
       ["role", "dialog", "80", "dialog"],
       ["role", "alertdialog", "80", "dialog"],
       ["role", "menu", "130", "details"],
@@ -708,6 +706,7 @@ describe("Magpie thread details WebView", () => {
     }
     for (const path of ["/pull-requests", "/issues", "/settings/appearance"]) {
       window.history.pushState(null, "", path);
+      document.querySelector("main")!.textContent = path;
       await page.flush();
       expect(page.messages.at(-1)).toMatchObject({ mode: "feature", ready: true });
       expect(root.classList.contains("magpie-thread-route")).toBe(false);
@@ -746,7 +745,8 @@ describe("Magpie thread details WebView", () => {
     expect(script).toContain("[data-thread-details-card]");
     expect(script).toContain("MutationObserver");
     expect(script).toContain("backToDetails");
-    expect(script).toContain('"pushState","replaceState"');
+    expect(script).not.toContain("pushState");
+    expect(script).not.toContain("openSubagent");
   });
 });
 
@@ -767,6 +767,20 @@ it("keeps details and dialogs transparent and expands only a feature toolbar", a
   expect(host.style.backgroundColor).toBe("transparent");
   expect(web().containerStyle).toEqual({ backgroundColor: "transparent", opacity: 1 });
   expect(screen.container.querySelector('[aria-label="Refresh"]')).toBeNull();
+  act(() =>
+    web().onMessage?.({
+      nativeEvent: { data: '{"type":"viewState","mode":"sheet","ready":true}' },
+    } as never),
+  );
+  expect(mocks.surface?.style).toMatchObject({
+    top: 0,
+    paddingTop: 59,
+    bottom: 96,
+    backgroundColor: "#FFFFFF",
+  });
+  expect(screen.container.querySelector("button")).toBeNull();
+  act(() => web().onMessage?.({ nativeEvent: { data: '{"type":"dismiss"}' } } as never));
+  expect(screen.close).not.toHaveBeenCalled();
 });
 it("dismisses blank space once and lets an open submenu close without dismissing details", async () => {
   using page = coordinator();
@@ -826,32 +840,44 @@ it("dismisses blank space once and lets an open submenu close without dismissing
   document.body.removeEventListener("click", underlay);
 });
 
-it("bridges delegate links, thread list items and router jumps without navigating the web thread", async () => {
+it("leaves delegate clicks and router jumps to Web and wakes the retained route on reopen", async () => {
+  const { pushState, replaceState } = history;
   using page = coordinator();
   await page.flush();
   await page.flush();
+  expect(history.pushState).toBe(pushState);
+  expect(history.replaceState).toBe(replaceState);
   for (const value of ["thread:delegated-task:task-a", "/threads/child-b", "/env/child-c"]) {
     const link = document.createElement("a");
     link.setAttribute("href", value);
     document.querySelector("[data-thread-details-card]")!.appendChild(link);
-    link.click();
-    expect(page.messages.at(-1)).toMatchObject({
-      type: "openSubagent",
-      threadId: value.split("/").at(-1),
+    const follow = vi.fn((event: MouseEvent) => {
+      expect(event.defaultPrevented).toBe(false);
+      event.preventDefault();
     });
+    link.addEventListener("click", follow);
+    link.click();
+    expect(follow).toHaveBeenCalledOnce();
+    expect(page.messages.at(-1)).toMatchObject({ type: "viewState", mode: "details" });
     expect(location.pathname).toBe("/env/thread");
     link.remove();
   }
   history.pushState(null, "", "/env/thread%3Adelegated-task%3Aworkflow");
-  expect(page.messages.at(-1)).toMatchObject({
-    type: "openSubagent",
-    threadId: "thread:delegated-task:workflow",
-  });
+  window.dispatchEvent(new PopStateEvent("popstate"));
+  await page.flush();
+  expect(page.messages.at(-1)).toMatchObject({ type: "viewState", mode: "feature" });
+  expect(location.pathname).toBe("/env/thread%3Adelegated-task%3Aworkflow");
+  const wake = vi.fn();
+  window.addEventListener("focus", wake, { once: true });
+  window.addEventListener("online", wake, { once: true });
+  page.run('window.__MAGPIE_WEB_DETAILS__.refreshVisible("/env/thread")');
+  await page.flush();
+  expect(wake.mock.calls.map(([event]) => event.type)).toEqual(["focus", "online"]);
   expect(location.pathname).toBe("/env/thread");
+  expect(page.messages.at(-1)).toMatchObject({ mode: "details", ready: true });
 });
-it("shows only the official WebView content and opens children from that panel", async () => {
-  const open = vi.fn();
-  using screen = await render(true, { onOpenSubagent: open });
+it("keeps the official WebView open on obsolete child messages", async () => {
+  using screen = await render();
   expect(screen.container.textContent).toBe("Loading");
   act(() =>
     web().onMessage?.({
@@ -865,8 +891,7 @@ it("shows only the official WebView content and opens children from that panel",
       nativeEvent: { data: '{"type":"openSubagent","threadId":"workflow-child"}' },
     } as never),
   );
-  expect(screen.close).toHaveBeenCalledOnce();
-  expect(open).toHaveBeenLastCalledWith("workflow-child");
+  expect(screen.close).not.toHaveBeenCalled();
   expect(screen.container.querySelector('[data-testid="magpie-subagent-context"]')).toBeNull();
   expect(screen.container.textContent).not.toContain("Parent thread");
   screen.rerender({ visible: false });
@@ -875,7 +900,7 @@ it("shows only the official WebView content and opens children from that panel",
       nativeEvent: { data: '{"type":"openSubagent","threadId":"stale"}' },
     } as never),
   );
-  expect(open).toHaveBeenCalledOnce();
+  expect(screen.close).not.toHaveBeenCalled();
 });
 
 it("keeps old web content covered until the new route is ready", async () => {

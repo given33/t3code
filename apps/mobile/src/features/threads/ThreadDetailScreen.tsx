@@ -193,7 +193,6 @@ import {
   threadEnvironment,
 } from "../../state/threads";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { threadStreamHaptics } from "./threadStreamHaptics";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useEnvironmentScopeDenied } from "../../state/session";
@@ -382,7 +381,6 @@ function ThreadViewEffects(props: { readonly threadRef: ScopedThreadRef | null }
   const threadRef = screenIsFocused && appIsActive ? props.threadRef : null;
   const config = useEnvironmentServerConfig(threadRef?.environmentId ?? null);
   const theme = useHtmlRenderTheme();
-  useAtomMount(threadStreamHaptics(threadRef));
   useAtomMount(
     previewEnvironment.htmlPreviewTheme(
       config?.environment.capabilities.htmlPreviewTheme === true ? threadRef : null,
@@ -528,9 +526,13 @@ function ThreadDetailBody(
   };
   const isKeyboardVisible = useKeyboardState((state) => state.isVisible);
   const liveKeyboardHeight = useKeyboardState((state) => state.height);
+  const [composerHeight, setComposerHeight] = useState<number | null>(null);
+  const latestComposerHeightRef = useRef<number | null>(null);
+  const keyboardVisibleRef = useRef(isKeyboardVisible);
   // Android can lose IME hide callbacks on backgrounding. Quarantine translation on resume unless focused input retained its keyboard.
   const [keyboardStateSuspect, setKeyboardStateSuspect] = useState(false);
   const ownedInputFocusedRef = useRef(false);
+  const [composerFocused, setComposerFocused] = useState(false);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to AppState on Android to mark keyboard state suspect when the app resumes
   useEffect(() => {
     if (Platform.OS !== "android") {
@@ -549,10 +551,15 @@ function ThreadDetailBody(
   useEffect(() => {
     // oxlint-disable-next-line react/set-state-in-effect -- Any native keyboard report clears the suspect flag set when the app resumed.
     setKeyboardStateSuspect(false);
+    keyboardVisibleRef.current = isKeyboardVisible;
+    if (!isKeyboardVisible && latestComposerHeightRef.current !== null) {
+      setComposerHeight(latestComposerHeightRef.current);
+    }
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Any keyboard visibility or height report clears the suspect flag set when the app resumed.
   }, [isKeyboardVisible, liveKeyboardHeight]);
   const handleOwnedInputFocusChange = (focused: boolean) => {
     ownedInputFocusedRef.current = focused;
+    setComposerFocused(focused);
     if (focused) {
       if (deviceType === "duo-folded" || deviceType === "duo-unfolded")
         setComposerOwnsKeyboard(true);
@@ -630,17 +637,21 @@ function ThreadDetailBody(
   // Aborted when the screen hides or unmounts; a hidden Activity pane keeps its state but re-runs
   // effects when shown, so each show arms a fresh scope.
   const threadScope = useRef(new AbortController());
-  const [composerHeight, setComposerHeight] = useState<number | null>(null);
   // The composer animates its height and reports a layout every frame. The feed follows those
   // frames on the UI thread through onComposerLayout; this is only an estimate, so committing
   // each frame would re-render the whole screen for the length of the animation.
   const composerHeightSettle = useRef<ReturnType<typeof setTimeout> | null>(null);
   const handleComposerHeightChange = (height: number) => {
+    latestComposerHeightRef.current = height;
+    if (composerHeightSettle.current !== null) {
+      clearTimeout(composerHeightSettle.current);
+      composerHeightSettle.current = null;
+    }
+    if (keyboardVisibleRef.current) return;
     setComposerHeight((current) => current ?? height);
-    if (composerHeightSettle.current !== null) clearTimeout(composerHeightSettle.current);
     composerHeightSettle.current = setTimeout(() => {
       composerHeightSettle.current = null;
-      setComposerHeight(height);
+      if (!keyboardVisibleRef.current) setComposerHeight(height);
     }, COMPOSER_HEIGHT_SETTLE_MS);
   };
   const [anchorMessageId, setAnchorMessageId] = useState<MessageId | null>(null);
@@ -1111,7 +1122,7 @@ function ThreadDetailBody(
       props.selectedThread.latestUserMessageAt !== null);
   const composerOverlapHeight =
     composerHeight ??
-    (embed.embeddedMode === "magpie-omni" ? 86 : COMPOSER_COLLAPSED_CHROME) +
+    (embed.embeddedMode === "magpie-omni" ? 104 : COMPOSER_COLLAPSED_CHROME) +
       (embed.embeddedMode !== "magpie-omni" &&
       !isProviderSubagent &&
       (deviceType === "pad" || hasSidebarTabBar)
@@ -1194,10 +1205,13 @@ function ThreadDetailBody(
       : !keyboardStateSuspect;
   const estimatedOverlayHeight = composerOverlapHeight;
   const contentInsetEndAdjustment = useSharedValue(estimatedOverlayHeight);
+  const reportedOverlayHeight = useRef(estimatedOverlayHeight);
   const onComposerLayout = useCallback(
     (event: LayoutChangeEvent) => {
-      // The composer already animates its measured height on each layout.
-      contentInsetEndAdjustment.set(event.nativeEvent.layout.height);
+      const height = event.nativeEvent.layout.height;
+      if (reportedOverlayHeight.current === height) return;
+      reportedOverlayHeight.current = height;
+      contentInsetEndAdjustment.set(height);
     },
     [contentInsetEndAdjustment],
   );
@@ -1323,8 +1337,8 @@ function ThreadDetailBody(
           (userInputCoverageApplies
             ? userInputInsetProgress.value * userInputCardCoverage.value
             : 0),
-    (value) => {
-      combinedContentInsetEndAdjustment.set(value);
+    (value, previous) => {
+      if (previous !== value) combinedContentInsetEndAdjustment.set(value);
     },
     [questionInFlow, userInputCoverageApplies],
   );
@@ -1666,6 +1680,7 @@ function ThreadDetailBody(
     clearFeedLongPress();
     feedTouchStartRef.current = null;
   };
+  const trackFeedTouch = Platform.OS === "android" || isKeyboardVisible || composerFocused;
 
   return (
     <View className="flex-1" onLayout={handleScreenLayout}>
@@ -1680,10 +1695,10 @@ function ThreadDetailBody(
       ) : showContent ? (
         <View
           style={{ flex: 1 }}
-          onTouchStart={handleFeedTouchStart}
-          onTouchMove={handleFeedTouchMove}
-          onTouchEnd={handleFeedTouchEnd}
-          onTouchCancel={handleFeedTouchCancel}
+          onTouchStart={trackFeedTouch ? handleFeedTouchStart : undefined}
+          onTouchMove={trackFeedTouch ? handleFeedTouchMove : undefined}
+          onTouchEnd={trackFeedTouch ? handleFeedTouchEnd : undefined}
+          onTouchCancel={trackFeedTouch ? handleFeedTouchCancel : undefined}
         >
           <View
             pointerEvents="none"

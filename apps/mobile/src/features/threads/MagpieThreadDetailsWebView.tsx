@@ -16,6 +16,7 @@ import {
   allowsDetailsNavigation,
   detailsCoordinatorScript,
   detailsThemeScript,
+  type DetailsViewMode,
   prepareThreadDetailsSurface,
   threadDetailsPath,
 } from "./magpieThreadDetailsWebViewBridge";
@@ -26,7 +27,6 @@ type DetailsProps = {
   readonly threadId: string;
   readonly onClose: () => void;
   readonly onOpenExternal?: ((url: string) => void) | undefined;
-  readonly onOpenSubagent?: ((threadId: string) => void) | undefined;
 };
 
 function DetailsLoadingMask({ onClose }: Pick<DetailsProps, "onClose">) {
@@ -98,18 +98,23 @@ function ThreadDetailsSurface(props: DetailsProps & { readonly onRetry: () => vo
   const [url, setUrl] = useState<string | null>(null);
   const [readyRoute, setReadyRoute] = useState<string | null>(null);
   const [error, setError] = useState(false);
-  const [mode, setMode] = useState<"details" | "dialog" | "feature">("details");
+  const [mode, setMode] = useState<DetailsViewMode>("details");
   const { environmentId, threadId, visible } = props;
   const routePath = threadDetailsPath(environmentId, threadId);
   if (readyRoute && readyRoute !== routePath) setReadyRoute(null);
   const loading = readyRoute !== routePath;
   const hidden = !motion.presented;
+  const fullPage = !loading && (mode === "sheet" || mode === "feature");
   const syncVisibility = useCallback(() => {
     if (ready.current !== routePath) ready.current = null;
-    web.current?.injectJavaScript(
-      `window.__MAGPIE_WEB_DETAILS__?.resume(${JSON.stringify(routePath)});${hidden ? "window.__MAGPIE_WEB_DETAILS__?.backToDetails();" : ""}true;`,
-    );
-  }, [routePath, hidden]);
+    if (visible) {
+      web.current?.injectJavaScript(
+        `window.__MAGPIE_WEB_DETAILS__?.refreshVisible(${JSON.stringify(routePath)});true;`,
+      );
+    } else if (hidden) {
+      web.current?.injectJavaScript("window.__MAGPIE_WEB_DETAILS__?.pause();true;");
+    }
+  }, [routePath, hidden, visible]);
   const startLoadingTimer = useCallback(() => {
     clearLoadingTimer();
     if (visible && ready.current !== routePath && !error) {
@@ -173,15 +178,15 @@ function ThreadDetailsSurface(props: DetailsProps & { readonly onRetry: () => vo
         right: 0,
         bottom: Math.max(insets.bottom, embed.bottomTabInset),
         zIndex: motion.presented ? 25 : -1,
-        backgroundColor: !loading && mode === "feature" ? canvas : "transparent",
+        paddingTop: fullPage ? insets.top : 0,
+        backgroundColor: fullPage ? canvas : "transparent",
       }}
     >
       {!loading && mode === "feature" ? (
         <View
           className="flex-row items-center gap-4 px-4 border-b border-border/65"
           style={{
-            paddingTop: insets.top,
-            height: insets.top + MAGPIE_THREAD_HEADER_HEIGHT,
+            height: MAGPIE_THREAD_HEADER_HEIGHT,
             backgroundColor: canvas,
           }}
         >
@@ -194,9 +199,6 @@ function ThreadDetailsSurface(props: DetailsProps & { readonly onRetry: () => vo
           >
             <SymbolView name="chevron.left" size={18} tintColorClassName="accent-foreground" />
             <Text>{gt`返回详情`}</Text>
-          </Pressable>
-          <Pressable accessibilityLabel={gt`Refresh`} onPress={retry}>
-            <SymbolView name="arrow.clockwise" size={20} tintColorClassName="accent-foreground" />
           </Pressable>
           <Pressable accessibilityLabel={gt`Close thread details`} onPress={props.onClose}>
             <SymbolView name="xmark" size={20} tintColorClassName="accent-foreground" />
@@ -230,9 +232,14 @@ function ThreadDetailsSurface(props: DetailsProps & { readonly onRetry: () => vo
             onMessage={(event) => {
               const state = parseDetailsViewState(event.nativeEvent.data);
               if (state && "type" in state) {
-                if (!visible || loading || (state.route && state.route !== routePath)) return;
+                if (
+                  !visible ||
+                  loading ||
+                  mode !== "details" ||
+                  (state.route && state.route !== routePath)
+                )
+                  return;
                 props.onClose();
-                if (state.type === "openSubagent") props.onOpenSubagent?.(state.threadId);
               } else if (state) {
                 if (state.route !== undefined && state.route !== routePath) return;
                 if (state.ready) {

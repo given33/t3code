@@ -1,5 +1,9 @@
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { RegistryContext } from "@effect/atom-react";
+import { Atom, AsyncResult } from "effect/reactivity";
+import * as Option from "effect/Option";
+import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections";
+import { installThreadPrefetch, ThreadPrefetchContext } from "./features/threads/threadPrefetch";
 import {
   createPathConfigForStaticNavigation,
   createStaticNavigation,
@@ -8,7 +12,7 @@ import {
   type NavigationState,
 } from "@react-navigation/native";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { StatusBar, View } from "react-native";
+import { AppState, StatusBar, View } from "react-native";
 import * as Dialog from "./components/ui/Dialog";
 import { OverlayPortalHost } from "./components/ui/OverlayPortal";
 import { createMagpieNativeTransport } from "./connection/magpieNativeTransport";
@@ -39,16 +43,25 @@ import { MagpieConnectingView, type MagpieSessionsSession } from "./MagpieSessio
 import { ProjectChipIconRasterizer } from "./native/ProjectChipIconImages";
 import type { MagpieHostInitialProps, MagpieOmniBridge } from "./native/magpieBridge";
 import { RootStack, workspaceLocationFromState } from "./Stack";
-import { replaceMagpieAtomRegistry } from "./state/atom-registry.magpie";
+import {
+  isCurrentMagpieAtomRegistry,
+  replaceMagpieAtomRegistry,
+} from "./state/atom-registry.magpie";
 import { installComposerAttachmentUploads } from "./state/composer-attachment-uploads";
 import { environmentShell } from "./state/shell";
 import { installThreadOutboxDelivery } from "./state/threadOutboxDelivery";
 import {
   environmentThreadShells,
+  environmentThreads,
   startOpeningEnvironmentThread,
   threadEnvironment,
 } from "./state/threads";
-import { subscribeComposerDraftModelReconciliation } from "./state/use-composer-drafts";
+import {
+  ensureComposerDraftsLoaded,
+  flushComposerDrafts,
+  replaceComposerDraftsRegistry,
+  subscribeComposerDraftModelReconciliation,
+} from "./state/use-composer-drafts";
 
 const Navigation = createStaticNavigation(RootStack);
 const pathConfig = { screens: createPathConfigForStaticNavigation(RootStack) ?? {} };
@@ -61,7 +74,7 @@ function makeSession(bridge: MagpieOmniBridge, host: MagpieHostInitialProps, dir
     directOnly,
   );
   const detach = attachMagpieSessionTransport(transport);
-  const registry = replaceMagpieAtomRegistry();
+  const registry = replaceComposerDraftsRegistry(replaceMagpieAtomRegistry);
   void replaceMagpieRuntime();
   const managedRuntime = runtime;
   const embed: ReturnType<typeof createMagpieEmbedConfig> = directOnly
@@ -108,7 +121,12 @@ function makeSession(bridge: MagpieOmniBridge, host: MagpieHostInitialProps, dir
       for (const listener of listeners) listener();
       for (const cleanup of [...cleanups].reverse()) cleanup();
       detach();
-      registry.dispose();
+      if (isCurrentMagpieAtomRegistry(registry)) {
+        void flushComposerDrafts().catch(() => {});
+        replaceComposerDraftsRegistry(replaceMagpieAtomRegistry);
+      } else {
+        registry.dispose();
+      }
       void managedRuntime.dispose();
     },
   };
@@ -148,7 +166,9 @@ function MagpieSessionProviders(props: {
           {...(props.host.colorScheme ? { hostColorScheme: props.host.colorScheme } : {})}
         >
           <I18nProvider>
-            <SessionsContent session={props.session} />
+            <ThreadPrefetchContext value={true}>
+              <SessionsContent session={props.session} />
+            </ThreadPrefetchContext>
           </I18nProvider>
         </AppearancePreferencesProvider>
       </MagpieEmbedProvider>
@@ -166,18 +186,105 @@ function buildInitialMagpieState(
     pathConfig,
   );
 }
+const liveEnvironments = Atom.make((get) =>
+  enabledEnvironmentIds(get(environmentCatalog.catalogValueAtom))
+    .filter((id) => get(environmentShell.statusAtom(id)) === "live")
+    .join(","),
+);
+
+function installSessionPrefetch({ registry }: ReturnType<typeof makeSession>) {
+  return installThreadPrefetch({
+    active: AppState.currentState === "active",
+    threads: () =>
+      registry
+        .get(environmentThreadShells.quietThreadShellsAtom)
+        .filter(
+          (thread) =>
+            registry.get(environmentShell.statusAtom(thread.environmentId)) === "live" &&
+            !registry
+              .get(threadEnvironment.pendingThreadIdsAtom(thread.environmentId))
+              .has(thread.id),
+        ),
+    subscribe: (schedule) => {
+      const shells = registry.subscribe(environmentThreadShells.quietThreadShellsAtom, schedule);
+      const live = registry.subscribe(liveEnvironments, schedule);
+      return () => {
+        shells();
+        live();
+      };
+    },
+    warm: ({ environmentId, threadId }, done) => {
+      const atom = environmentThreads.stateAtom(environmentId, threadId);
+      return registry.subscribe(
+        atom,
+        (result) => {
+          if (
+            AsyncResult.isFailure(result) ||
+            (AsyncResult.isSuccess(result) &&
+              (result.value.status === "live" ||
+                result.value.status === "deleted" ||
+                Option.isSome(result.value.error)))
+          )
+            done();
+        },
+        { immediate: true },
+      );
+    },
+    onActivity: (update, lowMemory) => {
+      const activity = AppState.addEventListener("change", (state) => update(state === "active"));
+      const memory = AppState.addEventListener("memoryWarning", lowMemory);
+      return () => {
+        activity.remove();
+        memory.remove();
+      };
+    },
+    onNetwork: (update) => {
+      let disposed = false;
+      let subscription: { remove: () => void } | undefined;
+      let received = false;
+      void import("expo-network")
+        .then(async (network) => {
+          if (disposed) return;
+          subscription = network.addNetworkStateListener((state) => {
+            received = true;
+            update(state);
+          });
+          const state = await network.getNetworkStateAsync();
+          if (!disposed && !received) update(state);
+        })
+        .catch(() => {
+          if (!disposed && !received) update({});
+        });
+      return () => {
+        disposed = true;
+        subscription?.remove();
+      };
+    },
+  });
+}
+
 function SessionsContent({ session }: { readonly session: ReturnType<typeof makeSession> }) {
   const theme = useMobileNavigationTheme();
   const [initialState] = useState(() => buildInitialMagpieState(session.embed));
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own native runtime listeners and registry subscriptions for the mounted session.
   useEffect(() => {
+    ensureComposerDraftsLoaded();
     void hydrateWorkspaceSelections();
     const releases = [
+      () => {
+        const subscription = AppState.addEventListener("change", (state) => {
+          if (state === "inactive" || state === "background") {
+            void flushComposerDrafts().catch(() => {});
+          }
+        });
+        return () => subscription.remove();
+      },
       installUiRuntimeMemoryWarningGc,
       installAppearanceRuntime,
       installPermissionUpdateNotice,
       installComposerAttachmentUploads,
       installThreadOutboxDelivery,
+      () => installSessionPrefetch(session),
       () =>
         subscribeComposerDraftModelReconciliation({
           registry: session.registry,

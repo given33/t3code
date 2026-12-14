@@ -5,6 +5,12 @@ import type { MagpieHostInitialProps, MagpieOmniBridge } from "./native/magpieBr
 const mocks = vi.hoisted(() => ({
   disposeRuntime: vi.fn(async () => {}),
   disposeRegistry: vi.fn(),
+  unsubscribePrefetch: vi.fn(),
+  currentRegistry: undefined as { dispose: () => void } | undefined,
+  ensureDrafts: vi.fn(),
+  flushDrafts: vi.fn(async () => {}),
+  listen: vi.fn<(_event: string, listener: (next: string) => void) => { remove: () => void }>(),
+  removeListener: vi.fn(),
   replaceRuntime: vi.fn(async () => {}),
   hydrate: vi.fn<() => Promise<void>>(),
   open: vi.fn(),
@@ -22,6 +28,7 @@ vi.mock("@effect/atom-react", () => ({
   RegistryContext: { Provider: ({ children }: { children?: ReactNode }) => children },
 }));
 vi.mock("react-native", () => ({
+  AppState: { addEventListener: mocks.listen },
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   StatusBar: () => null,
 }));
@@ -54,6 +61,9 @@ vi.mock("./state/threadOutboxDelivery", () => ({
   installThreadOutboxDelivery: () => mocks.installs[4]!(),
 }));
 vi.mock("./state/use-composer-drafts", () => ({
+  ensureComposerDraftsLoaded: mocks.ensureDrafts,
+  flushComposerDrafts: mocks.flushDrafts,
+  replaceComposerDraftsRegistry: (replace: () => unknown) => replace(),
   subscribeComposerDraftModelReconciliation: () => mocks.installs[5]!(),
 }));
 vi.mock("./lib/useUiRuntimeMemoryWarningGc", () => ({
@@ -67,7 +77,13 @@ vi.mock("./state/threads", () => ({
 vi.mock("./state/shell", () => ({ environmentShell: {} }));
 vi.mock("./connection/catalog", () => ({ environmentCatalog: {} }));
 vi.mock("./state/atom-registry.magpie", () => ({
-  replaceMagpieAtomRegistry: () => ({ dispose: mocks.disposeRegistry }),
+  isCurrentMagpieAtomRegistry: (registry: unknown) => mocks.currentRegistry === registry,
+  replaceMagpieAtomRegistry: () => {
+    mocks.currentRegistry?.dispose();
+    const registry = { dispose: mocks.disposeRegistry, subscribe: () => mocks.unsubscribePrefetch };
+    mocks.currentRegistry = registry;
+    return mocks.currentRegistry;
+  },
 }));
 vi.mock("./lib/runtime.magpie", () => ({
   runtime: { dispose: mocks.disposeRuntime },
@@ -139,7 +155,9 @@ const host: MagpieHostInitialProps = {
 let root: Root, element: HTMLDivElement;
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.currentRegistry = undefined;
   mocks.hydrate.mockResolvedValue(undefined);
+  mocks.listen.mockReturnValue({ remove: mocks.removeListener });
   mocks.disposed = false;
   mocks.frames = [];
   mocks.installs.forEach((install, i) => install.mockReturnValue(mocks.releases[i]));
@@ -172,6 +190,15 @@ it("opens the thread synchronously while storage is pending and cleans the gener
   );
   expect(element.textContent).toContain("Thread navigator");
   expect(element.textContent).toContain("overlay");
+  expect(mocks.ensureDrafts).toHaveBeenCalledOnce();
+  const [event, change] = mocks.listen.mock.calls[0]!;
+  expect(event).toBe("change");
+  change("active");
+  expect(mocks.flushDrafts).not.toHaveBeenCalled();
+  change("inactive");
+  expect(mocks.flushDrafts).toHaveBeenCalledOnce();
+  change("background");
+  expect(mocks.flushDrafts).toHaveBeenCalledTimes(2);
   expect(mocks.open).toHaveBeenCalledExactlyOnceWith("env", "thread");
   expect(mocks.appearance).toHaveBeenCalledWith(
     expect.objectContaining({ hostColorScheme: "dark" }),
@@ -199,6 +226,17 @@ it("opens the thread synchronously while storage is pending and cleans the gener
   });
   expect(mocks.disposed).toBe(true);
   expect(mocks.disposeRegistry).toHaveBeenCalledOnce();
+  expect(mocks.flushDrafts).toHaveBeenCalledTimes(3);
+  expect(mocks.flushDrafts.mock.invocationCallOrder[2]).toBeLessThan(
+    mocks.disposeRegistry.mock.invocationCallOrder[0]!,
+  );
+  expect(mocks.listen.mock.calls.map(([event]) => event)).toEqual([
+    "change",
+    "change",
+    "memoryWarning",
+  ]);
+  expect(mocks.removeListener).toHaveBeenCalledTimes(3);
+  expect(mocks.unsubscribePrefetch).toHaveBeenCalledTimes(2);
   expect(mocks.disposeRuntime).toHaveBeenCalledOnce();
   for (const install of mocks.installs) expect(install).toHaveBeenCalledOnce();
   for (const release of mocks.releases) expect(release).toHaveBeenCalledOnce();
