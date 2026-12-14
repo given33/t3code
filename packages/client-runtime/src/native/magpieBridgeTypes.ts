@@ -70,7 +70,17 @@ export interface MagpieBridgeDictationEvent extends MagpieSessionHandle {
   readonly level?: number;
   readonly code?: string;
 }
+export interface FileTransferProgress {
+  readonly bytesTransferred: number;
+  readonly totalBytes: number;
+  readonly bytesPerSecond: number;
+}
 export interface MagpieBridgeEvents {
+  readonly transferProgress: MagpieSessionHandle &
+    FileTransferProgress & {
+      readonly requestId: string;
+      readonly direction: "upload" | "download";
+    };
   readonly hostStateChanged: MagpieHostInitialProps | null;
   readonly wsOpen: MagpieBridgeSocketEvent;
   readonly wsMessage: MagpieBridgeSocketEvent & {

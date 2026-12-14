@@ -10,7 +10,20 @@ import * as Fiber from "effect/Fiber";
 import { AtomRegistry } from "effect/reactivity";
 
 import type { AtomCommand } from "./runtime.ts";
-import { runAttachmentUploadCycle } from "./attachments.ts";
+import {
+  directFileAttachmentUploadBytes,
+  formatAttachmentSize,
+  runAttachmentUploadCycle,
+} from "./attachments.ts";
+
+it("preserves streamed file sizes and formats large units", () => {
+  expect(directFileAttachmentUploadBytes(Number.MAX_SAFE_INTEGER, true)).toBe(
+    Number.MAX_SAFE_INTEGER,
+  );
+  expect(directFileAttachmentUploadBytes(50 * 1024 ** 2, true)).toBe(50 * 1024 ** 2);
+  expect(formatAttachmentSize(3.5 * 1024 ** 3, undefined, "en")).toBe("3.5 GB");
+  expect(formatAttachmentSize(1024 ** 4, undefined, "en")).toBe("1.0 TB");
+});
 
 const environmentId = EnvironmentId.make("environment-1");
 const registry = {} as AtomRegistry.AtomRegistry;

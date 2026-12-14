@@ -241,6 +241,10 @@ export function formatAttachmentSize(
     });
     megabyteFormats.set(locale, format);
   }
+  if (sizeBytes >= 1024 ** 4)
+    return resolve(msg`${{ size: format.format(sizeBytes / 1024 ** 4) }} TB`);
+  if (sizeBytes >= 1024 ** 3)
+    return resolve(msg`${{ size: format.format(sizeBytes / 1024 ** 3) }} GB`);
   return resolve(msg`${{ size: format.format(sizeBytes / (1024 * 1024)) }} MB`);
 }
 
