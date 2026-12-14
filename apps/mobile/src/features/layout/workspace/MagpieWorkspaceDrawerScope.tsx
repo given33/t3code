@@ -10,7 +10,7 @@ import {
   type NavigationProp,
   type ParamListBase,
 } from "@react-navigation/native";
-import { createContext, useMemo, useState, type ReactNode } from "react";
+import { Activity, createContext, useMemo, useState, type ReactNode } from "react";
 import {
   NativePrimaryColumnContext,
   NativeWorkspaceTabActivityContext,
@@ -60,16 +60,19 @@ type DrawerScopeProps = {
   readonly onClose: () => void;
   readonly initialTab?: WorkspaceTab | "settings";
   readonly visible?: boolean;
+  readonly transitioning?: boolean;
 };
 
 export function MagpieWorkspaceDrawerScope(props: DrawerScopeProps) {
   return (
-    <WorkspaceTabsProvider
-      key={props.initialTab}
-      initialTab={props.initialTab === "settings" ? "threads" : props.initialTab}
-    >
-      <DrawerScope {...props} />
-    </WorkspaceTabsProvider>
+    <Activity mode={props.visible === false && !props.transitioning ? "hidden" : "visible"}>
+      <WorkspaceTabsProvider
+        key={props.initialTab}
+        initialTab={props.initialTab === "settings" ? "threads" : props.initialTab}
+      >
+        <DrawerScope {...props} />
+      </WorkspaceTabsProvider>
+    </Activity>
   );
 }
 

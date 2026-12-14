@@ -7,6 +7,7 @@ import { NewThreadButton } from "../../components/NewThreadButton";
 import { FloatingActionButton } from "../../components/ui/FloatingActionButton";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { ScreenContent } from "../../components/ui/ScreenContent";
+import { useMagpieEmbed } from "../threads/MagpieEmbedContext";
 import { workspaceUsesColumns, type WorkspaceTab } from "./workspace/workspace-tabs-state";
 
 export function WorkspaceEmptyDetail(props: {
@@ -15,6 +16,8 @@ export function WorkspaceEmptyDetail(props: {
   readonly onAddConnection?: () => void;
 }) {
   const gt = useGT();
+  const embed = useMagpieEmbed();
+  const awaitingHost = embed.embeddedMode === "magpie-omni" && !!embed.environmentId;
   const pullRequests = props.tab === "pullRequests";
   const issues = props.tab === "issues";
   const settings = props.tab === "settings";
@@ -29,7 +32,13 @@ export function WorkspaceEmptyDetail(props: {
             : "flex-1 items-center justify-center bg-screen px-10"
         }
       >
-        {props.onAddConnection ? (
+        {props.onAddConnection && awaitingHost ? (
+          <EmptyState
+            title={gt`Connecting to environment`}
+            detail={gt`Loading threads…`}
+            variant="plain"
+          />
+        ) : props.onAddConnection ? (
           <View className="w-full max-w-[430px]">
             <EmptyState
               title={gt`No environments connected`}

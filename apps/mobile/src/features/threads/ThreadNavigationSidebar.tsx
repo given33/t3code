@@ -158,7 +158,8 @@ export function ThreadNavigationSidebar(props: ThreadNavigationSidebarProps) {
 }
 
 function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
-  const embedded = useMagpieEmbed().embeddedMode === "magpie-omni";
+  const embed = useMagpieEmbed();
+  const embedded = embed.embeddedMode === "magpie-omni";
   const gt = useGT();
   const searchHistory = useThreadSearchHistory(props.onSearchQueryChange);
   const rowLayout = useThreadRowLayout();
@@ -762,7 +763,9 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
       }}
     />
   );
+  const awaitingHost = embedded && !!embed.environmentId && workspaceEnvironments.length === 0;
   const showAddEnvironment =
+    !awaitingHost &&
     !catalogState.isLoadingConnections &&
     !catalogState.hasReadyEnvironment &&
     !catalogState.hasConnectingEnvironment;
@@ -775,19 +778,21 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             : "px-2 py-4 text-sm text-drawer-foreground-muted"
         }
       >
-        {catalogState.isLoadingConnections
-          ? gt`Loading threads…`
-          : showAddEnvironment
-            ? gt`No environments connected`
-            : props.searchQuery.trim().length > 0
-              ? threadSearch.isPending
-                ? gt`Searching thread messages…`
-                : threadSearch.failed
-                  ? gt`Couldn't search thread messages`
-                  : gt`No matching threads`
-              : selectedProjectScope !== null
-                ? gt`No threads in ${{ project: selectedProjectScope.title }}`
-                : gt`No threads yet`}
+        {awaitingHost
+          ? gt`Connecting to environment`
+          : catalogState.isLoadingConnections
+            ? gt`Loading threads…`
+            : showAddEnvironment
+              ? gt`No environments connected`
+              : props.searchQuery.trim().length > 0
+                ? threadSearch.isPending
+                  ? gt`Searching thread messages…`
+                  : threadSearch.failed
+                    ? gt`Couldn't search thread messages`
+                    : gt`No matching threads`
+                : selectedProjectScope !== null
+                  ? gt`No threads in ${{ project: selectedProjectScope.title }}`
+                  : gt`No threads yet`}
       </Text>
       {showAddEnvironment ? (
         <View className={Platform.OS === "android" ? "self-center" : "px-2"}>

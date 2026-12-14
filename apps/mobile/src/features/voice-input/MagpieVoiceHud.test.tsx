@@ -1,86 +1,44 @@
-import { act, type ReactNode } from "react";
+import { act, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import type { MagpieDictationAdapter } from "../threads/MagpieEmbedContext";
-const mocks = vi.hoisted(() => ({
-  create: vi.fn(),
-  gesture: null as unknown as {
-    onPanResponderGrant: () => void;
-    onPanResponderRelease: () => void;
-    onPanResponderMove: (
-      event: unknown,
-      gesture: { dx: number; dy: number; x0: number; y0: number; moveX: number; moveY: number },
-    ) => void;
-  },
-}));
-vi.mock("react-native", () => {
-  const View = ({ children }: { children?: ReactNode }) => <div>{children}</div>;
-  return {
-    Platform: { OS: "ios" },
-    View,
-    KeyboardAvoidingView: View,
-    useWindowDimensions: () => ({ width: 390, height: 844 }),
-    PanResponder: {
-      create: (gesture: typeof mocks.gesture) => {
-        mocks.create();
-        mocks.gesture = gesture;
-        return { panHandlers: {} };
-      },
-    },
-    Pressable: ({
-      children,
-      onPress,
-      disabled,
-    }: {
-      children?: ReactNode;
-      onPress: () => void;
-      disabled?: boolean;
-    }) => (
-      <button disabled={disabled} onClick={onPress}>
-        {children}
-      </button>
-    ),
-    TextInput: ({ value }: { value: string }) => <textarea readOnly value={value} />,
-  };
-});
-vi.mock("expo-haptics", () => ({ selectionAsync: vi.fn(async () => {}) }));
-vi.mock("react-native-reanimated", () => ({
-  default: { View: ({ children }: { children?: ReactNode }) => <div>{children}</div> },
-  useSharedValue: (value: number) => ({ value }),
-  useAnimatedStyle: (read: () => object) => read(),
-  withRepeat: (value: unknown) => value,
-  withTiming: (value: unknown) => value,
-  withDelay: (_delay: number, value: unknown) => value,
-  cancelAnimation: vi.fn(),
-  useReducedMotion: () => true,
-}));
-vi.mock("react-native-safe-area-context", () => ({
-  useSafeAreaInsets: () => ({ top: 59, left: 0, right: 0, bottom: 34 }),
-}));
-vi.mock("react-native-svg", () => ({
-  default: () => null,
-  Defs: () => null,
-  G: () => null,
-  LinearGradient: () => null,
-  Path: () => null,
-  Stop: () => null,
-}));
-vi.mock("../../components/ui/AppText", () => ({
-  AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
-}));
-vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
-vi.mock("../../components/ui/OverlayPortal", () => ({
-  OverlayPortal: ({ children }: { children?: ReactNode }) => children,
-}));
-vi.mock("../../lib/useUniwindTheme", () => ({
-  useUniwindTheme: () => ({
-    "--color-foreground": "black",
-    "--color-border": "gray",
-    "--color-card": "white",
-  }),
-}));
 import { MagpieEmbedProvider } from "../threads/MagpieEmbedContext";
-import { MagpieVoiceHud } from "./MagpieVoiceHud";
+import { useVoiceHud, useVoiceSessionKey, type MagpieVoiceHudProps } from "./MagpieVoiceHud.logic";
+const mocks = {
+  render: vi.fn(),
+  level: vi.fn(),
+  scale: vi.fn(),
+  selection: vi.fn(),
+  reduced: true,
+  gesture: null as unknown as ReturnType<typeof useVoiceHud>["handlers"],
+};
+function Probe(props: MagpieVoiceHudProps) {
+  const hud = useVoiceHud(props, {
+    width: 390,
+    height: 844,
+    bottom: 34,
+    reduced: mocks.reduced,
+    sample: mocks.level,
+    select: mocks.selection,
+    scale: mocks.scale,
+  });
+  useLayoutEffect(() => {
+    mocks.render(hud);
+    mocks.gesture = hud.handlers;
+  });
+  return (
+    <div data-sonar={hud.sonar} data-converting={hud.converting}>
+      {hud.toast}
+      {hud.instruction}
+      {hud.remaining}
+      {hud.cancelLabel}
+      {hud.editText}
+    </div>
+  );
+}
+function Harness(props: MagpieVoiceHudProps) {
+  return <Probe key={useVoiceSessionKey(props)} {...props} />;
+}
 let root: Root,
   element: HTMLDivElement,
   listener: Parameters<MagpieDictationAdapter["subscribe"]>[0] | undefined;
@@ -107,7 +65,7 @@ async function render(threadKey = "thread", generation = 1, disabled = false) {
           generation,
         }}
       >
-        <MagpieVoiceHud threadKey={threadKey} onInsert={insert} disabled={disabled} />
+        <Harness threadKey={threadKey} onInsert={insert} disabled={disabled} />
       </MagpieEmbedProvider>,
     ),
   );
@@ -126,6 +84,7 @@ beforeEach(async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   vi.useFakeTimers();
   vi.clearAllMocks();
+  mocks.reduced = true;
   element = document.createElement("div");
   document.body.append(element);
   root = createRoot(element);
@@ -137,13 +96,60 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 it("keeps one responder through level and partial updates and inserts without submitting", async () => {
+  const original = mocks.gesture;
   await hold();
+  mocks.render.mockClear();
+  await event("level");
   await event("level");
   await event("partial", "spoken draft");
-  expect(mocks.create).toHaveBeenCalledOnce();
+  expect(mocks.level.mock.lastCall?.[0].slice(0, 3)).toEqual([0.8, 0.8, 0]);
+  expect(mocks.render).not.toHaveBeenCalled();
+  expect(mocks.gesture).toBe(original);
   await act(async () => mocks.gesture.onPanResponderRelease());
   await event("final", "spoken draft");
   expect(insert).toHaveBeenCalledWith("spoken draft", false);
+});
+it("only taps once per changed target and cancels without inserting", async () => {
+  await hold();
+  mocks.selection.mockClear();
+  const move = (moveX: number) =>
+    mocks.gesture.onPanResponderMove(null, {
+      dx: moveX - 195,
+      dy: -120,
+      x0: 195,
+      y0: 770,
+      moveX,
+      moveY: 650,
+    });
+  await act(async () => {
+    move(300);
+    move(305);
+    move(80);
+    move(85);
+  });
+  expect(mocks.selection).toHaveBeenCalledTimes(2);
+  expect(element.textContent).toContain("Release to cancel");
+  await act(async () => mocks.gesture.onPanResponderRelease());
+  expect(adapter.cancel).toHaveBeenCalledOnce();
+  expect(insert).not.toHaveBeenCalled();
+});
+it("limits the recording rings and conversion pulse to their respective phases", async () => {
+  mocks.reduced = false;
+  await render();
+  const tap = () =>
+    act(async () => {
+      mocks.gesture.onPanResponderGrant();
+      mocks.gesture.onPanResponderRelease();
+    });
+  await tap();
+  expect(element.querySelector('[data-sonar="true"]')).not.toBeNull();
+  expect(mocks.scale.mock.calls).toEqual([[0.89], [1]]);
+  await tap();
+  expect(element.querySelector('[data-sonar="true"]')).toBeNull();
+  expect(element.querySelector('[data-converting="true"]')).not.toBeNull();
+  await event("final", "done");
+  expect(element.querySelector('[data-converting="true"]')).toBeNull();
+  expect(vi.getTimerCount()).toBe(0);
 });
 it("fills and focuses the composer for right-wing editing", async () => {
   await hold();
@@ -199,6 +205,8 @@ it("uses the inline microphone state without a separate cancel bar", async () =>
     mocks.gesture.onPanResponderRelease();
   });
   expect(adapter.start).toHaveBeenCalledOnce();
+  expect(element.querySelector('[data-sonar="true"]')).toBeNull();
+  expect(mocks.scale).not.toHaveBeenCalled();
   expect(element.textContent).not.toContain("Cancel");
   expect(element.textContent).not.toContain("Listening");
   await act(async () => {

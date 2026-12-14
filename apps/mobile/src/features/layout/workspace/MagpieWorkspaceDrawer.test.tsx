@@ -341,18 +341,21 @@ function render(initialTab?: "threads" | "pullRequests" | "issues" | "settings")
     selectDetail: mocks.select,
     startNewTask: mocks.compose,
   } as unknown as NonNullable<ContextType<typeof AdaptiveWorkspaceContext>>;
-  act(() =>
-    root.render(
-      <AdaptiveWorkspaceContext value={context}>
-        <MagpieWorkspaceDrawerScope initialTab={initialTab} onClose={close}>
-          <WorkspaceRootScreen />
-        </MagpieWorkspaceDrawerScope>
-      </AdaptiveWorkspaceContext>,
-    ),
-  );
+  const show = (visible: boolean) =>
+    act(() =>
+      root.render(
+        <AdaptiveWorkspaceContext value={context}>
+          <MagpieWorkspaceDrawerScope initialTab={initialTab} onClose={close} visible={visible}>
+            <WorkspaceRootScreen />
+          </MagpieWorkspaceDrawerScope>
+        </AdaptiveWorkspaceContext>,
+      ),
+    );
+  show(true);
   return {
     container,
     close,
+    show,
     [Symbol.dispose]() {
       act(() => root.unmount());
       vi.unstubAllGlobals();
@@ -361,6 +364,17 @@ function render(initialTab?: "threads" | "pullRequests" | "issues" | "settings")
 }
 
 describe("official workspace drawer", () => {
+  it("retains the selected tab while the closed drawer is hidden", () => {
+    using screen = render();
+    act(() =>
+      mocks.nativeDock.mock.lastCall![0].onSelectionChange({ nativeEvent: { tab: "issues" } }),
+    );
+    screen.show(false);
+    expect(screen.container.querySelector('[style*="display: none"]')).not.toBeNull();
+    screen.show(true);
+    expect(screen.container.textContent).toContain("issues:");
+    expect(screen.container.querySelector('[style*="display: none"]')).toBeNull();
+  });
   it("starts on the externally requested tab and blocks root resets that would expose standalone shells", () => {
     using screen = render("pullRequests");
     expect(screen.container.textContent).toContain("pullRequests:");

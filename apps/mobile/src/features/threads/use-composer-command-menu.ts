@@ -60,7 +60,7 @@ import {
   formatComposerModelMention,
   rankComposerModelMentions,
 } from "@t3tools/client-runtime/composer-model-mentions";
-import { useAtomRefresh } from "@effect/atom-react";
+import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { Atom } from "effect/reactivity";
 import { msg, useGT, useMessages } from "gt-react-native";
 import { useEffect, useState } from "react";
@@ -80,6 +80,7 @@ import { scoreSlashSkillQuery } from "./composerSlashSkillSearch";
 const idleWorkspaceSnapshotRefreshAtom: Atom.Atom<unknown> = Atom.make<void>(undefined).pipe(
   Atom.withLabel("mobile:provider-workspace-snapshot-refresh:idle"),
 );
+const emptyThreadShellsAtom = Atom.make(EMPTY_THREAD_SHELLS);
 
 function composerSelectionAtEnd(draftMessage: string): ComposerEditorSelection {
   return { start: draftMessage.length, end: draftMessage.length };
@@ -264,7 +265,8 @@ export function useComposerCommandMenu({
   draftMessage,
   ownerKey,
   environmentId,
-  threadShells = EMPTY_THREAD_SHELLS,
+  threadShells,
+  threadShellsAtom = emptyThreadShellsAtom,
   projects = EMPTY_PROJECTS,
   environments = EMPTY_ENVIRONMENTS,
   linkedEnvironments = NO_LINKED_ENVIRONMENTS,
@@ -290,6 +292,7 @@ export function useComposerCommandMenu({
   readonly ownerKey: string | null;
   readonly environmentId: EnvironmentId | null;
   readonly threadShells?: ReadonlyArray<EnvironmentThreadShell>;
+  readonly threadShellsAtom?: Atom.Atom<ReadonlyArray<EnvironmentThreadShell>>;
   readonly projects?: ReadonlyArray<ComposerProjectCandidate>;
   readonly environments?: ReadonlyArray<ComposerEnvironmentCandidate>;
   /** The machines `environmentId` links to, by name, whose threads the picker also offers. */
@@ -345,16 +348,6 @@ export function useComposerCommandMenu({
         })
       : idleWorkspaceSnapshotRefreshAtom,
   );
-  // Every draft change rechecks a stale snapshot, including drafts written by
-  // another surface (a prompt link) that never move the editor selection.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refreshes the provider workspace snapshot atom whenever the draft text changes from any surface
-  useEffect(() => {
-    refreshWorkspaceSnapshot();
-  }, [
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Draft changes are the recheck signal.
-    draftMessage,
-    refreshWorkspaceSnapshot,
-  ]);
   const onSelectionChange = (nextSelection: ComposerEditorSelection) => {
     setSelection(nextSelection);
   };
@@ -365,6 +358,18 @@ export function useComposerCommandMenu({
     }
     return detectComposerMenuTrigger(draftMessage, selection.end);
   })();
+  const shells = useAtomValue(
+    threadShells === undefined && trigger?.kind === "path"
+      ? threadShellsAtom
+      : emptyThreadShellsAtom,
+  );
+  const resolvedThreadShells = threadShells ?? shells;
+  const hasDraftMessage = draftMessage.length > 0;
+  const triggerKind = trigger?.kind;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refreshes the provider workspace snapshot atom when a draft or command menu opens
+  useEffect(() => {
+    if (hasDraftMessage || triggerKind) refreshWorkspaceSnapshot();
+  }, [hasDraftMessage, triggerKind, refreshWorkspaceSnapshot]);
   const pathSearch = useComposerPathSearch({
     environmentId,
     cwd: trigger?.kind === "path" ? projectCwd : null,
@@ -540,7 +545,7 @@ export function useComposerCommandMenu({
       const threadItems = environmentId
         ? matchComposerThreadItems(
             {
-              shells: threadShells,
+              shells: resolvedThreadShells,
               environmentId,
               linkedEnvironments,
               excludeThreadId: currentThreadId,
@@ -619,7 +624,7 @@ export function useComposerCommandMenu({
     }
     if (item.type === "thread") {
       if (!ownerKey || trigger.kind !== "path") return;
-      const shell = threadShells.find(
+      const shell = resolvedThreadShells.find(
         (candidate) =>
           candidate.environmentId === item.thread.environmentId &&
           candidate.id === item.thread.threadId,

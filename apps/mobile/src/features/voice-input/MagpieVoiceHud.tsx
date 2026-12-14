@@ -1,160 +1,108 @@
 import * as Haptics from "expo-haptics";
 import Animated, {
+  Easing,
+  FadeIn,
+  FadeInDown,
+  FadeOut,
+  type SharedValue,
   useSharedValue,
   useAnimatedStyle,
   withRepeat,
   withTiming,
   withDelay,
+  withSpring,
   cancelAnimation,
   useReducedMotion,
 } from "react-native-reanimated";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import { PanResponder, useWindowDimensions, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import Svg, { Defs, G, LinearGradient, Path, Stop } from "react-native-svg";
+import Svg, { Defs, LinearGradient, Path, Stop } from "react-native-svg";
 import { useGT } from "gt-react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { OverlayPortal } from "../../components/ui/OverlayPortal";
-import { useMagpieEmbed } from "../threads/MagpieEmbedContext";
 import {
-  MagpieVoiceSession,
-  magpieVoiceGesture,
-  type MagpieVoiceState,
-} from "../threads/MagpieVoiceSession";
+  SILENCE,
+  useVoiceHud,
+  useVoiceSessionKey,
+  type MagpieVoiceHudProps,
+} from "./MagpieVoiceHud.logic";
+const LEVEL_TIMING = { duration: 100, easing: Easing.out(Easing.quad) };
+const SPRING = { damping: 21, stiffness: 310, mass: 0.8 };
+const ENTER = FadeInDown.springify().damping(20).stiffness(270);
+const EXIT = FadeOut.duration(140);
+const MASK_ENTER = FadeIn.duration(160);
 
-type MagpieVoiceHudProps = {
-  readonly threadKey: string;
-  readonly disabled?: boolean;
-  readonly onFocus?: () => void;
-  readonly onInsert: (text: string, edit: boolean) => void;
-};
-
-export function MagpieVoiceHud(props: MagpieVoiceHudProps) {
-  const { generation } = useMagpieEmbed();
+const WaveformBar = memo(function WaveformBar({
+  levels,
+  index,
+  ink,
+  reduced,
+}: {
+  readonly levels: SharedValue<readonly number[]>;
+  readonly index: number;
+  readonly ink: string;
+  readonly reduced: boolean;
+}) {
+  const distance = Math.abs(index - 12);
+  const envelope = 1 - (0.55 * distance) / 12;
+  const response = Math.exp(-(distance ** 2) / 36) * (distance % 2 ? 0.78 : 1);
+  const style = useAnimatedStyle(() => {
+    const samples = levels.value;
+    const level = Math.max(samples[distance] ?? 0, (samples[0] ?? 0) * response) * envelope;
+    const scale = 0.14 + level * 0.86;
+    const opacity = 0.32 + level * 0.68;
+    return {
+      opacity: reduced ? opacity : withTiming(opacity, LEVEL_TIMING),
+      transform: [{ scaleY: reduced ? scale : withTiming(scale, LEVEL_TIMING) }],
+    };
+  });
   return (
-    <VoiceHudSession key={`${props.threadKey}:${generation}:${!!props.disabled}`} {...props} />
+    <Animated.View
+      style={[{ width: 2, height: 26, borderRadius: 1, backgroundColor: ink }, style]}
+    />
+  );
+});
+
+function ConversionPulse({ animated }: { readonly animated: boolean }) {
+  const pulse = useSharedValue(1);
+  const style = useAnimatedStyle(() => ({ opacity: pulse.value }));
+  const gt = useGT();
+  const startPulse = () => {
+    if (animated) pulse.set(withRepeat(withTiming(0.55, { duration: 650 }), 8, true));
+    return () => cancelAnimation(pulse);
+  };
+  return (
+    <Animated.View ref={startPulse} style={style}>
+      <Text style={{ color: "white", fontSize: 13 }}>{gt`Converting to text...`}</Text>
+    </Animated.View>
   );
 }
 
+export function MagpieVoiceHud(props: MagpieVoiceHudProps) {
+  return <VoiceHudSession key={useVoiceSessionKey(props)} {...props} />;
+}
+
 function VoiceHudSession(props: MagpieVoiceHudProps) {
-  const { dictationAdapter: adapter } = useMagpieEmbed();
   const window = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const gt = useGT();
-  const [state, setState] = useState<MagpieVoiceState>({
-    phase: "idle",
-    inline: false,
-    target: "insert",
-    text: "",
-    level: 0,
+  const reduced = useReducedMotion();
+  const micScale = useSharedValue(1);
+  const micStyle = useAnimatedStyle(() => ({ transform: [{ scale: micScale.value }] }));
+  const levels = useSharedValue(SILENCE);
+  const hud = useVoiceHud(props, {
+    width: window.width,
+    height: window.height,
+    bottom: insets.bottom,
+    reduced,
+    sample: (samples) => levels.set(samples),
+    select: () => void Haptics.selectionAsync().catch(() => undefined),
+    scale: (value) => micScale.set(withSpring(value, SPRING)),
   });
-  const [elapsed, setElapsed] = useState(0);
-  const [pressed, setPressed] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
-  const [levels, setLevels] = useState<number[]>(Array.from({ length: 13 }, () => 0));
-  const focus = useEffectEvent(() => props.onFocus?.());
-  const insertText = useEffectEvent((text: string, edit: boolean) => {
-    props.onInsert(text, edit);
-    if (edit) focus();
-  });
-  const onState = useEffectEvent((next: MagpieVoiceState) => {
-    if (next.phase === "starting") {
-      setElapsed(0);
-      setLevels(Array.from({ length: 13 }, () => 0));
-      setToast(null);
-      if (next.inline) focus();
-      void Haptics.selectionAsync().catch(() => undefined);
-    }
-    if (next.phase === "recording") {
-      setLevels((previous) => [next.level, ...previous.slice(0, 12)]);
-    }
-    if (next.notice === "permissionReady")
-      setToast(gt`Microphone access is ready. Tap again to dictate.`);
-    if (next.phase === "error")
-      setToast(
-        next.error?.includes("timed out")
-          ? gt`Dictation timed out. Please try again.`
-          : gt`Could not start dictation. Check microphone and speech recognition access.`,
-      );
-    setState(next);
-  });
-  const session = useRef<MagpieVoiceSession | null>(null);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- own the native dictation subscription and cancel it when this keyed thread session unmounts
-  useEffect(() => {
-    if (!adapter || props.disabled) return;
-    const current = new MagpieVoiceSession(
-      adapter,
-      (next) => onState(next),
-      (text, edit) => insertText(text, edit),
-    );
-    session.current = current;
-    return () => {
-      session.current = null;
-      current.dispose();
-    };
-  }, [adapter, props.disabled]);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- dismiss the native permission/error overlay and release its timer on unmount
-  useEffect(() => {
-    if (!toast) return;
-    const timer = setTimeout(() => setToast(null), 2800);
-    return () => clearTimeout(timer);
-  }, [toast]);
-  const active =
-    state.phase === "recording" || state.phase === "starting" || state.phase === "finishing";
-  const recording = state.phase === "recording" || state.phase === "starting";
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- update the native recording countdown while its interval is active
-  useEffect(() => {
-    if (!recording) return;
-    const started = Date.now();
-    const timer = setInterval(() => setElapsed(Math.floor((Date.now() - started) / 1000)), 500);
-    return () => clearInterval(timer);
-  }, [recording]);
-  const stageHeight = Math.min(window.width * 0.76336, 315);
-  const stageTop = window.height - insets.bottom - stageHeight;
-  const scale = window.width / 393;
-  const target = (left: number, right: number) => ({
-    left: left * scale,
-    right: right * scale,
-    top: stageTop + stageHeight * 0.29,
-    bottom: stageTop + stageHeight * 0.65,
-  });
-  const shouldStart = useEffectEvent(() => !props.disabled);
-  const press = useEffectEvent(() => {
-    setPressed(true);
-    session.current?.press();
-  });
-  const move = useEffectEvent(
-    (event: { dx: number; dy: number; x0: number; y0: number; moveX: number; moveY: number }) =>
-      session.current?.move(
-        event.dx,
-        event.dy,
-        magpieVoiceGesture(
-          { x: event.x0, y: event.y0 },
-          { x: event.moveX, y: event.moveY },
-          target(-35, 144),
-          target(249, 428),
-        ),
-      ),
-  );
-  const release = useEffectEvent(() => {
-    setPressed(false);
-    session.current?.release();
-  });
-  const cancelGesture = useEffectEvent(() => {
-    setPressed(false);
-    void session.current?.cancel();
-  });
-  const [gesture] = useState(() =>
-    PanResponder.create({
-      onStartShouldSetPanResponder: () => shouldStart(),
-      onPanResponderGrant: () => press(),
-      onPanResponderMove: (_, event) => move(event),
-      onPanResponderRelease: () => release(),
-      onPanResponderTerminate: () => cancelGesture(),
-      onPanResponderTerminationRequest: () => false,
-    }),
-  );
+  const { state, toast, session, active, recording, stageHeight } = hud;
+  const [gesture] = useState(() => PanResponder.create(hud.handlers));
   const cancel = state.target === "cancel";
   const bubbleColor = cancel ? "#FB5151" : "#95EC69";
   const ink = cancel ? "#6B1313" : "#367A23";
@@ -164,58 +112,52 @@ function VoiceHudSession(props: MagpieVoiceHudProps) {
       ? Math.min(window.width * 0.882, 346)
       : 162;
   const bubbleCenter = cancel ? Math.max(window.width * 0.164, 64) : window.width / 2;
+  const edit = state.target === "edit";
+  const bubbleStyle = useAnimatedStyle(() => ({
+    width: reduced ? bubbleWidth : withSpring(bubbleWidth, SPRING),
+    left: reduced
+      ? bubbleCenter - bubbleWidth / 2
+      : withSpring(bubbleCenter - bubbleWidth / 2, SPRING),
+    minHeight: reduced ? (edit ? 118 : 82) : withTiming(edit ? 118 : 82, { duration: 175 }),
+  }));
+  const tintStyle = useAnimatedStyle(() => ({
+    backgroundColor: reduced ? bubbleColor : withTiming(bubbleColor, { duration: 155 }),
+  }));
+  const waveStyle = useAnimatedStyle(() => ({
+    transform: [
+      { scale: reduced ? (edit ? 0.46 : 1) : withSpring(edit ? 0.46 : 1, SPRING) },
+      { scaleX: reduced ? (cancel ? 0.56 : 1) : withSpring(cancel ? 0.56 : 1, SPRING) },
+    ],
+  }));
+  const leftWing = useTargetScale(cancel, reduced);
+  const rightWing = useTargetScale(edit, reduced);
+  const dome = useTargetScale(!edit && !cancel, reduced, 1.025);
+  const motion = reduced ? {} : { entering: ENTER, exiting: EXIT };
   const waves = (
-    <View
+    <Animated.View
       accessibilityElementsHidden
-      style={{
-        height: 26,
-        flexDirection: "row",
-        gap: 2,
-        alignItems: "center",
-        justifyContent: "center",
-        ...(state.target === "edit"
-          ? { position: "absolute", right: 14, bottom: 10, transformOrigin: "right bottom" }
-          : {}),
-        transform: [{ scale: state.target === "edit" ? 0.46 : 1 }, { scaleX: cancel ? 0.56 : 1 }],
-      }}
+      style={[
+        {
+          height: 26,
+          flexDirection: "row",
+          gap: 2,
+          alignItems: "center",
+          justifyContent: "center",
+          ...(state.target === "edit"
+            ? { position: "absolute", right: 14, bottom: 10, transformOrigin: "right bottom" }
+            : {}),
+        },
+        waveStyle,
+      ]}
     >
-      {[
-        { id: "left", count: 6, offset: 0 },
-        { id: "center", count: 13, offset: 6 },
-        { id: "right", count: 6, offset: 19 },
-      ].map(({ id, count, offset }) => (
-        <View key={id} style={{ height: 26, flexDirection: "row", gap: 2, alignItems: "center" }}>
-          {Array.from({ length: count }, (_, index) => (
-            <View
-              key={index}
-              style={{
-                width: 2,
-                height:
-                  26 *
-                  (0.14 +
-                    0.86 *
-                      Math.min(
-                        1,
-                        Math.max(
-                          levels[Math.abs(index + offset - 12)] ?? 0,
-                          state.level *
-                            Math.exp(-((index + offset - 12) ** 2) / 36) *
-                            (Math.abs(index + offset - 12) % 2 === 0 ? 1 : 0.78),
-                        ) *
-                          (1 - (0.55 * Math.abs(index + offset - 12)) / 12),
-                      )),
-                backgroundColor: ink,
-                borderRadius: 1,
-              }}
-            />
-          ))}
-        </View>
+      {Array.from({ length: 25 }, (_, index) => (
+        <WaveformBar key={index} index={index} levels={levels} ink={ink} reduced={reduced} />
       ))}
-    </View>
+    </Animated.View>
   );
   return (
     <>
-      <View
+      <Animated.View
         {...gesture.panHandlers}
         accessible
         accessibilityRole="button"
@@ -233,25 +175,27 @@ function VoiceHudSession(props: MagpieVoiceHudProps) {
               ? void session.current?.stop()
               : session.current?.start(true))
         }
-        style={{
-          width: 32,
-          height: 32,
-          alignItems: "center",
-          justifyContent: "center",
-          opacity: props.disabled ? 0.4 : 1,
-          backgroundColor: state.inline && recording ? "#07c160" : "transparent",
-          borderRadius: 16,
-          transform: [{ scale: pressed ? 0.9 : 1 }],
-        }}
+        style={[
+          {
+            width: 32,
+            height: 32,
+            alignItems: "center",
+            justifyContent: "center",
+            opacity: props.disabled ? 0.4 : 1,
+            backgroundColor: state.inline && recording ? "#07c160" : "transparent",
+            borderRadius: 16,
+          },
+          micStyle,
+        ]}
       >
-        {state.inline && recording ? <InlineSonar /> : null}
+        {hud.sonar ? <InlineSonar /> : null}
         <SymbolView
           name="mic"
           size={18}
           tintColorClassName={state.inline && recording ? undefined : "accent-foreground-muted"}
           tintColor={state.inline && recording ? "white" : undefined}
         />
-      </View>
+      </Animated.View>
       {toast || (state.inline && state.phase === "finishing") ? (
         <OverlayPortal>
           <View
@@ -263,7 +207,8 @@ function VoiceHudSession(props: MagpieVoiceHudProps) {
               justifyContent: "center",
             }}
           >
-            <View
+            <Animated.View
+              {...motion}
               accessibilityRole="alert"
               style={{
                 maxWidth: window.width - 48,
@@ -273,37 +218,42 @@ function VoiceHudSession(props: MagpieVoiceHudProps) {
                 backgroundColor: "rgba(46,50,48,0.94)",
               }}
             >
-              <Text style={{ color: "white", fontSize: 13, textAlign: "center" }}>
-                {toast ?? gt`Converting to text...`}
-              </Text>
-            </View>
+              {toast ? (
+                <Text style={{ color: "white", fontSize: 13, textAlign: "center" }}>{toast}</Text>
+              ) : (
+                <ConversionPulse animated={hud.converting} />
+              )}
+            </Animated.View>
           </View>
         </OverlayPortal>
       ) : null}
-      {active && !state.inline ? (
+      {hud.stageVisible ? (
         <OverlayPortal>
           {/* An in-window portal preserves the original mic responder and the keyboard owner. */}
-          <View
+          <Animated.View
+            entering={reduced ? undefined : MASK_ENTER}
+            exiting={reduced ? undefined : EXIT}
             pointerEvents="none"
             style={{ position: "absolute", inset: 0, backgroundColor: "rgba(42,42,44,0.88)" }}
           >
             {state.phase !== "finishing" ? (
-              <View
-                style={{
-                  position: "absolute",
-                  width: bubbleWidth,
-                  minHeight: state.target === "edit" ? 118 : 82,
-                  left: bubbleCenter - bubbleWidth / 2,
-                  bottom: Math.min(window.width * 0.625, 246) + insets.bottom,
-                  borderRadius: 18,
-                  backgroundColor: bubbleColor,
-                  paddingVertical: state.target === "edit" ? 18 : 14,
-                  paddingHorizontal: state.target === "edit" ? 20 : 16,
-                  justifyContent: "center",
-                  alignItems: state.target === "edit" ? "flex-start" : "center",
-                  paddingBottom: state.target === "edit" ? 32 : 14,
-                  gap: 4,
-                }}
+              <Animated.View
+                {...motion}
+                style={[
+                  {
+                    position: "absolute",
+                    bottom: Math.min(window.width * 0.625, 246) + insets.bottom,
+                    borderRadius: 18,
+                    paddingVertical: state.target === "edit" ? 18 : 14,
+                    paddingHorizontal: state.target === "edit" ? 20 : 16,
+                    justifyContent: "center",
+                    alignItems: state.target === "edit" ? "flex-start" : "center",
+                    paddingBottom: state.target === "edit" ? 32 : 14,
+                    gap: 4,
+                  },
+                  bubbleStyle,
+                  tintStyle,
+                ]}
               >
                 {state.target === "edit" ? (
                   <Text
@@ -314,11 +264,11 @@ function VoiceHudSession(props: MagpieVoiceHudProps) {
                       opacity: state.text ? 1 : 0.55,
                     }}
                   >
-                    {state.text || gt`Listening...`}
+                    {hud.editText}
                   </Text>
                 ) : null}
                 {waves}
-                {elapsed >= 50 ? (
+                {hud.remaining ? (
                   <Text
                     style={{
                       color: ink,
@@ -327,24 +277,27 @@ function VoiceHudSession(props: MagpieVoiceHudProps) {
                       fontVariant: ["tabular-nums"],
                     }}
                   >
-                    {gt`${{ seconds: Math.max(0, 60 - elapsed) }} seconds left`}
+                    {hud.remaining}
                   </Text>
                 ) : null}
-                <View
-                  style={{
-                    position: "absolute",
-                    bottom: -5,
-                    width: 12,
-                    height: 12,
-                    borderRadius: 2,
-                    backgroundColor: bubbleColor,
-                    transform: [{ rotate: "45deg" }],
-                  }}
+                <Animated.View
+                  style={[
+                    {
+                      position: "absolute",
+                      bottom: -5,
+                      width: 12,
+                      height: 12,
+                      borderRadius: 2,
+                      transform: [{ rotate: "45deg" }],
+                    },
+                    tintStyle,
+                  ]}
                 />
-              </View>
+              </Animated.View>
             ) : null}
             {state.phase === "finishing" ? (
-              <View
+              <Animated.View
+                {...motion}
                 accessibilityRole="progressbar"
                 style={{
                   position: "absolute",
@@ -358,10 +311,11 @@ function VoiceHudSession(props: MagpieVoiceHudProps) {
                   backgroundColor: "rgba(46,50,48,0.94)",
                 }}
               >
-                <Text style={{ color: "white", fontSize: 13 }}>{gt`Converting to text...`}</Text>
-              </View>
+                <ConversionPulse animated={hud.converting} />
+              </Animated.View>
             ) : (
-              <View
+              <Animated.View
+                {...motion}
                 style={{
                   position: "absolute",
                   bottom: 0,
@@ -381,49 +335,71 @@ function VoiceHudSession(props: MagpieVoiceHudProps) {
                       color: "rgba(235,235,240,0.8)",
                     }}
                   >
-                    {cancel ? gt`Release to cancel` : gt`Release to edit text`}
+                    {hud.instruction}
                   </Text>
                 ) : null}
-                <Svg
-                  width="100%"
-                  height={stageHeight}
-                  viewBox="0 0 393 300"
-                  preserveAspectRatio="xMidYMax slice"
+                <Animated.View
+                  style={[
+                    { position: "absolute", inset: 0, transformOrigin: "left center" },
+                    leftWing,
+                  ]}
                 >
-                  <Defs>
-                    <LinearGradient id="magpie-voice-dome" x1="0" y1="0" x2="0" y2="1">
-                      <Stop offset="0%" stopColor="#9E9E9E" />
-                      <Stop offset="48%" stopColor="#B3B3B3" />
-                      <Stop offset="100%" stopColor="#C5C5C5" />
-                    </LinearGradient>
-                  </Defs>
-                  <G transform={cancel ? "translate(-0, -9.75) scale(1.065)" : undefined}>
+                  <Svg
+                    width="100%"
+                    height={stageHeight}
+                    viewBox="0 0 393 300"
+                    preserveAspectRatio="xMidYMax slice"
+                  >
                     <Path
                       fill={cancel ? "#E0E0E2" : "rgba(94,94,97,0.88)"}
                       d="M -34.7 125.1 A 682.6 682.6 0 0 1 137.0 87.2 A 37.1 37.1 0 0 1 143.5 161.2 A 608.4 608.4 0 0 0 -9.6 194.9 Z"
                     />
-                  </G>
-                  <G
-                    transform={
-                      state.target === "edit" ? "translate(-25.545, -9.75) scale(1.065)" : undefined
-                    }
+                  </Svg>
+                </Animated.View>
+                <Animated.View
+                  style={[
+                    { position: "absolute", inset: 0, transformOrigin: "right center" },
+                    rightWing,
+                  ]}
+                >
+                  <Svg
+                    width="100%"
+                    height={stageHeight}
+                    viewBox="0 0 393 300"
+                    preserveAspectRatio="xMidYMax slice"
                   >
                     <Path
-                      fill={state.target === "edit" ? "#E0E0E2" : "rgba(94,94,97,0.88)"}
+                      fill={edit ? "#E0E0E2" : "rgba(94,94,97,0.88)"}
                       d="M 256.0 87.2 A 682.6 682.6 0 0 1 427.7 125.1 L 402.6 194.9 A 608.4 608.4 0 0 0 249.5 161.2 A 37.1 37.1 0 0 1 256.0 87.2 Z"
                     />
-                  </G>
-                  <Path
-                    fill={state.target === "insert" ? "url(#magpie-voice-dome)" : "#595959"}
-                    d="M -8.0 211.0 A 592.6 592.6 0 0 1 401.0 211.0 L 401 306 L -8 306 Z"
-                  />
-                  <Path
-                    fill="none"
-                    stroke="rgba(255,255,255,0.24)"
-                    strokeWidth={1}
-                    d="M -8.0 211.0 A 592.6 592.6 0 0 1 401.0 211.0"
-                  />
-                </Svg>
+                  </Svg>
+                </Animated.View>
+                <Animated.View style={[{ transformOrigin: "center bottom" }, dome]}>
+                  <Svg
+                    width="100%"
+                    height={stageHeight}
+                    viewBox="0 0 393 300"
+                    preserveAspectRatio="xMidYMax slice"
+                  >
+                    <Defs>
+                      <LinearGradient id="magpie-voice-dome" x1="0" y1="0" x2="0" y2="1">
+                        <Stop offset="0%" stopColor="#9E9E9E" />
+                        <Stop offset="48%" stopColor="#B3B3B3" />
+                        <Stop offset="100%" stopColor="#C5C5C5" />
+                      </LinearGradient>
+                    </Defs>
+                    <Path
+                      fill={state.target === "insert" ? "url(#magpie-voice-dome)" : "#595959"}
+                      d="M -8.0 211.0 A 592.6 592.6 0 0 1 401.0 211.0 L 401 306 L -8 306 Z"
+                    />
+                    <Path
+                      fill="none"
+                      stroke="rgba(255,255,255,0.24)"
+                      strokeWidth={1}
+                      d="M -8.0 211.0 A 592.6 592.6 0 0 1 401.0 211.0"
+                    />
+                  </Svg>
+                </Animated.View>
                 <Text
                   style={{
                     position: "absolute",
@@ -435,7 +411,7 @@ function VoiceHudSession(props: MagpieVoiceHudProps) {
                     transform: [{ rotate: "-10.8deg" }],
                   }}
                 >
-                  {gt`Cancel`}
+                  {hud.cancelLabel}
                 </Text>
                 <Text
                   style={{
@@ -474,13 +450,20 @@ function VoiceHudSession(props: MagpieVoiceHudProps) {
                     backgroundColor: state.target === "insert" ? "#C5C5C5" : "#595959",
                   }}
                 />
-              </View>
+              </Animated.View>
             )}
-          </View>
+          </Animated.View>
         </OverlayPortal>
       ) : null}
     </>
   );
+}
+
+function useTargetScale(active: boolean, reduced: boolean, size = 1.065) {
+  const scale = active ? size : 1;
+  return useAnimatedStyle(() => ({
+    transform: [{ scale: reduced ? scale : withSpring(scale, SPRING) }],
+  }));
 }
 
 function InlineSonar() {

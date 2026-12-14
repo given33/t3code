@@ -1,0 +1,70 @@
+import { describe, expect, it, vi } from "vite-plus/test";
+import { composerDraftActions, composerSendMenu } from "./ThreadComposer.logic";
+import { resolveComposerSendPresentation } from "./composerSendPresentation";
+
+const draft = {
+  text: "  ",
+  attachmentCount: 0,
+  canStopThread: true,
+  queuedEdit: null,
+  embed: { embeddedMode: "magpie-omni", bottomTabInset: 0 },
+} as const;
+const running = {
+  running: true,
+  editingQueuedMessage: false,
+  followUpBehavior: "queue",
+  canSteer: true,
+  deliveryDeferred: false,
+} as const;
+
+describe("embedded running composer", () => {
+  it("only offers Stop for empty drafts outside a queued edit", () => {
+    expect(composerDraftActions(draft).showStopAction).toBe(true);
+    expect(composerDraftActions({ ...draft, queuedEdit: {} }).showStopAction).toBe(false);
+  });
+  it.each([
+    { text: "follow up", attachmentCount: 0 },
+    { text: "", attachmentCount: 1 },
+  ])(
+    "submits a nonempty draft and offers both follow-up actions for $attachmentCount attachments",
+    (content) => {
+      const state = composerDraftActions({ ...draft, ...content });
+      expect(state.showStopAction).toBe(false);
+      const send = vi.fn();
+      const menu = composerSendMenu(
+        resolveComposerSendPresentation(running),
+        state.hostLocked || !state.hasContent,
+        send,
+      );
+      expect(menu.actions).toEqual(["queue", "steer"]);
+      menu.press();
+      menu.select("queue");
+      menu.select("steer");
+      expect(send.mock.calls).toEqual([[], ["queue"], ["steer"]]);
+    },
+  );
+  it("does not bypass a host lock or offer steering to a queue-only provider", () => {
+    const state = composerDraftActions({
+      ...draft,
+      text: "follow up",
+      embed: { ...draft.embed, permissions: { actions: false, readOnly: false, terminal: false } },
+    });
+    const send = vi.fn();
+    const locked = composerSendMenu(
+      resolveComposerSendPresentation(running),
+      state.hostLocked,
+      send,
+    );
+    locked.press();
+    locked.select("queue");
+    const queueOnly = composerSendMenu(
+      resolveComposerSendPresentation({ ...running, canSteer: false }),
+      false,
+      send,
+    );
+    queueOnly.select("steer");
+    expect(send).not.toHaveBeenCalled();
+    queueOnly.press();
+    expect(send).toHaveBeenCalledOnce();
+  });
+});

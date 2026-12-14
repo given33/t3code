@@ -64,7 +64,8 @@ import {
 } from "../../state/use-composer-drafts";
 import { keptQueuedEditAttachments, type QueuedRunEdit } from "../../state/queued-run-edit";
 import type { ComposerDocumentAttachment } from "../../lib/composerContext";
-import { useProject, useProjects, useVisibleThreadShells } from "../../state/entities";
+import { useProject, useProjects } from "../../state/entities";
+import { environmentThreadShells } from "../../state/threads";
 import { useMentionableEnvironments } from "../../state/environments";
 import { useLinkedEnvironments } from "../../state/peerLinks";
 import { useEnvironmentScopeDenied } from "../../state/session";
@@ -115,6 +116,7 @@ import {
   type ComposerSendPresentation,
 } from "./composerSendPresentation";
 import { useSubmitAfterNativeImages } from "./useSubmitAfterNativeImages";
+import { composerDraftActions, composerSendMenu } from "./ThreadComposer.logic";
 import { ComposerCommandPopover } from "./ComposerCommandPopover";
 import { ComposerPopoverAnchor } from "./ComposerPopoverAnchor";
 import { ComposerQueuedEditAttachments } from "./ComposerQueuedEdit";
@@ -157,13 +159,13 @@ function ComposerRows(props: {
     );
   }
   return (
-    <>
+    <View className="gap-[4px]">
       {props.editor}
       <View className="flex-row items-center gap-[6px]">
         {props.attachmentButton}
         {props.children}
       </View>
-    </>
+    </View>
   );
 }
 
@@ -255,6 +257,7 @@ function SendActionButton(props: {
   readonly onSend: (followUp?: ActiveTurnComposerAction) => void;
 }) {
   const { presentation } = props;
+  const menu = composerSendMenu(presentation, props.disabled, props.onSend);
   const gt = useGT();
   const m = useMessages();
   const button = (
@@ -264,28 +267,21 @@ function SendActionButton(props: {
       icon={presentation.icon}
       variant="primary"
       disabled={props.disabled}
-      onPress={() => props.onSend()}
+      onPress={menu.press}
     />
   );
-  if (!presentation.offersFollowUpChoice || presentation.action === null || props.disabled) {
-    return button;
-  }
-  const actions = [presentation.action, presentation.alternate].filter(
-    (action): action is ActiveTurnComposerAction => action !== null,
-  );
+  if (!menu.actions.length) return button;
   return (
     <Menu
       accessibilityLabel={gt`Choose how to send this message`}
       shouldOpenOnLongPress
-      actions={actions.map((action) => ({
+      actions={menu.actions.map((action) => ({
         id: action,
         title: m(FOLLOW_UP_ACTION_LABEL[action]),
         subtitle: m(FOLLOW_UP_ACTION_SUBTITLE[action]),
         state: action === presentation.action ? ("on" as const) : ("off" as const),
       }))}
-      onPressAction={({ nativeEvent }) =>
-        props.onSend(nativeEvent.event as ActiveTurnComposerAction)
-      }
+      onPressAction={({ nativeEvent }) => menu.select(nativeEvent.event)}
     >
       {button}
     </Menu>
@@ -348,11 +344,17 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   const queuedEdit = props.queuedEdit ?? null;
   const queuedEditAttachments =
     queuedEdit === null ? [] : keptQueuedEditAttachments(queuedEdit.edit, draftContext);
-  const hasContent =
-    draftMessage.trim().length > 0 ||
-    draftAttachments.length > 0 ||
-    queuedEditAttachments.length > 0;
-  const showStopAction = (embedded || !hasContent) && props.canStopThread && queuedEdit === null;
+  const { hasContent, showStopAction, hostLocked } = composerDraftActions({
+    text: draftMessage,
+    attachmentCount:
+      draftAttachments.length +
+      queuedEditAttachments.length +
+      pendingNativeImageCount +
+      pendingPastedTextAttachmentCount,
+    canStopThread: props.canStopThread,
+    queuedEdit,
+    embed,
+  });
   const onResumeQueue = props.onResumeQueue;
   const [resumingQueue, setResumingQueue] = useState(false);
   const showResumeAction =
@@ -475,7 +477,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     draftMessage: draftMessage,
     ownerKey: composerDraftKey,
     environmentId: props.environmentId,
-    threadShells: useVisibleThreadShells(),
+    threadShellsAtom: environmentThreadShells.visibleThreadShellsAtom,
     environments: offersLinkedEnvironments(props.serverConfig)
       ? mentionableEnvironments
       : NO_MACHINES,
@@ -507,8 +509,6 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     onChangeDraftMessage: (text) => setComposerDraftText(composerDraftKey, text),
     onChangeSelection: composerMenu.onSelectionChange,
   });
-  const hostLocked =
-    embedded && (embed.permissions?.readOnly === true || embed.permissions?.actions === false);
   const isSubmissionLocked =
     hostLocked ||
     props.interactionLocked === true ||
@@ -1021,7 +1021,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
             </View>
           ) : null}
           <View
-            style={embedded ? { paddingHorizontal: 10 } : undefined}
+            style={embedded ? { paddingHorizontal: 12 } : undefined}
             onLayout={(event) => {
               compactEditor.onRowLayout(event);
               setCompactRowWidth(event.nativeEvent.layout.width);
@@ -1323,7 +1323,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                     accessibilityLabel={gt`Stop agent`}
                     icon="stop.fill"
                     variant="danger"
-                    disabled={!props.canOperateThread}
+                    disabled={hostLocked || !props.canOperateThread}
                     onPress={props.onStopThread}
                   />
                 ) : showResumeAction && !dictationOwnsSend ? (

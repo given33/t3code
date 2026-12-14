@@ -1,0 +1,200 @@
+import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useGT } from "gt-react-native";
+import { useMagpieEmbed } from "../threads/MagpieEmbedContext";
+import {
+  MagpieVoiceSession,
+  magpieVoiceGesture,
+  type MagpieVoiceState,
+} from "../threads/MagpieVoiceSession";
+
+export type MagpieVoiceHudProps = {
+  readonly threadKey: string;
+  readonly disabled?: boolean;
+  readonly onFocus?: () => void;
+  readonly onInsert: (text: string, edit: boolean) => void;
+};
+
+export const SILENCE: readonly number[] = Array.from({ length: 13 }, () => 0);
+
+export function useVoiceSessionKey(props: MagpieVoiceHudProps) {
+  const { generation } = useMagpieEmbed();
+  return `${props.threadKey}:${generation}:${!!props.disabled}`;
+}
+
+type Gesture = { dx: number; dy: number; x0: number; y0: number; moveX: number; moveY: number };
+
+export function useVoiceHud(
+  props: MagpieVoiceHudProps,
+  input: {
+    readonly width: number;
+    readonly height: number;
+    readonly bottom: number;
+    readonly reduced: boolean;
+    readonly sample: (levels: readonly number[]) => void;
+    readonly select: () => void;
+    readonly scale: (value: number) => void;
+  },
+) {
+  const { dictationAdapter: adapter } = useMagpieEmbed();
+  const gt = useGT();
+  const [state, setState] = useState<MagpieVoiceState>({
+    phase: "idle",
+    inline: false,
+    target: "insert",
+    text: "",
+    level: 0,
+  });
+  const [elapsed, setElapsed] = useState(0);
+  const [toast, setToast] = useState<string | null>(null);
+  const samples = useRef(SILENCE);
+  const previousState = useRef(state);
+  const insertText = useEffectEvent((text: string, edit: boolean) => {
+    props.onInsert(text, edit);
+    if (edit) props.onFocus?.();
+  });
+  const onState = useEffectEvent((next: MagpieVoiceState) => {
+    const previous = previousState.current;
+    previousState.current = next;
+    if (next.phase === "starting" && previous.phase !== "starting") {
+      setElapsed(0);
+      samples.current = SILENCE;
+      input.sample(SILENCE);
+      setToast(null);
+      if (next.inline) props.onFocus?.();
+      input.select();
+    }
+    if (!next.inline && (next.phase === "recording" || next.phase === "starting")) {
+      if (next.target !== previous.target) input.select();
+      if (
+        next.level !== previous.level ||
+        (next.text === previous.text &&
+          next.target === previous.target &&
+          samples.current.some((sample) => sample !== next.level))
+      ) {
+        samples.current = [
+          Number.isFinite(next.level) ? next.level : 0,
+          ...samples.current.slice(0, 12),
+        ];
+        input.sample(samples.current);
+      }
+    }
+    if (
+      previous.phase === next.phase &&
+      previous.inline === next.inline &&
+      previous.target === next.target &&
+      previous.error === next.error &&
+      previous.notice === next.notice &&
+      (next.target !== "edit" || previous.text === next.text)
+    )
+      return;
+    if (next.notice === "permissionReady")
+      setToast(gt`Microphone access is ready. Tap again to dictate.`);
+    if (next.phase === "error")
+      setToast(
+        next.error?.includes("timed out")
+          ? gt`Dictation timed out. Please try again.`
+          : gt`Could not start dictation. Check microphone and speech recognition access.`,
+      );
+    setState(next);
+  });
+  const session = useRef<MagpieVoiceSession | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- own the native dictation subscription and cancel it when this keyed thread session unmounts
+  useEffect(() => {
+    if (!adapter || props.disabled) return;
+    const current = new MagpieVoiceSession(
+      adapter,
+      (next) => onState(next),
+      (text, edit) => insertText(text, edit),
+    );
+    session.current = current;
+    return () => {
+      session.current = null;
+      current.dispose();
+    };
+  }, [adapter, props.disabled]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- dismiss the native permission/error overlay and release its timer on unmount
+  useEffect(() => {
+    if (!toast) return;
+    const timer = setTimeout(() => setToast(null), 2800);
+    return () => clearTimeout(timer);
+  }, [toast]);
+  const recording = state.phase === "recording" || state.phase === "starting";
+  const active = recording || state.phase === "finishing";
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- update the native recording countdown while its interval is active
+  useEffect(() => {
+    if (!recording || state.inline) return;
+    const started = Date.now();
+    let timer: ReturnType<typeof setTimeout>;
+    const tick = () => {
+      const seconds = Math.floor((Date.now() - started) / 1000);
+      setElapsed(seconds);
+      if (seconds < 60) timer = setTimeout(tick, 1000);
+    };
+    timer = setTimeout(tick, 50_000);
+    return () => clearTimeout(timer);
+  }, [recording, state.inline]);
+  const stageHeight = Math.min(input.width * 0.76336, 315);
+  const stageTop = input.height - input.bottom - stageHeight;
+  const scale = input.width / 393;
+  const target = (left: number, right: number) => ({
+    left: left * scale,
+    right: right * scale,
+    top: stageTop + stageHeight * 0.29,
+    bottom: stageTop + stageHeight * 0.65,
+  });
+  const shouldStart = useEffectEvent(() => !props.disabled);
+  const press = useEffectEvent(() => {
+    if (!input.reduced) input.scale(0.89);
+    session.current?.press();
+  });
+  const move = useEffectEvent((event: Gesture) =>
+    session.current?.move(
+      event.dx,
+      event.dy,
+      magpieVoiceGesture(
+        { x: event.x0, y: event.y0 },
+        { x: event.moveX, y: event.moveY },
+        target(-35, 144),
+        target(249, 428),
+      ),
+    ),
+  );
+  const release = useEffectEvent((cancel: boolean) => {
+    if (!input.reduced) input.scale(1);
+    if (cancel) void session.current?.cancel();
+    else session.current?.release();
+  });
+  const [handlers] = useState(() => ({
+    onStartShouldSetPanResponder: () => shouldStart(),
+    onPanResponderGrant: () => press(),
+    onPanResponderMove: (_event: unknown, event: Gesture) => move(event),
+    onPanResponderRelease: () => release(false),
+    onPanResponderTerminate: () => release(true),
+    onPanResponderTerminationRequest: () => false,
+  }));
+  const stageVisible = active && !state.inline;
+  return {
+    state,
+    session,
+    active,
+    recording,
+    toast,
+    stageHeight,
+    handlers,
+    stageVisible,
+    sonar: state.inline && recording && !input.reduced,
+    converting: state.phase === "finishing" && !input.reduced,
+    remaining:
+      stageVisible && elapsed >= 50
+        ? gt`${{ seconds: Math.max(0, 60 - elapsed) }} seconds left`
+        : null,
+    instruction:
+      stageVisible && state.target !== "insert"
+        ? state.target === "cancel"
+          ? gt`Release to cancel`
+          : gt`Release to edit text`
+        : null,
+    cancelLabel: stageVisible ? gt`Cancel` : null,
+    editText: stageVisible && state.target === "edit" ? state.text || gt`Listening...` : null,
+  };
+}

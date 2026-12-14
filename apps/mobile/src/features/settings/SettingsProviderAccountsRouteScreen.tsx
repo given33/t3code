@@ -1,5 +1,5 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
-import { T, useGT, Var } from "gt-react-native";
+import { T, useGT, useLocale, Var } from "gt-react-native";
 import * as Dialog from "../../components/ui/Dialog";
 import {
   isAtomCommandInterrupted,
@@ -39,11 +39,17 @@ import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
 import { AddClaudeAccount, ClaudeAccount } from "./ClaudeAccounts";
 import { CLAUDE_DRIVER } from "./claude-accounts";
+import { useMagpieEmbed } from "../threads/MagpieEmbedContext";
+import {
+  providerAccountRows,
+  providerAccountSnapshot,
+} from "./SettingsProviderAccountsRouteScreen.logic";
 import { useSettingsEnvironmentFilter, type SettingsTarget } from "./settings-environment-filter";
 
 export function SettingsProviderAccountsRouteScreen() {
   const gt = useGT();
   const environmentMenu = useSettingsEnvironmentMenu();
+  const embedded = useMagpieEmbed().embeddedMode === "magpie-omni";
   const { selectedTargets } = useSettingsEnvironmentFilter();
   const permittedEnvironments = useEnvironmentsWithScope(selectedTargets, AuthProvidersManageScope);
   const providersByEnvironment = useAtomValue(environmentPresentations.providersByEnvironmentAtom);
@@ -63,7 +69,7 @@ export function SettingsProviderAccountsRouteScreen() {
         ) : (
           selectedTargets.map((environment) => (
             <SettingsSection key={environment.environmentId} title={environment.label}>
-              {!permittedEnvironments.has(environment.environmentId) ? (
+              {!embedded && !permittedEnvironments.has(environment.environmentId) ? (
                 <View className="gap-1 p-4">
                   <Text className="text-base text-foreground">
                     <T>Limited permissions</T>
@@ -72,12 +78,12 @@ export function SettingsProviderAccountsRouteScreen() {
                     {gt`This session can view ${{ environment: environment.label }}'s providers but can't change their settings.`}
                   </Text>
                 </View>
-              ) : (
-                <EnvironmentProviders
-                  environment={environment}
-                  providers={managedProviders(environment, providersByEnvironment)}
-                />
-              )}
+              ) : null}
+              <EnvironmentProviders
+                environment={environment}
+                providers={managedProviders(environment, providersByEnvironment)}
+                readOnly={embedded || !permittedEnvironments.has(environment.environmentId)}
+              />
             </SettingsSection>
           ))
         )}
@@ -89,42 +95,38 @@ export function SettingsProviderAccountsRouteScreen() {
 function EnvironmentProviders({
   environment,
   providers,
+  readOnly,
 }: {
   readonly environment: SettingsTarget;
   readonly providers: ReadonlyArray<ServerProvider>;
+  readonly readOnly: boolean;
 }) {
-  const accounts = providers.filter(canManageProvider);
-  // Claude on an older server has no in-app sign-in; each account is its own instance on a signed-in config folder.
-  const claudeAccounts = providers.filter(
-    (provider) => provider.driver === CLAUDE_DRIVER && !canManageProvider(provider),
-  );
-  const canAddClaude = isManagedDriverAllowed(
-    environment.serverConfig.managedPolicy,
-    CLAUDE_DRIVER,
-  );
+  const rows = providerAccountRows(providers, readOnly);
+  const canAddClaude =
+    !readOnly && isManagedDriverAllowed(environment.serverConfig.managedPolicy, CLAUDE_DRIVER);
   return (
     <>
-      {accounts.map((provider, index) => (
-        <ProviderAccount
-          key={provider.instanceId}
-          environment={environment}
-          provider={provider}
-          divider={index > 0}
-        />
-      ))}
-      {accounts.length === 0 && claudeAccounts.length === 0 ? (
+      {rows.map(({ provider, kind }, index) => {
+        const Row =
+          kind === "account"
+            ? ProviderAccount
+            : kind === "claude"
+              ? ClaudeAccount
+              : ProviderSnapshot;
+        return (
+          <Row
+            key={provider.instanceId}
+            environment={environment}
+            provider={provider}
+            divider={index > 0}
+          />
+        );
+      })}
+      {rows.length === 0 ? (
         <Text className="p-4 text-foreground-muted">
           <T>Configure a provider with in-app sign-in in web or desktop Settings.</T>
         </Text>
       ) : null}
-      {claudeAccounts.map((provider, index) => (
-        <ClaudeAccount
-          key={provider.instanceId}
-          environment={environment}
-          provider={provider}
-          divider={accounts.length + index > 0}
-        />
-      ))}
       {canAddClaude ? <AddClaudeAccount environment={environment} /> : null}
     </>
   );
@@ -140,9 +142,42 @@ function managedProviders(
   );
 }
 
-function canManageProvider(provider: ServerProvider) {
-  return Boolean(
-    provider.setup?.canAuthenticate || (provider.driver === "acpRegistry" && provider.installed),
+function ProviderSnapshot({
+  provider,
+  divider,
+}: {
+  readonly provider: ServerProvider;
+  readonly divider: boolean;
+}) {
+  const gt = useGT();
+  const chinese = useLocale().startsWith("zh");
+  const snapshot = providerAccountSnapshot(provider);
+  const status = {
+    disabled: gt`Turned off`,
+    missing: gt`Not installed`,
+    authenticated: gt`Signed in`,
+    unauthenticated: gt`Not signed in`,
+    unknown: provider.auth.label ?? (chinese ? "登录状态未知" : gt`Sign-in status unknown`),
+  }[snapshot.status];
+  return (
+    <View className={divider ? "border-t border-border-subtle" : undefined}>
+      <View className="min-h-16 flex-row items-center gap-3 px-4 py-3">
+        <ProviderIcon provider={provider.driver} iconUrl={provider.iconUrl} size={22} />
+        <ProviderAccountSummary
+          key={snapshot.email}
+          name={snapshot.name}
+          status={`${status} · ${gt`Models`} ${snapshot.modelCount}`}
+          email={snapshot.email}
+        />
+      </View>
+      {snapshot.status === "unauthenticated" || snapshot.status === "unknown" ? (
+        <Text className="px-4 pb-3 text-sm text-foreground-muted">
+          {chinese
+            ? gt`请在电脑端或 Web 设置中管理此提供方登录`
+            : gt`Manage this provider’s sign-in in desktop or web Settings.`}
+        </Text>
+      ) : null}
+    </View>
   );
 }
 
@@ -176,6 +211,7 @@ function ProviderAccount({
   const pendingRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useState({ id: "", values: {} as Record<string, string> });
+  if (auth.error !== null) return <ProviderSnapshot provider={provider} divider={divider} />;
   const state = auth.data;
   const interaction = state?.interaction;
   const draftId = `${state?.flowId ?? ""}:${interaction?.id ?? ""}`;
@@ -186,11 +222,7 @@ function ProviderAccount({
     provider.auth.status === "authenticated" ||
     (provider.auth.status === "unknown" && state?.phase === "succeeded");
   const isDiscovering =
-    provider.driver === "acpRegistry" &&
-    !active &&
-    !signedIn &&
-    !auth.error &&
-    state?.methods === undefined;
+    provider.driver === "acpRegistry" && !active && !signedIn && state?.methods === undefined;
   const needsExternalSetup =
     !active &&
     !signedIn &&
@@ -200,7 +232,7 @@ function ProviderAccount({
     interaction?.type === "browser" || interaction?.type === "deviceCode"
       ? interaction.url
       : state?.authorizationUrl;
-  const disabled = pending || auth.error !== null || isDiscovering;
+  const disabled = pending || isDiscovering;
   async function run(command: () => Promise<AtomCommandResult<unknown, unknown>>) {
     if (pendingRef.current) return false;
     pendingRef.current = true;
@@ -454,8 +486,7 @@ function ProviderAccount({
       interaction?.type === "terminal" ||
       interaction?.type === "credentials" ||
       showCallback ||
-      error ||
-      auth.error ? (
+      error ? (
         <View className="gap-2 px-4 pb-3">
           {interaction?.type === "deviceCode" ? (
             <Text selectable className="text-foreground">
@@ -522,9 +553,9 @@ function ProviderAccount({
               />
             </>
           ) : null}
-          {error || auth.error ? (
+          {error ? (
             <Text accessibilityRole="alert" className="text-danger-foreground">
-              {error ?? auth.error}
+              {error}
             </Text>
           ) : null}
         </View>

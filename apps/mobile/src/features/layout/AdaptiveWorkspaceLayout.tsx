@@ -58,6 +58,7 @@ import Animated, {
   cancelAnimation,
   ReduceMotion,
   runOnJS,
+  useAnimatedReaction,
   useAnimatedStyle,
   useDerivedValue,
   useSharedValue,
@@ -365,6 +366,13 @@ function AdaptiveWorkspaceLayoutContent(
   const drawerWidth = Math.min(viewportWidth * 0.86, 356);
   const drawerTravel = drawerWidth + drawerGeometry.left + 24;
   const drawerProgress = useSharedValue(0);
+  const [drawerOnScreen, setDrawerOnScreen] = useState(false);
+  useAnimatedReaction(
+    () => drawerProgress.value > 0,
+    (shown, previous) => {
+      if (shown !== previous && previous !== null) runOnJS(setDrawerOnScreen)(shown);
+    },
+  );
   const dragStart = useSharedValue(0);
   const drawerGesture = useMemo(
     () =>
@@ -379,16 +387,18 @@ function AdaptiveWorkspaceLayoutContent(
         })
         .onUpdate((event) => {
           "worklet";
-          drawerProgress.set(
-            Math.max(0, Math.min(1, dragStart.value + event.translationX / drawerTravel)),
+          const progress = Math.max(
+            0,
+            Math.min(1, dragStart.value + event.translationX / drawerTravel),
           );
+          if (drawerProgress.value !== progress) drawerProgress.set(progress);
         })
         .onEnd((event, success) => {
           "worklet";
           const action = success ? magpieDrawerSwipe(event.translationX, event.translationY) : null;
           const open = action === null ? magpieDrawerOpen : action === "open";
-          drawerProgress.set(withSpring(open ? 1 : 0, DRAWER_SPRING));
           if (open !== magpieDrawerOpen) runOnJS(setMagpieDrawerOpen)(open);
+          else drawerProgress.set(withSpring(open ? 1 : 0, DRAWER_SPRING));
         }),
     [
       compactMagpie,
@@ -697,7 +707,12 @@ function AdaptiveWorkspaceLayoutContent(
 
   /** The one way to show a page in the detail column; see `selectWorkspaceDetail`. */
   function handleSelectDetail(detail: WorkspaceDetail, sheet?: WorkspaceDetailSheet) {
-    if (compactMagpie && magpieDrawerOpen) setMagpieDrawerOpen(false);
+    if (compactMagpie && magpieDrawerOpen) {
+      setMagpieDrawerOpen(false);
+      threadSelectionDeferral.waitFor(
+        new Promise<void>((resolve) => requestAnimationFrame(() => resolve())),
+      );
+    }
     threadSelectionDeferral.run(() => {
       if (Platform.OS === "android") Keyboard.dismiss();
       setFileInspectorPreferredVisible(false);
@@ -1164,6 +1179,7 @@ function AdaptiveWorkspaceLayoutContent(
                 initialTab={magpieDrawerTab}
                 onClose={closeMagpieDrawer}
                 visible={magpieDrawerOpen}
+                transitioning={drawerOnScreen}
               >
                 <WorkspaceRootScreen />
               </MagpieWorkspaceDrawerScope>
