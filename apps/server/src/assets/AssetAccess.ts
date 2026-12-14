@@ -1202,9 +1202,11 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
     yield* revisions.observe(
       {
         workspaceRoot: claims.workspaceRoot,
-        entryRelativePath: path.join(claims.baseRelativePath, claims.entryFileName),
+        entryRelativePath: path
+          .join(claims.baseRelativePath, claims.entryFileName)
+          .replaceAll(path.sep, "/"),
       },
-      joinedRelativePath,
+      joinedRelativePath.replaceAll(path.sep, "/"),
     );
   }
   const workspaceFile = yield* resolveCanonicalWorkspaceFileForRequest({

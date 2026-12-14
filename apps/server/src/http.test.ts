@@ -695,6 +695,30 @@ it.layer(
 });
 
 describe("video asset byte ranges", () => {
+  it.effect("validates attachment ranges against the HEAD revision", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-attachment-range-" });
+      const asset = { path: path.join(directory, "file.ipa"), download: true };
+      yield* fs.writeFileString(asset.path, "abcdefghij");
+      const head = yield* assetFileResponse(asset, undefined, undefined, "HEAD");
+      const revision = head.headers.etag!;
+      expect(revision).toMatch(/^"[a-f0-9]+"$/);
+      expect(head.headers["content-length"]).toBe("10");
+      const part = HttpServerResponse.toWeb(yield* assetFileResponse(asset, "bytes=3-6", revision));
+      expect(part.status).toBe(206);
+      expect(part.headers.get("etag")).toBe(revision);
+      expect(part.headers.get("content-length")).toBe("4");
+      expect(yield* Effect.promise(() => part.text())).toBe("defg");
+      yield* fs.writeFileString(asset.path, "replacement");
+      const changed = HttpServerResponse.toWeb(
+        yield* assetFileResponse(asset, "bytes=3-6", revision),
+      );
+      expect(changed.status).toBe(200);
+      expect(yield* Effect.promise(() => changed.text())).toBe("replacement");
+    }).pipe(Effect.scoped, Effect.provide(layerFileResponse)),
+  );
   it.effect("streams exactly the requested bytes and leaves full downloads intact", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

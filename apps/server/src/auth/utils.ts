@@ -191,12 +191,16 @@ function resolveClientIpAddress(request: HttpServerRequest.HttpServerRequest): s
  * Cloudflare marks every request it carries; without that mark a tunnel looks like loopback.
  */
 export function isDirectRouteRequest(request: HttpServerRequest.HttpServerRequest): boolean {
-  if (request.headers["cf-ray"] !== undefined) return false;
+  if (!allowsStreamingUpload(request)) return false;
   const address = resolveClientIpAddress(request);
   return (
     address !== undefined &&
     (isLocalLoopbackHost(address) || isTailnetHost(address) || isSharedAddressSpaceHost(address))
   );
+}
+
+export function allowsStreamingUpload(request: HttpServerRequest.HttpServerRequest): boolean {
+  return request.headers["cf-ray"] === undefined;
 }
 
 /**

@@ -57,7 +57,13 @@ import { OtlpTracer, OtlpSerialization } from "effect/observability";
 import * as ServerConfig from "./config.ts";
 import { ASSET_ROUTE_PREFIX, readMcpAppHtml, resolveAsset } from "./assets/AssetAccess.ts";
 import { sourceControlMediaResponse } from "./assets/sourceControlMediaResponse.ts";
-import { statMediaFile, streamMediaFile, type OpenMediaFile } from "./assets/MediaFile.ts";
+import {
+  mediaFileRevision,
+  readFileRevision,
+  statMediaFile,
+  streamMediaFile,
+  type OpenMediaFile,
+} from "./assets/MediaFile.ts";
 import {
   ATTACHMENT_UPLOAD_ROUTE_PREFIX,
   storeAttachmentUpload,
@@ -65,7 +71,7 @@ import {
 } from "./assets/AttachmentUpload.ts";
 import * as BrowserTraceCollector from "./observability/BrowserTraceCollector.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
-import { isDirectRouteRequest } from "./auth/utils.ts";
+import { allowsStreamingUpload } from "./auth/utils.ts";
 import { traceRelayRequest } from "./cloud/traceRelayRequest.ts";
 import {
   annotateEnvironmentRequest,
@@ -381,7 +387,7 @@ export const assetFileResponse = Effect.fn("assetFileResponse")(function* (
     }
   }
   let fileInfo: FileSystem.File.Info | undefined;
-  if (!isMedia && !isFilePreview) {
+  if (asset.download || (!isMedia && !isFilePreview)) {
     if (mediaInfo) {
       headers["Last-Modified"] = mediaInfo.mtime.toUTCString();
       headers.ETag = weakFileEtag(mediaInfo.size, mediaInfo.mtimeMs);
@@ -392,6 +398,15 @@ export const assetFileResponse = Effect.fn("assetFileResponse")(function* (
       if (modifiedAt !== undefined) {
         headers["Last-Modified"] = modifiedAt.toUTCString();
         headers.ETag = weakFileEtag(fileInfo.size, modifiedAt.getTime());
+      }
+    }
+    if (asset.download) {
+      const revision = mediaInfo
+        ? mediaFileRevision(mediaInfo)
+        : yield* readFileRevision(asset.path);
+      if (revision !== null) {
+        const digest = yield* Digest.Digest;
+        headers.ETag = `"${yield* digest.digestHex(Digest.sha256, new TextEncoder().encode(revision))}"`;
       }
     }
     // Same-second overwrites share HTTP-date precision; only revalidate signed files with ETag.
@@ -408,7 +423,12 @@ export const assetFileResponse = Effect.fn("assetFileResponse")(function* (
   {
     headers["Accept-Ranges"] = "bytes";
     // If-Range requires a matching validator. A full response is safe when we cannot validate it.
-    if (method === "GET" && rangeHeader && ifRangeHeader === undefined) {
+    if (
+      method === "GET" &&
+      rangeHeader &&
+      (ifRangeHeader === undefined ||
+        (ifRangeHeader.startsWith('"') && ifRangeHeader === headers.ETag))
+    ) {
       const fs = yield* FileSystem.FileSystem;
       const info = mediaInfo ?? fileInfo ?? (yield* fs.stat(asset.path));
       const range = assetByteRange(rangeHeader, info.size);
@@ -447,7 +467,7 @@ export const assetFileResponse = Effect.fn("assetFileResponse")(function* (
     bytesToRead,
     headers,
   });
-  if (isMedia || headers.ETag === undefined) {
+  if (headers.ETag === undefined) {
     return response.pipe(
       HttpServerResponse.removeHeader("etag"),
       HttpServerResponse.removeHeader("last-modified"),
@@ -814,7 +834,7 @@ export const layerAttachmentUploadRoute = HttpRouter.add(
 
     const large = claims.sizeBytes > PROVIDER_SEND_TURN_MAX_FILE_BYTES;
     // A relay or tunnel has its own body limit, and the bytes travel on this request.
-    if (large && !isDirectRouteRequest(request)) {
+    if (large && !allowsStreamingUpload(request)) {
       return HttpServerResponse.text("This connection accepts files up to 50 MB.", {
         status: 413,
       });

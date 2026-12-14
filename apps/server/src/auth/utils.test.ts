@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   deriveAuthClientMetadata,
+  allowsStreamingUpload,
   isDirectRouteRequest,
   isTailscalePeerRequest,
   resolveSessionCookieName,
@@ -86,6 +87,7 @@ describe("isDirectRouteRequest", () => {
   ])("$route is direct: $direct", ({ peer, headers, direct, tailscalePeer = false }) => {
     const request = { headers, source: { remoteAddress: peer } } as never;
     expect(isDirectRouteRequest(request)).toBe(direct);
+    expect(allowsStreamingUpload(request)).toBe(!("cf-ray" in headers));
     // Only a peer the server sees on Tailscale itself vouches for a name the client dialed.
     expect(isTailscalePeerRequest(request)).toBe(tailscalePeer);
   });
