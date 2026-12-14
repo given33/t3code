@@ -1,5 +1,5 @@
-import { Animated as NativeAnimated } from "react-native";
-import { useMagpiePanelMotion } from "../threads/magpiePanelMotion";
+import { Gesture, GestureDetector } from "react-native-gesture-handler";
+import { useWarmSurface } from "./useWarmSurface";
 import { StackActions } from "@react-navigation/native";
 import { WorkspaceRootScreen } from "./workspace/WorkspaceRootScreen";
 import {
@@ -36,7 +36,6 @@ import {
   useNavigation,
 } from "@react-navigation/native";
 import {
-  Activity,
   use,
   useCallback,
   useEffect,
@@ -48,7 +47,6 @@ import {
   type ReactNode,
 } from "react";
 import {
-  PanResponder,
   BackHandler,
   Keyboard,
   Platform,
@@ -57,10 +55,13 @@ import {
   View,
 } from "react-native";
 import Animated, {
+  cancelAnimation,
+  ReduceMotion,
   runOnJS,
   useAnimatedStyle,
   useDerivedValue,
   useSharedValue,
+  withSpring,
   withTiming,
 } from "react-native-reanimated";
 import { AsyncResult } from "effect/reactivity";
@@ -156,6 +157,18 @@ import { SettingsWorkspaceLayout } from "../settings/SettingsWorkspaceLayout";
 import { WorkspaceThreadSidebar } from "./workspace/WorkspaceThreadSidebar";
 
 export { useAdaptiveWorkspaceLayout, useWorkspacePaneState };
+
+const DRAWER_SPRING = {
+  damping: 28,
+  stiffness: 320,
+  mass: 0.9,
+  overshootClamping: true,
+  reduceMotion: ReduceMotion.System,
+};
+
+function createDrawerPan() {
+  return Gesture.Pan().failOffsetY([-12, 12]).maxPointers(1);
+}
 
 /**
  * Shows these panes in the workspace's inspector while this screen is focused. Register on focus
@@ -300,8 +313,12 @@ function AdaptiveWorkspaceLayoutContent(
   const embed = useMagpieEmbed();
   const embedded = embed.embeddedMode === "magpie-omni";
   const { themeAppearance } = useAppearancePreferences();
-  const [magpieDrawerOpen, setMagpieDrawerOpen] = useState(false);
-  const closeMagpieDrawer = useCallback(() => setMagpieDrawerOpen(false), []);
+  const [magpieDrawerOpen, changeDrawerOpen] = useState(false);
+  const setMagpieDrawerOpen = useCallback((open: boolean) => {
+    Keyboard.dismiss();
+    changeDrawerOpen(open);
+  }, []);
+  const closeMagpieDrawer = useCallback(() => setMagpieDrawerOpen(false), [setMagpieDrawerOpen]);
   const [magpieDrawerTab, setMagpieDrawerTab] = useState<WorkspaceTab | "settings">("threads");
   const floatingTabsEnabled = useAndroidFloatingTabs() && !embedded;
   const projectGroupingMode = props.projectGroupingMode;
@@ -344,21 +361,49 @@ function AdaptiveWorkspaceLayoutContent(
   );
   const compactMagpie = embedded && !baseLayout.usesSplitView;
   const drawerGeometry = magpieDrawerGeometry(viewportWidth, safeAreaInsets);
-  const shouldStartDrawerGesture = useEffectEvent(
-    (gesture: { dx: number; dy: number; x0: number }) =>
-      compactMagpie &&
-      magpieDrawerSwipe(gesture.dx, gesture.dy) !== null &&
-      (magpieDrawerOpen || gesture.x0 <= 24),
+  const drawerReady = useWarmSurface(compactMagpie, magpieDrawerOpen, compactMagpie);
+  const drawerWidth = Math.min(viewportWidth * 0.86, 356);
+  const drawerTravel = drawerWidth + drawerGeometry.left + 24;
+  const drawerProgress = useSharedValue(0);
+  const dragStart = useSharedValue(0);
+  const drawerGesture = useMemo(
+    () =>
+      createDrawerPan()
+        .enabled(compactMagpie && drawerReady)
+        .hitSlop(magpieDrawerOpen ? 0 : { left: 0, width: 24 })
+        .activeOffsetX(magpieDrawerOpen ? -10 : 10)
+        .onStart(() => {
+          "worklet";
+          cancelAnimation(drawerProgress);
+          dragStart.set(drawerProgress.value);
+        })
+        .onUpdate((event) => {
+          "worklet";
+          drawerProgress.set(
+            Math.max(0, Math.min(1, dragStart.value + event.translationX / drawerTravel)),
+          );
+        })
+        .onEnd((event, success) => {
+          "worklet";
+          const action = success ? magpieDrawerSwipe(event.translationX, event.translationY) : null;
+          const open = action === null ? magpieDrawerOpen : action === "open";
+          drawerProgress.set(withSpring(open ? 1 : 0, DRAWER_SPRING));
+          if (open !== magpieDrawerOpen) runOnJS(setMagpieDrawerOpen)(open);
+        }),
+    [
+      compactMagpie,
+      drawerReady,
+      magpieDrawerOpen,
+      drawerTravel,
+      drawerProgress,
+      dragStart,
+      setMagpieDrawerOpen,
+    ],
   );
-  const [drawerGesture] = useState(() =>
-    PanResponder.create({
-      onMoveShouldSetPanResponder: (_, gesture) => shouldStartDrawerGesture(gesture),
-      onPanResponderRelease: (_, gesture) => {
-        const action = magpieDrawerSwipe(gesture.dx, gesture.dy);
-        if (action !== null) setMagpieDrawerOpen(action === "open");
-      },
-    }),
-  );
+  const drawerStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: (drawerProgress.value - 1) * drawerTravel }],
+  }));
+  const backdropStyle = useAnimatedStyle(() => ({ opacity: drawerProgress.value }));
   // The overlay sidebar closes when a page opens from it, and stays open on a list or on the
   // page a tab switch opened (`keepOpenFor`, set by that switch). UIKit opens or resizes the
   // native split with the overlay closed.
@@ -542,7 +587,7 @@ function AdaptiveWorkspaceLayoutContent(
   };
   const togglePrimarySidebar = () => {
     if (compactMagpie) {
-      setMagpieDrawerOpen((open) => !open);
+      setMagpieDrawerOpen(!magpieDrawerOpen);
       return;
     }
     if (primarySidebarPinned) {
@@ -652,7 +697,7 @@ function AdaptiveWorkspaceLayoutContent(
 
   /** The one way to show a page in the detail column; see `selectWorkspaceDetail`. */
   function handleSelectDetail(detail: WorkspaceDetail, sheet?: WorkspaceDetailSheet) {
-    if (compactMagpie) setMagpieDrawerOpen(false);
+    if (compactMagpie && magpieDrawerOpen) setMagpieDrawerOpen(false);
     threadSelectionDeferral.run(() => {
       if (Platform.OS === "android") Keyboard.dismiss();
       setFileInspectorPreferredVisible(false);
@@ -933,7 +978,8 @@ function AdaptiveWorkspaceLayoutContent(
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- animates the Reanimated scrim with the floating sidebar
   useEffect(() => {
     scrimOpacity.set(withTiming(floatingSidebarOpen ? 0.32 : 0, WORKSPACE_PANE_TIMING));
-  }, [floatingSidebarOpen, scrimOpacity]);
+    drawerProgress.set(withSpring(compactMagpie && magpieDrawerOpen ? 1 : 0, DRAWER_SPRING));
+  }, [floatingSidebarOpen, scrimOpacity, compactMagpie, magpieDrawerOpen, drawerProgress]);
   const scrimAnimatedStyle = useAnimatedStyle(() => ({ opacity: scrimOpacity.value }));
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Back closes a floating sidebar before it leaves the page
   useEffect(() => {
@@ -1075,62 +1121,57 @@ function AdaptiveWorkspaceLayoutContent(
       content={workspaceInspector?.content}
     />
   );
-  const drawerWidth = Math.min(viewportWidth * 0.86, 356);
-  const drawerMotion = useMagpiePanelMotion(compactMagpie && magpieDrawerOpen, -drawerWidth);
-  const drawerOffset = drawerMotion.offset;
-  const backdropOpacity = useMemo(
-    () =>
-      drawerOffset.interpolate({
-        inputRange: [-Math.max(1, drawerWidth), 0],
-        outputRange: [0, 1],
-        extrapolate: "clamp",
-      }),
-    [drawerOffset, drawerWidth],
-  );
-  const magpieDrawer = compactMagpie ? (
-    <Activity mode={drawerMotion.presented ? "visible" : "hidden"}>
+  const magpieDrawer =
+    compactMagpie && drawerReady ? (
       <View
         pointerEvents={magpieDrawerOpen ? "auto" : "none"}
+        accessibilityElementsHidden={!magpieDrawerOpen}
+        importantForAccessibility={magpieDrawerOpen ? "auto" : "no-hide-descendants"}
         style={{ position: "absolute", inset: 0, zIndex: 100, elevation: 30 }}
       >
-        <NativeAnimated.View style={{ position: "absolute", inset: 0, opacity: backdropOpacity }}>
+        <Animated.View style={[{ position: "absolute", inset: 0 }, backdropStyle]}>
           <Pressable
             accessibilityLabel={gt`Close sidebar`}
             onPress={closeMagpieDrawer}
             style={{ flex: 1, backgroundColor: "rgba(0,0,0,0.18)" }}
           />
-        </NativeAnimated.View>
-        <NativeAnimated.View
-          accessibilityViewIsModal
+        </Animated.View>
+        <Animated.View
+          accessibilityViewIsModal={magpieDrawerOpen}
           className="border-drawer-border bg-drawer"
-          style={{
-            position: "absolute",
-            ...drawerGeometry,
-            transform: [{ translateX: drawerMotion.offset }],
-            width: drawerWidth,
-            bottom: Math.max(drawerGeometry.bottom, embed.bottomTabInset + 10),
-            boxShadow: [
-              {
-                offsetX: 0,
-                offsetY: 8,
-                blurRadius: 24,
-                color: themeAppearance === "dark" ? "rgba(0,0,0,0.30)" : "rgba(0,0,0,0.09)",
-              },
-            ],
-            elevation: 12,
-          }}
+          style={[
+            {
+              position: "absolute",
+              ...drawerGeometry,
+              width: drawerWidth,
+              bottom: Math.max(drawerGeometry.bottom, embed.bottomTabInset + 10),
+              boxShadow: [
+                {
+                  offsetX: 0,
+                  offsetY: 8,
+                  blurRadius: 24,
+                  color: themeAppearance === "dark" ? "rgba(0,0,0,0.30)" : "rgba(0,0,0,0.09)",
+                },
+              ],
+              elevation: 12,
+            },
+            drawerStyle,
+          ]}
         >
           <View style={{ flex: 1, overflow: "hidden", borderRadius: 14 }}>
             <PaneContext value="sidebar">
-              <MagpieWorkspaceDrawerScope initialTab={magpieDrawerTab} onClose={closeMagpieDrawer}>
+              <MagpieWorkspaceDrawerScope
+                initialTab={magpieDrawerTab}
+                onClose={closeMagpieDrawer}
+                visible={magpieDrawerOpen}
+              >
                 <WorkspaceRootScreen />
               </MagpieWorkspaceDrawerScope>
             </PaneContext>
           </View>
-        </NativeAnimated.View>
+        </Animated.View>
       </View>
-    </Activity>
-  ) : null;
+    ) : null;
   if (nativeWorkspace) {
     return (
       <HomeListOptionsProvider
@@ -1146,11 +1187,13 @@ function AdaptiveWorkspaceLayoutContent(
                 visible: inspectorColumnTargetWidth > 0,
               }}
             >
-              <View {...drawerGesture.panHandlers} style={{ flex: 1 }}>
-                {props.children}
-                {inspectorSheet}
-                {magpieDrawer}
-              </View>
+              <GestureDetector gesture={drawerGesture}>
+                <View style={{ flex: 1 }}>
+                  {props.children}
+                  {inspectorSheet}
+                  {magpieDrawer}
+                </View>
+              </GestureDetector>
             </NativeWorkspaceInspectorContext>
           </WorkspacePaneStateContext>
         </AdaptiveWorkspaceContext>
@@ -1158,179 +1201,188 @@ function AdaptiveWorkspaceLayoutContent(
     );
   }
   const renderColumns = (children: ReactNode, sidebar?: ReactNode) => (
-    <View
-      {...drawerGesture.panHandlers}
-      testID="adaptive-workspace-layout"
-      className={Platform.OS === "android" ? "flex-1 flex-row bg-header" : "flex-1 flex-row"}
-    >
-      {magpieDrawer}
-      <AndroidHingeObserver onChange={handleHingeChange} />
-      {shouldRenderNavigationRail ? (
-        <Animated.View className="shrink self-stretch" style={railAnimatedStyle} />
-      ) : null}
-      {shouldRenderPrimarySidebar && layout.listPaneWidth !== null ? (
+    <GestureDetector gesture={drawerGesture}>
+      <View
+        testID="adaptive-workspace-layout"
+        className={Platform.OS === "android" ? "flex-1 flex-row bg-header" : "flex-1 flex-row"}
+      >
+        {magpieDrawer}
+        <AndroidHingeObserver onChange={handleHingeChange} />
+        {shouldRenderNavigationRail ? (
+          <Animated.View className="shrink self-stretch" style={railAnimatedStyle} />
+        ) : null}
+        {shouldRenderPrimarySidebar && layout.listPaneWidth !== null ? (
+          <Animated.View
+            className="self-stretch overflow-hidden android:shrink"
+            accessibilityElementsHidden={workspacePage || !panes.primarySidebarVisible}
+            collapsable={false}
+            importantForAccessibility={
+              !workspacePage && panes.primarySidebarVisible ? "auto" : "no-hide-descendants"
+            }
+            pointerEvents={!workspacePage && panes.primarySidebarVisible ? "auto" : "none"}
+            // Under a workspace page the sidebar leaves the row but keeps its size, so its
+            // lists never lay out at zero size and are ready, unchanged, on the way back. The
+            // content pane, laid out after it, covers it, in the same mount as the page.
+            style={[
+              workspacePage ? { position: "absolute", top: 0, bottom: 0, left: 0 } : null,
+              sidebarFloats
+                ? { position: "absolute", top: 0, bottom: 0, zIndex: 2, elevation: 8 }
+                : null,
+              floatingSidebarAnimatedStyle,
+              sidebarAnimatedStyle,
+            ]}
+          >
+            <Animated.View className="flex-1" style={listPaneAnimatedStyle}>
+              <PaneContext value="sidebar">
+                <RenderErrorBoundary
+                  renderFallback={(fallback) => (
+                    <RenderFailureView
+                      {...fallback}
+                      title={gt`The sidebar couldn't be displayed`}
+                      exit={{ label: gt`Open settings`, onPress: handleOpenSettings }}
+                    />
+                  )}
+                >
+                  {/* Without a sidebar route (iPadOS before 26) the columns draw the thread list. */}
+                  {sidebar ?? <WorkspaceThreadSidebar />}
+                </RenderErrorBoundary>
+              </PaneContext>
+              {/* Keep the pill under the content throughout the sidebar's clipping animation. */}
+              {floatingTabsEnabled && !workspacePage ? (
+                <FloatingWorkspaceTabs
+                  paneWidth={layout.listPaneWidth}
+                  onNewThread={handleStartNewTask}
+                  onSelect={revealPrimarySidebar}
+                />
+              ) : null}
+            </Animated.View>
+          </Animated.View>
+        ) : null}
         <Animated.View
-          className="self-stretch overflow-hidden android:shrink"
-          accessibilityElementsHidden={workspacePage || !panes.primarySidebarVisible}
-          collapsable={false}
-          importantForAccessibility={
-            !workspacePage && panes.primarySidebarVisible ? "auto" : "no-hide-descendants"
+          className={
+            Platform.OS === "android"
+              ? "max-w-full shrink-0 overflow-hidden bg-header"
+              : "flex-1 overflow-hidden bg-screen"
           }
-          pointerEvents={!workspacePage && panes.primarySidebarVisible ? "auto" : "none"}
-          // Under a workspace page the sidebar leaves the row but keeps its size, so its
-          // lists never lay out at zero size and are ready, unchanged, on the way back. The
-          // content pane, laid out after it, covers it, in the same mount as the page.
-          style={[
-            workspacePage ? { position: "absolute", top: 0, bottom: 0, left: 0 } : null,
-            sidebarFloats
-              ? { position: "absolute", top: 0, bottom: 0, zIndex: 2, elevation: 8 }
-              : null,
-            floatingSidebarAnimatedStyle,
-            sidebarAnimatedStyle,
-          ]}
+          style={Platform.OS === "android" ? androidContentSlotStyle : undefined}
+          collapsable={false}
+          importantForAccessibility={floatingSidebarOpen ? "no-hide-descendants" : "auto"}
+          accessibilityElementsHidden={floatingSidebarOpen}
         >
-          <Animated.View className="flex-1" style={listPaneAnimatedStyle}>
-            <PaneContext value="sidebar">
-              <RenderErrorBoundary
-                renderFallback={(fallback) => (
-                  <RenderFailureView
-                    {...fallback}
-                    title={gt`The sidebar couldn't be displayed`}
-                    exit={{ label: gt`Open settings`, onPress: handleOpenSettings }}
-                  />
-                )}
+          <Animated.View
+            collapsable={false}
+            style={[
+              contentTargetWidth !== null
+                ? {
+                    flex: 1,
+                    width: contentTargetWidth,
+                    // The strip's column is wider than the pane; the pane sits at its start.
+                    alignSelf: contentAnchor.end && !stripSidebar ? "flex-end" : "flex-start",
+                    marginRight: contentAnchor.end && !stripSidebar ? contentEndGap : 0,
+                  }
+                : { flex: 1 },
+              Platform.OS === "android" ? androidNavigatorLimit : undefined,
+            ]}
+          >
+            {/* Android holds the content still, so its floating controls keep its width. */}
+            <WorkspaceContentWidthContext
+              value={
+                layout.usesSplitView && Platform.OS !== "android" ? renderedContentWidth : null
+              }
+            >
+              <WorkspaceSettledContentWidthContext
+                value={
+                  Platform.OS === "android" && layout.usesSplitView ? contentTargetWidth : null
+                }
               >
-                {/* Without a sidebar route (iPadOS before 26) the columns draw the thread list. */}
-                {sidebar ?? <WorkspaceThreadSidebar />}
-              </RenderErrorBoundary>
-            </PaneContext>
-            {/* Keep the pill under the content throughout the sidebar's clipping animation. */}
-            {floatingTabsEnabled && !workspacePage ? (
-              <FloatingWorkspaceTabs
-                paneWidth={layout.listPaneWidth}
-                onNewThread={handleStartNewTask}
-                onSelect={revealPrimarySidebar}
-              />
-            ) : null}
+                {/* Compact Settings keeps the bottom navigation under all of its pages. */}
+                <SafeAreaInsetsContext
+                  value={
+                    compactAndroidSettings && !floatingTabsEnabled
+                      ? { ...safeAreaInsets, bottom: 0 }
+                      : safeAreaInsets
+                  }
+                >
+                  <AndroidHomeFabLayout
+                    disabled={!(compactAndroidSettings || (layout.usesSplitView && workspacePage))}
+                    sidebar={layout.usesSplitView}
+                    paneWidth={
+                      layout.usesSplitView ? (layout.listPaneWidth ?? undefined) : undefined
+                    }
+                    reserveSafeAreaBottom={
+                      compactAndroidSettings || (layout.usesSplitView && workspacePage)
+                    }
+                    onStartNewTask={handleStartNewTask}
+                  >
+                    <View className="flex-1">
+                      <PaneContext value="content">
+                        <SettingsWorkspaceLayout>{children}</SettingsWorkspaceLayout>
+                      </PaneContext>
+                    </View>
+                  </AndroidHomeFabLayout>
+                </SafeAreaInsetsContext>
+                {floatingTabsEnabled &&
+                (compactAndroidSettings || (layout.usesSplitView && workspacePage)) ? (
+                  <FloatingWorkspaceTabs
+                    paneWidth={
+                      layout.usesSplitView ? (layout.listPaneWidth ?? undefined) : undefined
+                    }
+                    fillWidth={compactAndroidSettings}
+                    onNewThread={handleStartNewTask}
+                  />
+                ) : compactAndroidSettings ? (
+                  <AndroidWorkspaceNavigation onNewThread={handleStartNewTask} />
+                ) : null}
+              </WorkspaceSettledContentWidthContext>
+            </WorkspaceContentWidthContext>
           </Animated.View>
         </Animated.View>
-      ) : null}
-      <Animated.View
-        className={
-          Platform.OS === "android"
-            ? "max-w-full shrink-0 overflow-hidden bg-header"
-            : "flex-1 overflow-hidden bg-screen"
-        }
-        style={Platform.OS === "android" ? androidContentSlotStyle : undefined}
-        collapsable={false}
-        importantForAccessibility={floatingSidebarOpen ? "no-hide-descendants" : "auto"}
-        accessibilityElementsHidden={floatingSidebarOpen}
-      >
-        <Animated.View
-          collapsable={false}
-          style={[
-            contentTargetWidth !== null
-              ? {
-                  flex: 1,
-                  width: contentTargetWidth,
-                  // The strip's column is wider than the pane; the pane sits at its start.
-                  alignSelf: contentAnchor.end && !stripSidebar ? "flex-end" : "flex-start",
-                  marginRight: contentAnchor.end && !stripSidebar ? contentEndGap : 0,
-                }
-              : { flex: 1 },
-            Platform.OS === "android" ? androidNavigatorLimit : undefined,
-          ]}
-        >
-          {/* Android holds the content still, so its floating controls keep its width. */}
-          <WorkspaceContentWidthContext
-            value={layout.usesSplitView && Platform.OS !== "android" ? renderedContentWidth : null}
+        {sidebarFloats ? (
+          <Animated.View
+            className="absolute inset-0 bg-black"
+            pointerEvents={floatingSidebarOpen ? "auto" : "none"}
+            style={[{ zIndex: 1 }, scrimAnimatedStyle]}
           >
-            <WorkspaceSettledContentWidthContext
-              value={Platform.OS === "android" && layout.usesSplitView ? contentTargetWidth : null}
-            >
-              {/* Compact Settings keeps the bottom navigation under all of its pages. */}
-              <SafeAreaInsetsContext
-                value={
-                  compactAndroidSettings && !floatingTabsEnabled
-                    ? { ...safeAreaInsets, bottom: 0 }
-                    : safeAreaInsets
-                }
-              >
-                <AndroidHomeFabLayout
-                  disabled={!(compactAndroidSettings || (layout.usesSplitView && workspacePage))}
-                  sidebar={layout.usesSplitView}
-                  paneWidth={layout.usesSplitView ? (layout.listPaneWidth ?? undefined) : undefined}
-                  reserveSafeAreaBottom={
-                    compactAndroidSettings || (layout.usesSplitView && workspacePage)
-                  }
-                  onStartNewTask={handleStartNewTask}
-                >
-                  <View className="flex-1">
-                    <PaneContext value="content">
-                      <SettingsWorkspaceLayout>{children}</SettingsWorkspaceLayout>
-                    </PaneContext>
-                  </View>
-                </AndroidHomeFabLayout>
-              </SafeAreaInsetsContext>
-              {floatingTabsEnabled &&
-              (compactAndroidSettings || (layout.usesSplitView && workspacePage)) ? (
-                <FloatingWorkspaceTabs
-                  paneWidth={layout.usesSplitView ? (layout.listPaneWidth ?? undefined) : undefined}
-                  fillWidth={compactAndroidSettings}
-                  onNewThread={handleStartNewTask}
-                />
-              ) : compactAndroidSettings ? (
-                <AndroidWorkspaceNavigation onNewThread={handleStartNewTask} />
-              ) : null}
-            </WorkspaceSettledContentWidthContext>
-          </WorkspaceContentWidthContext>
-        </Animated.View>
-      </Animated.View>
-      {sidebarFloats ? (
-        <Animated.View
-          className="absolute inset-0 bg-black"
-          pointerEvents={floatingSidebarOpen ? "auto" : "none"}
-          style={[{ zIndex: 1 }, scrimAnimatedStyle]}
-        >
-          <Pressable
-            accessibilityLabel={gt`Hide sidebar`}
-            className="flex-1"
-            onPress={() => setPrimarySidebarVisible(false)}
+            <Pressable
+              accessibilityLabel={gt`Hide sidebar`}
+              className="flex-1"
+              onPress={() => setPrimarySidebarVisible(false)}
+            />
+          </Animated.View>
+        ) : null}
+        <PaneContext value="inspector">
+          <WorkspaceInspectorPane
+            renderedInspectorWidth={renderedInspectorWidth}
+            active={workspaceInspector?.active ?? false}
+            panes={panes}
+            content={workspaceInspector?.content}
+            setAuxiliaryPaneWidth={setInspectorWidth}
+            onClose={() => setFileInspectorPreferredVisible(false)}
+            onClosed={handleWorkspaceInspectorClosed}
           />
-        </Animated.View>
-      ) : null}
-      <PaneContext value="inspector">
-        <WorkspaceInspectorPane
-          renderedInspectorWidth={renderedInspectorWidth}
-          active={workspaceInspector?.active ?? false}
-          panes={panes}
-          content={workspaceInspector?.content}
-          setAuxiliaryPaneWidth={setInspectorWidth}
-          onClose={() => setFileInspectorPreferredVisible(false)}
-          onClosed={handleWorkspaceInspectorClosed}
-        />
-      </PaneContext>
-      {inspectorSheet}
-      {shouldRenderNavigationRail && navigationRailWidth > 0 ? (
-        // Its trailing inset clips the old rail as soon as Android fits the workspace to a cover display.
-        <View
-          className="absolute inset-y-0 left-0 overflow-hidden"
-          style={[
-            railOverlay
-              ? { right: 0 }
-              : { right: viewportWidth - navigationRailWidth, maxWidth: navigationRailWidth },
-            sidebarFloats ? { zIndex: 3, elevation: 8 } : null,
-          ]}
-        >
-          <AndroidWorkspaceNavigation
-            onNewThread={handleStartNewTask}
-            rail
-            onSelect={revealPrimarySidebar}
-            onOverlayChange={setRailOverlay}
-          />
-        </View>
-      ) : null}
-    </View>
+        </PaneContext>
+        {inspectorSheet}
+        {shouldRenderNavigationRail && navigationRailWidth > 0 ? (
+          // Its trailing inset clips the old rail as soon as Android fits the workspace to a cover display.
+          <View
+            className="absolute inset-y-0 left-0 overflow-hidden"
+            style={[
+              railOverlay
+                ? { right: 0 }
+                : { right: viewportWidth - navigationRailWidth, maxWidth: navigationRailWidth },
+              sidebarFloats ? { zIndex: 3, elevation: 8 } : null,
+            ]}
+          >
+            <AndroidWorkspaceNavigation
+              onNewThread={handleStartNewTask}
+              rail
+              onSelect={revealPrimarySidebar}
+              onOverlayChange={setRailOverlay}
+            />
+          </View>
+        ) : null}
+      </View>
+    </GestureDetector>
   );
 
   return (

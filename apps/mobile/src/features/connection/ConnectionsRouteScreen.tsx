@@ -18,6 +18,7 @@ import { useMagpieEmbed } from "../threads/MagpieEmbedContext";
 import { useConnectLinkedEnvironment } from "../../state/linkedThread";
 import { Button } from "../../components/ui/Button";
 import { AppText } from "../../components/ui/AppText";
+import { requireMagpieSessionTransport } from "../../connection/magpieSession";
 
 export function ConnectionsRouteScreen() {
   const gt = useGT();
@@ -35,6 +36,15 @@ export function ConnectionsRouteScreen() {
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const [expandedId, setExpandedId] = useState<EnvironmentId | null>(null);
+  const [settingsFailed, setSettingsFailed] = useState(false);
+  const openHostSettings = async () => {
+    setSettingsFailed(false);
+    try {
+      await requireMagpieSessionTransport().openHostSettings();
+    } catch {
+      setSettingsFailed(true);
+    }
+  };
   const [draftUrls, setDraftUrls] = useState<Readonly<Partial<Record<EnvironmentId, string>>>>({});
   const handleToggle = (environmentId: EnvironmentId) => {
     setExpandedId((prev) => (prev === environmentId ? null : environmentId));
@@ -76,6 +86,25 @@ export function ConnectionsRouteScreen() {
         }}
       >
         <View collapsable={false} className="gap-5">
+          {embed.embeddedMode === "magpie-omni" ? (
+            <View className="gap-2">
+              <Button
+                label={gt`Add environment`}
+                onPress={() => navigation.navigate("ConnectionsNew")}
+              />
+              <Button
+                label={gt`Manage environments`}
+                tone="secondary"
+                onPress={() => void openHostSettings()}
+              />
+              {settingsFailed ? (
+                <Text
+                  accessibilityRole="alert"
+                  className="text-sm text-danger-foreground"
+                >{gt`Couldn't open Settings`}</Text>
+              ) : null}
+            </View>
+          ) : null}
           {pinnedEnvironments.length > 0 ? (
             <View collapsable={false} className="gap-3">
               <View className="px-1">

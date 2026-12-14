@@ -1011,6 +1011,7 @@ function ThreadRouteContent(
   const navigation = useNavigation();
   const selectDetail = useSelectWorkspaceDetail();
   const openPullRequest = useOpenPullRequest();
+  const openDetailsLink = useStableCallback(openPullRequest);
   const mergeBack = useAtomCommand(threadEnvironment.mergeBack, "merge thread back");
   const mergeBackTargetThreadId = resolveMergeBackTargetThreadId(selectedThreadDetail);
   const mergeBackRun =
@@ -1782,12 +1783,14 @@ function ThreadRouteContent(
         }
         details={
           embed.embeddedMode === "magpie-omni" &&
+          isFocused &&
           !props.inspectorPresentation &&
           selectedThread.environmentId === embed.environmentId
             ? {
                 environmentId: String(selectedThread.environmentId),
                 threadId: String(selectedThread.id),
-                visible: isFocused && detailsVisible,
+                visible: detailsVisible,
+                onOpenExternal: openDetailsLink,
                 onClose: closeDetails,
                 onOpenSubagent: setChildThreadId,
               }

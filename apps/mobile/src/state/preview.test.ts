@@ -90,7 +90,7 @@ vi.mock("@t3tools/client-runtime/state/preview", async () => {
   };
 });
 
-import { previewEnvironment, serverBrowserTabsAtom } from "./preview";
+import { nextBrowserReveal, previewEnvironment, serverBrowserTabsAtom } from "./preview";
 
 afterEach(() => {
   mockPreview.reset();
@@ -98,6 +98,34 @@ afterEach(() => {
 });
 
 describe("mobile thread preview tabs", () => {
+  it("opens ThreadBrowserFloat for the latest active agent reveal, respects dismissal, and follows a fresh request", () => {
+    const first = { ...makeSnapshot("thread", "first"), automationOwner: "agent" };
+    const latest = {
+      ...makeSnapshot("thread", "second"),
+      updatedAt: "2026-01-01T00:01:00.000Z",
+      revealRequest: { id: "request", force: true },
+    };
+    const tabs = [
+      latest,
+      first,
+      { ...latest, tabId: "hidden", reveal: false },
+      makeSnapshot("thread", "manual"),
+    ];
+    expect(nextBrowserReveal(tabs, undefined)).toBe(latest);
+    expect(nextBrowserReveal([first], undefined)).toBe(first);
+    expect(nextBrowserReveal(tabs.slice(2), undefined)).toBeNull();
+    const dismissed = new Map(tabs.map((tab) => [tab.tabId, tab.revealRequest?.id]));
+    expect(
+      nextBrowserReveal([{ ...latest, updatedAt: "2026-01-01T00:02:00.000Z" }, first], dismissed),
+    ).toBeNull();
+    const reopened = { ...latest, revealRequest: { id: "new", force: false } };
+    expect(
+      nextBrowserReveal([...tabs, makeSnapshot("thread", "user")], undefined, dismissed),
+    ).toBeNull();
+    expect(nextBrowserReveal([reopened], undefined, dismissed)).toBe(reopened);
+    expect(nextBrowserReveal([reopened], dismissed)).toBe(reopened);
+    expect(nextBrowserReveal([first], new Map())).toBe(first);
+  });
   it("fetches once on cold open and stays warm across quick unmount/remount within the 5m idle TTL", async () => {
     vi.useFakeTimers();
     const threadA = ThreadId.make("thread-mobile-preview-a");

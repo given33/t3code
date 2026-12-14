@@ -53,8 +53,8 @@ export function useCompactComposerEditor(
   text: ScaledTextRole,
   hasContent: boolean,
   animate: boolean,
+  twoRows = false,
 ) {
-  const embedded = useMagpieEmbed().embeddedMode === "magpie-omni";
   const [contentSize, setContentSize] = useState({ width: 0, height: 0 });
   const [compactWidth, setCompactWidth] = useState(0);
   const contentHeight = contentSize.height;
@@ -80,7 +80,7 @@ export function useCompactComposerEditor(
   const expandedRowHeight = height + EXPANDED_EDITOR_BOTTOM;
   const expansion = useDerivedValue(() => {
     const target = isExpanded ? 1 : 0;
-    return animate
+    return animate && !twoRows
       ? withTiming(target, {
           duration: COMPOSER_TRANSITION_DURATION_MS,
           reduceMotion: ReduceMotion.System,
@@ -114,24 +114,21 @@ export function useCompactComposerEditor(
     height: compactRowHeight + (expandedRowHeight - compactRowHeight) * expansion.value,
   }));
   return {
-    isExpanded: embedded || isExpanded,
-    containerStyle: embedded ? { height: 0, width: 0, flex: 0 } : containerStyle,
+    isExpanded: twoRows || isExpanded,
+    containerStyle,
     // The expanded toolbar takes the row the text is leaving; reveal it once the text has lifted.
     // An entering animation hides it from its first frame, which a shared-value opacity cannot.
     toolbarControlsEntering:
-      animate && isExpanded
+      animate && isExpanded && !twoRows
         ? FadeIn.delay(COMPOSER_TRANSITION_DURATION_MS / 2)
             .duration(COMPOSER_TRANSITION_DURATION_MS / 2)
             .reduceMotion(ReduceMotion.System)
         : undefined,
-    editorStyle: embedded
+    editorStyle: twoRows
       ? {
-          position: "absolute" as const,
-          top: -34,
-          left: 4,
-          right: 4,
-          height: 26,
-          minHeight: 26,
+          width: "100%" as const,
+          paddingHorizontal: 4,
+          height,
           overflow: "hidden" as const,
         }
       : editorStyle,
@@ -148,9 +145,9 @@ export function useCompactComposerEditor(
       }
     },
     editorProps: {
-      singleLineCentered: !embedded && !isExpanded,
-      scrollEnabled: embedded || Platform.OS === "android" || contentHeight >= text.lineHeight * 4,
-      contentInsetVertical: embedded ? 0 : inset,
+      singleLineCentered: !twoRows && !isExpanded,
+      scrollEnabled: Platform.OS === "android" || contentHeight >= text.lineHeight * 4,
+      contentInsetVertical: inset,
       onContentSizeChange: (size: { width: number; height: number }) => {
         setContentSize(size);
       },
@@ -182,7 +179,8 @@ const composerHeightTransition: LayoutAnimationFunction = (values) => {
     },
   };
 };
-const COMPOSER_LAYOUT_TRANSITION = Platform.OS === "android" ? undefined : composerHeightTransition;
+export const COMPOSER_LAYOUT_TRANSITION =
+  Platform.OS === "android" ? undefined : composerHeightTransition;
 // Share of the one-row composer the draft keeps; a long model name truncates first.
 export const INLINE_EDITOR_MIN_WIDTH = "40%";
 const INLINE_EDITOR_HEIGHT = 36;
@@ -196,10 +194,9 @@ export function ComposerSurface(props: {
   readonly tone?: "warning";
 }) {
   const colors = useUniwindTheme();
-  const embedded = useMagpieEmbed().embeddedMode === "magpie-omni";
   const targetBorderRadius =
     typeof props.style.borderRadius === "number" ? props.style.borderRadius : 0;
-  const shouldAnimate = !embedded && props.animateLayout !== false && Platform.OS !== "android";
+  const shouldAnimate = props.animateLayout !== false && Platform.OS !== "android";
   const animatedBorderRadius = useDerivedValue(() =>
     shouldAnimate
       ? withTiming(targetBorderRadius, {
@@ -219,49 +216,28 @@ export function ComposerSurface(props: {
   return (
     <Animated.View
       className={
-        embedded || Platform.OS === "android"
-          ? undefined
-          : "shadow-[0_6px_28px] shadow-adaptive-black-a15-a35"
+        Platform.OS === "android" ? undefined : "shadow-[0_6px_28px] shadow-adaptive-black-a15-a35"
       }
       layout={layoutTransition}
-      style={[
-        animatedShapeStyle,
-        {
-          overflow: "hidden",
-        },
-      ]}
+      style={animatedShapeStyle}
     >
-      {!embedded ? (
-        <AnimatedGlassSurface
-          chrome="none"
-          fallbackColor={colors["--color-composer-surface"]}
-          fallbackClassName="border border-composer-border"
-          glassEffectStyle="regular"
-          pointerEvents="none"
-          tintColor="transparent"
-          layout={layoutTransition}
-          style={[{ position: "absolute", inset: 0 }, animatedShapeStyle]}
-        >
-          {null}
-        </AnimatedGlassSurface>
-      ) : null}
+      <AnimatedGlassSurface
+        chrome="none"
+        fallbackColor={colors["--color-composer-surface"]}
+        fallbackClassName="border border-composer-border"
+        glassEffectStyle="regular"
+        pointerEvents="none"
+        tintColor="transparent"
+        layout={layoutTransition}
+        style={[{ position: "absolute", inset: 0 }, animatedShapeStyle]}
+      >
+        {null}
+      </AnimatedGlassSurface>
       <Animated.View
         collapsable={false}
         className={props.tone === "warning" ? "bg-warning" : undefined}
         layout={layoutTransition}
-        style={[
-          props.style,
-          animatedShapeStyle,
-          embedded
-            ? {
-                borderRadius: 16,
-                borderWidth: 1,
-                borderColor: colors["--color-composer-border"],
-                backgroundColor: colors["--color-composer-surface"],
-                paddingVertical: 0,
-              }
-            : null,
-        ]}
+        style={[props.style, animatedShapeStyle]}
       >
         {props.children}
       </Animated.View>
@@ -284,8 +260,8 @@ export function useComposerChrome() {
   return {
     usesLargeControls,
     controlSize: usesLargeControls ? ("large" as const) : ("regular" as const),
-    borderRadius: embedded ? 16 : usesLargeControls ? 31 : 27,
-    paddingVertical: embedded ? 0 : usesLargeControls ? 9 : floatingSidebarComposer ? 6 : 2,
+    borderRadius: embedded ? 20 : usesLargeControls ? 31 : 27,
+    paddingVertical: embedded ? 4 : usesLargeControls ? 9 : floatingSidebarComposer ? 6 : 2,
   };
 }
 

@@ -1,4 +1,6 @@
 import { useIsFocused } from "@react-navigation/native";
+import { useAtom } from "@effect/atom-react";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId, PreviewSessionSnapshot, ThreadId } from "@t3tools/contracts";
 import { previewPdfAssetUrl } from "@t3tools/shared/preview";
 import * as Option from "effect/Option";
@@ -12,7 +14,11 @@ import { useAppForeground } from "../../lib/appState";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { browserTabTitle } from "./browserTabs";
 import { PreviewStreamWebView } from "./PreviewStreamWebView";
-import { useThreadServerBrowserTabs } from "../../state/preview";
+import {
+  dismissedBrowserRevealsAtom,
+  nextBrowserReveal,
+  useThreadServerBrowserTabs,
+} from "../../state/preview";
 import { usePreparedConnection } from "../../state/session";
 
 const PLAYER_LONG_SIDE = 184;
@@ -30,8 +36,8 @@ export function ThreadBrowserFloat(props: {
   // Read here rather than by the thread screen, so a list read re-renders only the float.
   const { tabs, loaded } = useThreadServerBrowserTabs(props);
   const [tabId, setTabId] = useState<string | null>(null);
-  // The reveal requests already seen, so only a tab revealed after the first
-  // list pops the player.
+  const threadKey = scopedThreadKey(props);
+  const [dismissed, dismiss] = useAtom(dismissedBrowserRevealsAtom);
   const [seen, setSeen] = useState<{
     readonly tabs: ReadonlyArray<PreviewSessionSnapshot>;
     readonly reveals: ReadonlyMap<string, string | undefined>;
@@ -39,31 +45,27 @@ export function ThreadBrowserFloat(props: {
   if (loaded && seen?.tabs !== tabs) {
     setSeen({
       tabs,
-      reveals: new Map(tabs.map((tab) => [tab.tabId, tab.revealRequest?.id])),
+      reveals: new Map(
+        tabs.filter((tab) => tab.reveal).map((tab) => [tab.tabId, tab.revealRequest?.id]),
+      ),
     });
-    const previous = seen?.reveals;
-    const opened =
-      previous === undefined
-        ? undefined
-        : tabs.findLast(
-            (tab) =>
-              tab.reveal === true &&
-              (tab.revealRequest
-                ? previous.get(tab.tabId) !== tab.revealRequest.id
-                : !previous.has(tab.tabId)),
-          );
-    if (opened !== undefined) setTabId(opened.tabId);
+    const opened = nextBrowserReveal(tabs, seen?.reveals, dismissed.get(threadKey));
+    if (opened) setTabId(opened.tabId);
+    else if (tabId && !tabs.some((tab) => tab.tabId === tabId && tab.reveal)) setTabId(null);
   }
   const focused = useIsFocused();
   const foreground = useAppForeground();
   const tab = tabs.find((entry) => entry.tabId === tabId) ?? null;
   const onOpen = props.onOpen;
+  const close = () => {
+    if (seen) dismiss((current) => new Map(current).set(threadKey, seen.reveals));
+    setTabId(null);
+  };
   const open = () => {
     if (tabId === null) return;
-    setTabId(null);
+    close();
     onOpen(tabId);
   };
-  const close = () => setTabId(null);
   if (!tab || !focused) return null;
   return (
     <FloatingBrowserPlayer
@@ -101,7 +103,7 @@ function FloatingBrowserPlayer(props: {
     <Animated.View
       entering={PLAYER_ENTERING}
       exiting={PLAYER_EXITING}
-      className="absolute right-3 z-30 overflow-hidden rounded-2xl border border-border shadow-md shadow-black/20"
+      className="absolute right-3 z-20 overflow-hidden rounded-2xl border border-border shadow-md shadow-black/20"
       style={{ top: props.top, width, height, backgroundColor: background }}
     >
       <Pressable

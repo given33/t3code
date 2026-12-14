@@ -1,4 +1,5 @@
 import { HeaderHeightContext } from "@react-navigation/elements";
+import { useStableCallback } from "../../../lib/useStableCallback";
 import { NativeColumnLayoutMetricsContext } from "../../../native/native-layout-metrics";
 import {
   CommonActions,
@@ -53,18 +54,12 @@ export function magpieWorkspaceDetailAction(
 export const MagpieWorkspaceDrawerContext = createContext(false);
 const DRAWER_ROUTE = { key: "magpie-workspace-drawer", name: "Home", params: undefined } as const;
 const drawerOptions = { byRoute: new Map<string, object>(), set: () => {} };
-const drawerActivity = { active: true, isActive: () => true };
-const drawerColumn = {
-  presented: true,
-  selectedThreadKey: null,
-  selectedPullRequestKey: null,
-  selectedIssueKey: null,
-};
 
 type DrawerScopeProps = {
   readonly children: ReactNode;
   readonly onClose: () => void;
   readonly initialTab?: WorkspaceTab | "settings";
+  readonly visible?: boolean;
 };
 
 export function MagpieWorkspaceDrawerScope(props: DrawerScopeProps) {
@@ -79,7 +74,14 @@ export function MagpieWorkspaceDrawerScope(props: DrawerScopeProps) {
 }
 
 function DrawerScope(props: DrawerScopeProps) {
-  const { onClose } = props;
+  const { onClose, visible = true } = props;
+  const drawerActivity = { active: visible, isActive: useStableCallback(() => visible) };
+  const drawerColumn = {
+    presented: visible,
+    selectedThreadKey: null,
+    selectedPullRequestKey: null,
+    selectedIssueKey: null,
+  };
   const adaptive = useAdaptiveWorkspaceLayout();
   const workspace = useWorkspaceTabs()!;
   const navigation = useNavigation<NavigationProp<ParamListBase>>();
@@ -91,7 +93,7 @@ function DrawerScope(props: DrawerScopeProps) {
     };
     return new Proxy(navigation, {
       get(target, key, receiver) {
-        if (key === "isFocused") return () => true;
+        if (key === "isFocused") return () => visible;
         if (key === "setOptions") return () => {};
         if (key === "dispatch") {
           return (input: Parameters<typeof navigation.dispatch>[0]) => {
@@ -126,7 +128,7 @@ function DrawerScope(props: DrawerScopeProps) {
         return Reflect.get(target, key, receiver);
       },
     });
-  }, [navigation, onClose, workspace]);
+  }, [navigation, onClose, visible, workspace]);
   const actions = {
     ...adaptive,
     startNewTask: () => {

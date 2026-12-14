@@ -76,7 +76,13 @@ export function MagpieSubagentSidePane(props: {
   const now = useVisibleSecondClock(
     agents.some((agent) => ["running", "pending", "waiting"].includes(agent.status)),
   );
-  const { offset: translateX, close: closeMotion, settle } = useMagpiePanelMotion(true, width);
+  const {
+    offset: translateX,
+    opacity,
+    close: closeMotion,
+    settle,
+  } = useMagpiePanelMotion(true, width);
+  const switcher = useMagpiePanelMotion(menu, -10);
   const onClose = props.onClose;
   const close = useCallback(() => closeMotion(onClose), [closeMotion, onClose]);
 
@@ -139,12 +145,14 @@ export function MagpieSubagentSidePane(props: {
         zIndex: 30,
       }}
     >
-      <Pressable
-        testID="magpie-subagent-backdrop"
-        accessibilityLabel={gt`Close subagent`}
-        onPress={close}
-        style={{ position: "absolute", inset: 0, backgroundColor: "rgba(0,0,0,0.18)" }}
-      />
+      <Animated.View style={{ position: "absolute", inset: 0, opacity }}>
+        <Pressable
+          testID="magpie-subagent-backdrop"
+          accessibilityLabel={gt`Close subagent`}
+          onPress={close}
+          style={{ position: "absolute", inset: 0, backgroundColor: "rgba(0,0,0,0.18)" }}
+        />
+      </Animated.View>
       <Animated.View
         testID="magpie-subagent-panel"
         accessibilityViewIsModal
@@ -159,6 +167,7 @@ export function MagpieSubagentSidePane(props: {
           width: "88%",
           backgroundColor: canvas,
           transform: [{ translateX }],
+          opacity,
           boxShadow: "-6px 0px 24px rgba(0,0,0,0.10)",
         }}
       >
@@ -193,7 +202,9 @@ export function MagpieSubagentSidePane(props: {
             },
             index < 0 || index >= agents.length - 1,
           )}
-          {button(gt`Maximize thread`, "arrow.up.left.and.arrow.down.right", props.onMaximize)}
+          {button(gt`Maximize thread`, "arrow.up.left.and.arrow.down.right", () =>
+            closeMotion(props.onMaximize),
+          )}
           {button(gt`Agents`, "details", () => setMenu((value) => !value))}
           <Pressable
             accessibilityRole="button"
@@ -263,13 +274,16 @@ export function MagpieSubagentSidePane(props: {
             </MagpiePaneBottomInsetContext>
           </MagpieBottomInsetHandledContext>
         </View>
-        {menu ? (
-          <View
+        {switcher.presented ? (
+          <Animated.View
             testID="magpie-subagent-switcher"
+            pointerEvents={menu ? "auto" : "none"}
             className="absolute inset-x-2 rounded-xl border border-border p-2"
             style={{
               top: 52 + insets.top,
               maxHeight: "65%",
+              opacity: switcher.opacity,
+              transform: [{ translateY: switcher.offset }],
               backgroundColor: canvas,
               boxShadow: "0px 6px 24px rgba(0,0,0,0.18)",
             }}
@@ -315,7 +329,7 @@ export function MagpieSubagentSidePane(props: {
                 </View>
               ))}
             </ScrollView>
-          </View>
+          </Animated.View>
         ) : null}
       </Animated.View>
     </View>

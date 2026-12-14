@@ -212,6 +212,7 @@ export function MagpieTerminalDrawer(props: DrawerProps) {
       className="border-t border-border"
       style={{
         transform: [{ translateY: motion.offset }],
+        opacity: motion.opacity,
         height: expanded ? window.height * 0.75 : Math.min(height, window.height * 0.75),
         backgroundColor: theme.background,
         paddingBottom: Math.max(insets.bottom, embed.bottomTabInset),

@@ -11,6 +11,7 @@ const harness = vi.hoisted(() => ({
   goBack: vi.fn(),
   connect: vi.fn(),
   pair: vi.fn(),
+  settings: vi.fn(),
   children: ({ children }: { children?: ReactNode }) => children,
   rows: [
     { environmentId: "desk", environmentLabel: "Desk", connectionState: "offline" },
@@ -62,6 +63,9 @@ vi.mock("../../components/ui/AppBar", () => ({
 }));
 vi.mock("../../state/use-remote-environment-registry", () => ({
   useRemoteConnections: () => ({ connectedEnvironments: harness.rows }),
+}));
+vi.mock("../../connection/magpieSession", () => ({
+  requireMagpieSessionTransport: () => ({ openHostSettings: harness.settings }),
 }));
 vi.mock("../../state/linkedThread", () => ({
   useConnectLinkedEnvironment: (target: unknown) => {
@@ -151,6 +155,14 @@ function embedded(children: ReactNode) {
     },
   };
 }
+
+it("keeps paired host management and direct T3 pairing available while connected", async () => {
+  using screen = embedded(<ConnectionsRouteScreen />);
+  await screen.press("Manage environments");
+  expect(harness.settings).toHaveBeenCalledOnce();
+  await screen.press("Add environment");
+  expect(harness.navigate).toHaveBeenCalledWith("ConnectionsNew");
+});
 
 it("shows both registered environments and pairs only unsaved links inside the embedded stack", async () => {
   using screen = embedded(<ConnectionsRouteScreen />);

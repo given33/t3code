@@ -1,4 +1,5 @@
 import { useMagpieEmbed } from "./features/threads/MagpieEmbedContext";
+import { MagpieDetailsHost } from "./features/threads/ThreadScreenHost";
 import { isDraftThreadRoute } from "./features/threads/thread-route-state";
 import { ComponentCatalogScreen } from "./features/development/ComponentCatalogScreen";
 import { PullRequestGuideStopScreen } from "./features/pull-requests/guide/PullRequestGuideScreen";
@@ -530,7 +531,13 @@ function RootStackLayout(props: {
                 workspaceRouteKey={workspaceLocation.routeKey}
                 workspaceRouteName={workspaceLocation.routeName}
               >
-                {props.children}
+                {embed.embeddedMode === "magpie-omni" ? (
+                  <MagpieDetailsHost key={`${embed.hostId}:${embed.generation}`}>
+                    {props.children}
+                  </MagpieDetailsHost>
+                ) : (
+                  props.children
+                )}
                 {embed.embeddedMode === "magpie-omni" && embed.environmentId ? (
                   <MagpieEnvironmentFocus state={props.state} primary={embed.environmentId} />
                 ) : null}

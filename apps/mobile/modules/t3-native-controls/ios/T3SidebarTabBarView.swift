@@ -33,28 +33,73 @@ private final class WorkspaceTabBar: UITabBar {
   }
 }
 
+private final class WorkspaceCapsule: UIView {
+  private let glass: UIVisualEffectView
+
+  override init(frame: CGRect) {
+    if #available(iOS 26.0, *) {
+      glass = UIVisualEffectView(effect: UIGlassEffect(style: .regular))
+    } else {
+      glass = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
+    }
+    super.init(frame: frame)
+    glass.isUserInteractionEnabled = false
+    glass.clipsToBounds = true
+    addSubview(glass)
+    if #unavailable(iOS 26.0) {
+      glass.layer.borderWidth = 0.5
+      layer.shadowColor = UIColor.black.cgColor
+      layer.shadowOpacity = 0.14
+      layer.shadowOffset = CGSize(width: 0, height: 3)
+      layer.shadowRadius = 8
+    }
+  }
+
+  required init?(coder: NSCoder) { nil }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    glass.frame = bounds
+    glass.layer.cornerRadius = bounds.height / 2
+    if #unavailable(iOS 26.0) {
+      glass.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
+      layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: bounds.height / 2).cgPath
+    }
+  }
+}
+
 final class T3SidebarTabBarView: ExpoView, UITabBarDelegate {
   let onSelectionChange = EventDispatcher()
   let onCompose = EventDispatcher()
   private let tabBar = WorkspaceTabBar()
   private let composeButton = UIButton(type: .system)
+  private let compactBar = WorkspaceCapsule(frame: .zero)
+  private let compactCompose = WorkspaceCapsule(frame: .zero)
+  private let compactItems = UIStackView()
   private lazy var tabBarTrailing = tabBar.trailingAnchor.constraint(equalTo: trailingAnchor)
   private var itemsByTab: [String: UITabBarItem] = [:]
   var tabs = ["threads", "pullRequests", "issues", "usage", "settings"] {
     didSet { if tabs != oldValue { updateItems() } }
   }
   var selectedTab = "threads" { didSet { updateSelection() } }
-  var selectedColor: UIColor = .systemBlue { didSet { tabBar.tintColor = selectedColor } }
+  var selectedColor: UIColor = .systemBlue { didSet { tabBar.tintColor = selectedColor; updateSelection() } }
   var compact = false {
     didSet {
-      tabBarTrailing.constant = showsCompose ? (compact ? -64 : -74) : 0
+      guard compact != oldValue else { return }
+      tabBar.isHidden = compact
+      compactBar.isHidden = !compact
+      compactCompose.isHidden = !compact || !showsCompose
+      configureCompose()
+      updateItems()
+      setNeedsLayout()
       tabBar.setNeedsLayout()
     }
   }
   var showsCompose = false {
     didSet {
       composeButton.isHidden = !showsCompose
-      tabBarTrailing.constant = showsCompose ? (compact ? -64 : -74) : 0
+      compactCompose.isHidden = !compact || !showsCompose
+      tabBarTrailing.constant = showsCompose ? -74 : 0
       setNeedsLayout()
       // JS moves this view's edge by the same amount, so the bar keeps its frame and won't lay
       // itself out; compose is placed only from that layout.
@@ -87,6 +132,12 @@ final class T3SidebarTabBarView: ExpoView, UITabBarDelegate {
     // UIKit's floating row changes with window geometry. Follow its laid-out items
     // instead of estimating their position from a second set of safe-area updates.
     tabBar.onContentLayout = { [weak self] frame in self?.layoutCompose(alongside: frame) }
+    compactItems.distribution = .fillEqually
+    compactBar.addSubview(compactItems)
+    compactBar.isHidden = true
+    compactCompose.isHidden = true
+    addSubview(compactBar)
+    addSubview(compactCompose)
     composeButton.addAction(UIAction { [weak self] _ in self?.onCompose() }, for: .touchUpInside)
     composeButton.isHidden = true
     addSubview(composeButton)
@@ -97,7 +148,10 @@ final class T3SidebarTabBarView: ExpoView, UITabBarDelegate {
 
   private func configureCompose() {
     var configuration: UIButton.Configuration
-    if #available(iOS 26.0, *) {
+    if compact {
+      configuration = .plain()
+      configuration.contentInsets = .zero
+    } else if #available(iOS 26.0, *) {
       configuration = .glass()
     } else {
       configuration = .gray()
@@ -136,11 +190,36 @@ final class T3SidebarTabBarView: ExpoView, UITabBarDelegate {
       item.tag = index
       return item
     }
+    for button in compactItems.arrangedSubviews { button.removeFromSuperview() }
+    if compact {
+      for item in tabBar.items ?? [] {
+        let button = UIButton(type: .system)
+        button.tag = item.tag
+        button.accessibilityLabel = item.accessibilityLabel
+        button.accessibilityIdentifier = item.accessibilityIdentifier
+        button.addAction(UIAction { [weak self] _ in
+          guard let self else { return }
+          self.tabBar(self.tabBar, didSelect: item)
+        }, for: .touchUpInside)
+        compactItems.addArrangedSubview(button)
+      }
+    }
     updateSelection()
   }
 
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    guard compact else { return }
+    let size: CGFloat = 54
+    let top = bounds.maxY - size - max(10, safeAreaInsets.bottom)
+    compactBar.frame = CGRect(x: 0, y: top, width: max(0, bounds.width - (showsCompose ? size + 10 : 0)), height: size)
+    compactItems.frame = compactBar.bounds.insetBy(dx: 4, dy: 4)
+    compactCompose.frame = CGRect(x: bounds.maxX - size, y: top, width: size, height: size)
+    composeButton.frame = compactCompose.frame
+  }
+
   private func layoutCompose(alongside frame: CGRect) {
-    guard showsCompose, frame.height > 0 else { return }
+    guard !compact, showsCompose, frame.height > 0 else { return }
     let row = convert(frame, from: tabBar)
     let size = row.height + 8
     composeButton.frame = CGRect(x: row.maxX + 16, y: row.midY - size / 2, width: size, height: size)
@@ -150,6 +229,7 @@ final class T3SidebarTabBarView: ExpoView, UITabBarDelegate {
     if showsCompose, let target = composeButton.hitTest(convert(point, to: composeButton), with: event) {
       return target
     }
+    if compact { return compactItems.hitTest(convert(point, to: compactItems), with: event) }
     return tabBar.hitTest(convert(point, to: tabBar), with: event)
   }
 
@@ -170,6 +250,15 @@ final class T3SidebarTabBarView: ExpoView, UITabBarDelegate {
   }
 
   private func updateSelection() {
+    for case let button as UIButton in compactItems.arrangedSubviews {
+      guard tabs.indices.contains(button.tag), let item = itemsByTab[tabs[button.tag]] else { continue }
+      let active = tabs[button.tag] == selectedTab
+      button.accessibilityTraits = active ? [.button, .selected] : [.button]
+      button.tintColor = active ? selectedColor : .label
+      button.backgroundColor = active ? selectedColor.withAlphaComponent(0.12) : .clear
+      button.layer.cornerRadius = 23
+      button.setImage(active ? (item.selectedImage ?? item.image) : item.image, for: .normal)
+    }
     guard let item = itemsByTab[selectedTab], tabBar.items?.contains(item) == true else { return }
     guard tabBar.selectedItem !== item else { return }
     tabBar.selectedItem = item

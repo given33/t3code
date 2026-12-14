@@ -1,4 +1,6 @@
 import { useMagpieCanvasColor } from "./magpieTheme";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { MAGPIE_THREAD_HEADER_HEIGHT } from "../../lib/layoutMetrics";
 import { MagpiePaneBottomInsetContext, useMagpieEmbed } from "./MagpieEmbedContext";
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -229,7 +231,10 @@ import {
   ESTIMATED_KEYBOARD_HEIGHT,
   USER_INPUT_TOGGLE_DURATION_MS,
 } from "./pendingUserInputLayout";
-import { useComposerBottomInset } from "../../components/ComposerSurface";
+import {
+  COMPOSER_LAYOUT_TRANSITION,
+  useComposerBottomInset,
+} from "../../components/ComposerSurface";
 import {
   COMPOSER_COLLAPSED_CHROME,
   ThreadComposer,
@@ -253,6 +258,7 @@ import { voiceInputBlocksSubmission } from "@t3tools/client-runtime/voice-input"
 import { McpServerIconsProvider } from "./McpServerIconsContext";
 
 export interface ThreadDetailScreenProps {
+  readonly hasFloatingHeader?: boolean;
   readonly draftMode?: {
     /** viewportHeight excludes the composer so draft chrome can resize it without feedback. */
     readonly content: (
@@ -560,7 +566,13 @@ function ThreadDetailBody(
   const embed = useMagpieEmbed();
   const canvas = useMagpieCanvasColor();
   const officialHeaderHeight = useBarOverlap();
-  const navigationHeaderHeight = embed.embeddedMode === "magpie-omni" ? 0 : officialHeaderHeight;
+  const safeArea = useSafeAreaInsets();
+  const navigationHeaderHeight =
+    embed.embeddedMode === "magpie-omni"
+      ? props.hasFloatingHeader
+        ? safeArea.top + MAGPIE_THREAD_HEADER_HEIGHT
+        : 0
+      : officialHeaderHeight;
   const [screenMetrics, setScreenMetrics] = useState<NativeLayoutMetrics | null>(null);
   const columnMetrics = useNativeColumnLayoutMetrics();
   const nativeMetrics = usesNativeWorkspaceColumns ? columnMetrics : screenMetrics;
@@ -1748,6 +1760,9 @@ function ThreadDetailBody(
                     onJumpedToMessage={() => finishThreadMessageJump(selectedThreadKey)}
                     contentInsetEndAdjustment={combinedContentInsetEndAdjustment}
                     keyboardOffset={composerKeyboardOffset}
+                    contentTopInset={
+                      embed.embeddedMode === "magpie-omni" ? navigationHeaderHeight : undefined
+                    }
                     sendingWithKeyboard={sendingWithKeyboard}
                     fitShortFeedToViewport={questionInFlow && !isKeyboardVisible}
                     contentBottomInset={
@@ -1821,6 +1836,7 @@ function ThreadDetailBody(
               instead of the auto-sized host jumping to Yoga's destination. */}
             <Animated.View
               pointerEvents="box-none"
+              layout={embed.embeddedMode === "magpie-omni" ? COMPOSER_LAYOUT_TRANSITION : undefined}
               style={
                 questionInFlow
                   ? (columnComposerWidthStyle ?? (isSplitLayout ? composerWidthStyle : undefined))

@@ -12,9 +12,12 @@ import type {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/reactivity";
 
 import { connectionAtomRuntime } from "../connection/runtime";
+import { requireMagpieSessionTransport } from "../connection/magpieSession";
+import type { MagpieSessionHandle } from "../native/magpieBridge";
 import { appAtomRegistry } from "./atom-registry";
 import { useEnvironmentQuery } from "./query";
 import { environmentSession, usePreparedConnection } from "./session";
@@ -68,6 +71,31 @@ function applyEvent(current: ThreadPreviewTabs, event: PreviewEvent): ThreadPrev
 }
 
 const PREVIEW_TABS_IDLE_TTL_MS = 5 * 60_000;
+
+type BrowserReveals = ReadonlyMap<string, string | undefined>;
+
+export function nextBrowserReveal(
+  tabs: ReadonlyArray<PreviewSessionSnapshot>,
+  previous: BrowserReveals | undefined,
+  dismissed?: BrowserReveals,
+) {
+  const candidates = tabs.filter((tab) => {
+    if (tab.runtime !== "server" || !tab.reveal) return false;
+    if (!previous && !tab.automationOwner && !tab.revealRequest) return false;
+    const seen = previous ?? dismissed;
+    return (
+      !seen?.has(tab.tabId) || (tab.revealRequest && seen.get(tab.tabId) !== tab.revealRequest.id)
+    );
+  });
+  return candidates.reduce<PreviewSessionSnapshot | null>(
+    (latest, tab) => (!latest || tab.updatedAt >= latest.updatedAt ? tab : latest),
+    null,
+  );
+}
+
+export const dismissedBrowserRevealsAtom = Atom.make<ReadonlyMap<string, BrowserReveals>>(
+  new Map(),
+).pipe(Atom.keepAlive, Atom.withLabel("mobile-preview-dismissed"));
 
 const threadPreviewTabsAtom = Atom.family((threadKey: string) => {
   const ref = parseScopedThreadKey(threadKey);
@@ -221,11 +249,32 @@ function retryPreviewStreamAccess(environmentId: EnvironmentId, delayMs: number)
 export function usePreviewStreamAccess(environmentId: EnvironmentId) {
   const prepared = usePreparedConnection(environmentId);
   const query = useEnvironmentQuery(previewStreamAccessAtom(environmentId));
-  const access = query.data && query.error === null && Option.isSome(prepared) ? query.data : null;
+  const authorization = Option.getOrNull(prepared)?.httpAuthorization;
+  const native = query.data?.nativeSession;
+  const matches =
+    authorization?._tag === "NativeSession"
+      ? native?.hostId === authorization.hostId && native.generation === authorization.generation
+      : native === undefined;
+  const access =
+    query.data && query.error === null && Option.isSome(prepared) && matches ? query.data : null;
   return {
     access,
     error: query.error,
     refresh: query.refresh,
     retryAfter: (delayMs: number) => retryPreviewStreamAccess(environmentId, delayMs),
   };
+}
+
+class PreviewSurfaceUnavailable extends Schema.TaggedError<PreviewSurfaceUnavailable>()(
+  "PreviewSurfaceUnavailable",
+  {},
+) {}
+
+export function previewSurfaceAtom(session: MagpieSessionHandle) {
+  return Atom.make(
+    Effect.tryPromise({
+      try: () => requireMagpieSessionTransport().preparePreviewSurface(session),
+      catch: () => new PreviewSurfaceUnavailable({}),
+    }),
+  );
 }

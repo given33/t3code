@@ -2,7 +2,6 @@ import { MagpieThreadDetailsWebView } from "./MagpieThreadDetailsWebView";
 import {
   createContext,
   useContext,
-  useEffect,
   useLayoutEffect,
   useState,
   useSyncExternalStore,
@@ -11,6 +10,7 @@ import {
 import { View } from "react-native";
 
 import { useAppForeground } from "../../lib/appState";
+import { useWarmSurface } from "../layout/useWarmSurface";
 import { MagpieBottomInsetHandledContext, useMagpieEmbed } from "./MagpieEmbedContext";
 import { useMagpieCanvasColor } from "./magpieTheme";
 import { ScreenContent } from "../../components/ui/ScreenContent";
@@ -18,20 +18,64 @@ import { ThreadDetailScreen, type ThreadDetailScreenProps } from "./ThreadDetail
 
 type RetainedDetails = React.ComponentProps<typeof MagpieThreadDetailsWebView>;
 
+function createDetailsStore() {
+  const listeners = new Set<() => void>();
+  let current: { details: RetainedDetails; active: boolean } | null = null;
+  let owner: object | null = null;
+  const publish = (details: RetainedDetails, active: boolean) => {
+    current = { details, active };
+    for (const listener of listeners) listener();
+  };
+  return {
+    getSnapshot: () => current,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    show(source: object, details: RetainedDetails) {
+      owner = source;
+      publish(details, true);
+    },
+    hide(source: object) {
+      if (owner !== source || !current) return;
+      owner = null;
+      publish({ ...current.details, visible: false }, false);
+    },
+  };
+}
+
+const DetailsContext = createContext<ReturnType<typeof createDetailsStore> | null>(null);
+
+export function MagpieDetailsHost({ children }: { readonly children: ReactNode }) {
+  const [store] = useState(createDetailsStore);
+  return (
+    <DetailsContext value={store}>
+      {children}
+      <DetailsOutlet store={store} />
+    </DetailsContext>
+  );
+}
+
+function DetailsOutlet({ store }: { readonly store: ReturnType<typeof createDetailsStore> }) {
+  const entry = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const details = entry?.details;
+  const foreground = useAppForeground();
+  const warm = useWarmSurface(entry?.active === true, details?.visible === true, foreground);
+  return foreground && warm && details ? <MagpieThreadDetailsWebView {...details} /> : null;
+}
+
 type ThreadScreenContent =
   | {
       readonly props: ThreadDetailScreenProps;
       readonly header?: ReactNode;
       readonly footer?: ReactNode;
       readonly overlay?: ReactNode;
-      readonly details?: RetainedDetails;
     }
   | {
       readonly fallback: ReactNode;
       readonly header?: ReactNode;
       readonly footer?: ReactNode;
       readonly overlay?: ReactNode;
-      readonly details?: RetainedDetails;
     };
 
 type Handler = (...args: never[]) => unknown;
@@ -91,8 +135,7 @@ function createThreadScreenStore() {
           sameProps &&
           shown.header === content.header &&
           shown.footer === content.footer &&
-          shown.overlay === content.overlay &&
-          shown.details === content.details
+          shown.overlay === content.overlay
         )
           return;
         next = {
@@ -100,11 +143,8 @@ function createThreadScreenStore() {
           header: content.header,
           footer: content.footer,
           overlay: content.overlay,
-          details: content.details,
         };
       }
-      if (!content.details && current?.details)
-        next = { ...next, details: { ...current.details, visible: false } };
       current = next;
       for (const listener of listeners) listener();
     },
@@ -145,26 +185,11 @@ function shallowEqual(previous: object, next: object): boolean {
 
 const ThreadScreenContext = createContext<ReturnType<typeof createThreadScreenStore> | null>(null);
 
-function ThreadScreenOutlet({ allowDetails }: { readonly allowDetails: boolean }) {
+function ThreadScreenOutlet() {
   const store = useContext(ThreadScreenContext)!;
   const content = useSyncExternalStore(store.subscribe, store.getSnapshot);
-  const embed = useMagpieEmbed();
   const inheritedBottomInsetHandled = useContext(MagpieBottomInsetHandledContext);
-  const hostKey = `${embed.hostId}:${embed.generation}`;
-  const foreground = useAppForeground();
-  const canMount = allowDetails && foreground;
-  const visible = canMount && content?.details?.visible === true;
-  const [mountedDetailsHost, setMountedDetailsHost] = useState<string | null>(null);
-  if (visible && mountedDetailsHost !== hostKey) setMountedDetailsHost(hostKey);
-  if (!visible && mountedDetailsHost && (!canMount || mountedDetailsHost !== hostKey))
-    setMountedDetailsHost(null);
   const screenProps = content && "props" in content ? content.props : null;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Release the idle WebView after a short window for reopening the card.
-  useEffect(() => {
-    if (visible || !mountedDetailsHost) return;
-    const timer = setTimeout(() => setMountedDetailsHost(null), 30000);
-    return () => clearTimeout(timer);
-  }, [visible, mountedDetailsHost]);
   if (content === null) return null;
   const fallback = "fallback" in content ? content.fallback : null;
   return (
@@ -178,9 +203,6 @@ function ThreadScreenOutlet({ allowDetails }: { readonly allowDetails: boolean }
         </ScreenContent>
       </MagpieBottomInsetHandledContext>
       {content.footer}
-      {canMount && content.details && mountedDetailsHost === hostKey ? (
-        <MagpieThreadDetailsWebView {...content.details} />
-      ) : null}
       {content.overlay}
     </>
   );
@@ -196,16 +218,17 @@ export function ThreadScreenHost({
   readonly allowDetails?: boolean;
 }) {
   const [store] = useState(createThreadScreenStore);
+  const details = useContext(DetailsContext);
   const embedded = useMagpieEmbed().embeddedMode === "magpie-omni";
   const canvas = useMagpieCanvasColor();
   return (
     <ThreadScreenContext.Provider value={store}>
-      {children}
+      <DetailsContext value={allowDetails ? details : null}>{children}</DetailsContext>
       <View
         className={embedded ? "flex-1" : "flex-1 bg-screen android:bg-header"}
         style={embedded ? { backgroundColor: canvas } : undefined}
       >
-        <ThreadScreenOutlet allowDetails={allowDetails} />
+        <ThreadScreenOutlet />
       </View>
     </ThreadScreenContext.Provider>
   );
@@ -227,8 +250,42 @@ export function ThreadScreenBinding({
   const store = useContext(ThreadScreenContext)!;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes the route's thread screen props to the external store the outlet reads
   useLayoutEffect(() => {
-    store.publish({ props, header, footer, overlay, details });
+    store.publish({
+      props: { ...props, hasFloatingHeader: Boolean(header) },
+      header,
+      footer,
+      overlay,
+    });
   });
+  return details ? <DetailsBinding {...details} /> : null;
+}
+
+function DetailsBinding(details: RetainedDetails) {
+  const store = useContext(ThreadScreenContext)!;
+  const sharedDetails = useContext(DetailsContext);
+  const { environmentId, threadId, visible, onClose, onOpenExternal, onOpenSubagent } = details;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keep the shared WebView bound only to the focused route and release ownership on blur.
+  useLayoutEffect(() => {
+    if (!sharedDetails) return;
+    sharedDetails.show(store, {
+      environmentId,
+      threadId,
+      visible,
+      onClose,
+      onOpenExternal,
+      onOpenSubagent,
+    });
+    return () => sharedDetails.hide(store);
+  }, [
+    store,
+    sharedDetails,
+    environmentId,
+    threadId,
+    visible,
+    onClose,
+    onOpenExternal,
+    onOpenSubagent,
+  ]);
   return null;
 }
 

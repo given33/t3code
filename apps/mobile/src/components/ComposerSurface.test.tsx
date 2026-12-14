@@ -53,7 +53,7 @@ function Harness({ keyboardVisible }: { keyboardVisible: boolean }) {
   const value = {
     bottom: useComposerBottomInset(keyboardVisible),
     chrome: useComposerChrome(),
-    editor: useCompactComposerEditor({ fontSize: 16, lineHeight: 26 }, false, false),
+    editor: useCompactComposerEditor({ fontSize: 16, lineHeight: 26 }, false, false, true),
   };
   useLayoutEffect(() => {
     actual = value;
@@ -106,26 +106,30 @@ it("keeps the same sticky view and list offset through transient UIKit bar measu
   await render();
   expect(actual.bottom).toBe(74);
 });
-it("keeps the two-row editor expanded and uses a 16pt corner even on iPad", () => {
+it("keeps the two-row editor expanded with the same glass shape even on iPad", () => {
   expect(actual.chrome).toMatchObject({
     usesLargeControls: false,
-    borderRadius: 16,
-    paddingVertical: 0,
+    borderRadius: 20,
+    paddingVertical: 4,
   });
   expect(actual.editor.isExpanded).toBe(true);
-  expect(actual.editor.editorStyle).toMatchObject({
-    height: 26,
-    minHeight: 26,
-    top: -34,
-    right: 4,
-  });
+  expect(actual.editor.editorStyle).toMatchObject({ width: "100%" });
+  expect(actual.editor.editorStyle).not.toHaveProperty("position");
+  expect(actual.editor.editorProps.scrollEnabled).toBe(false);
 });
 
 it("keeps the full-width input above the bottom toolbar after content measurements", async () => {
+  const initial = actual.editor.editorStyle;
+  const padding = 2 * actual.editor.editorProps.contentInsetVertical;
   await act(async () => actual.editor.editorProps.onContentSizeChange({ width: 220, height: 78 }));
-  expect(actual.editor.editorStyle).toMatchObject({ height: 26, top: -34, right: 4 });
+  expect(actual.editor.editorStyle).toMatchObject({ height: 78 + padding });
+  expect(actual.editor.editorProps.scrollEnabled).toBe(false);
   await act(async () => actual.editor.editorProps.onContentSizeChange({ width: 220, height: 900 }));
-  expect(actual.editor.editorStyle).toMatchObject({ height: 26, right: 4 });
+  expect(actual.editor.editorStyle).toMatchObject({ height: 104 + padding });
+  expect(actual.editor.editorProps.scrollEnabled).toBe(true);
+  await act(async () => actual.editor.editorProps.onContentSizeChange({ width: 0, height: 0 }));
+  expect(actual.editor.editorStyle).toEqual(initial);
+  expect(actual.editor.editorProps.scrollEnabled).toBe(false);
 });
 
 it("uses only the compact gutter while a terminal or subagent parent handles the bottom edge, and restores the host inset on close", async () => {

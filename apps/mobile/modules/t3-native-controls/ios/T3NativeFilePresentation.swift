@@ -11,9 +11,18 @@ private final class FilePreviewItem: NSObject, QLPreviewItem {
 private final class FilePreviewController: QLPreviewController {
   var onAppear: (() -> Void)?
   var onDismiss: (() -> Void)?
+  private lazy var exportItem = UIBarButtonItem(
+    title: Locale.preferredLanguages.first?.hasPrefix("zh") == true ? "保存到文件" : "Save to Files",
+    image: UIImage(systemName: "folder.badge.plus"),
+    primaryAction: UIAction { [weak self] _ in
+      guard let self, let file = self.currentPreviewItem?.previewItemURL, self.presentedViewController == nil else { return }
+      self.present(UIDocumentPickerViewController(forExporting: [file], asCopy: true), animated: true)
+    })
 
   override func viewDidAppear(_ animated: Bool) {
     super.viewDidAppear(animated)
+    let items = navigationItem.rightBarButtonItems ?? []
+    if !items.contains(exportItem) { navigationItem.rightBarButtonItems = items + [exportItem] }
     onAppear?()
   }
 
@@ -210,7 +219,8 @@ final class T3NativeFilePresentation: NSObject, QLPreviewControllerDataSource,
   /// Writes the bytes behind a file, data or http(s) URL to `destination`, returning the MIME type it declares.
   nonisolated private static func copyOriginal(_ url: URL, to destination: URL) async throws -> String? {
     if url.isFileURL {
-      try FileManager.default.copyItem(at: url, to: destination)
+      do { try FileManager.default.linkItem(at: url, to: destination) }
+      catch { try FileManager.default.copyItem(at: url, to: destination) }
       return nil
     }
     if url.scheme?.lowercased() == "data" {

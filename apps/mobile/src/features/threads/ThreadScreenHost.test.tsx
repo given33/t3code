@@ -4,7 +4,12 @@ import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import type { ThreadDetailScreenProps } from "./ThreadDetailScreen";
-import { ThreadScreenBinding, ThreadScreenHost, ThreadScreenFallback } from "./ThreadScreenHost";
+import {
+  MagpieDetailsHost,
+  ThreadScreenBinding,
+  ThreadScreenHost,
+  ThreadScreenFallback,
+} from "./ThreadScreenHost";
 
 const screen = vi.hoisted(() => ({
   renders: 0,
@@ -167,55 +172,69 @@ describe("ThreadScreenHost", () => {
   });
 });
 
-it("retains the lazy details surface across a covered thread loading fallback", () => {
+it("retains a single details surface across fallback and replacement of the thread screen", () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  const root = createRoot(document.createElement("div"));
+  const container = document.createElement("div");
+  const root = createRoot(container);
   const close = vi.fn();
   const detail = { environmentId: "env", threadId: "a", visible: true, onClose: close };
   try {
     screen.details.mockClear();
     act(() =>
       root.render(
-        <ThreadScreenHost>
-          <ThreadScreenBinding
-            {...({
-              selectedThread: { environmentId: "env", id: "a" },
-            } as unknown as ThreadDetailScreenProps)}
-            details={detail}
-          />
-        </ThreadScreenHost>,
+        <MagpieDetailsHost>
+          <ThreadScreenHost key="first">
+            <ThreadScreenBinding
+              {...({
+                selectedThread: { environmentId: "env", id: "a" },
+              } as unknown as ThreadDetailScreenProps)}
+              details={detail}
+            />
+          </ThreadScreenHost>
+        </MagpieDetailsHost>,
       ),
     );
     expect(screen.details).toHaveBeenLastCalledWith(detail);
+    const first = container.querySelector("aside");
     act(() =>
       root.render(
-        <ThreadScreenHost>
-          <ThreadScreenFallback>Loading</ThreadScreenFallback>
-        </ThreadScreenHost>,
+        <MagpieDetailsHost>
+          <ThreadScreenHost key="first">
+            <ThreadScreenFallback>Loading</ThreadScreenFallback>
+          </ThreadScreenHost>
+        </MagpieDetailsHost>,
       ),
     );
     expect(screen.details).toHaveBeenLastCalledWith({ ...detail, visible: false });
     act(() =>
       root.render(
-        <ThreadScreenHost>
-          <ThreadScreenBinding
-            {...({
-              selectedThread: { environmentId: "env", id: "b" },
-            } as unknown as ThreadDetailScreenProps)}
-            details={{ ...detail, threadId: "b" }}
-          />
-        </ThreadScreenHost>,
+        <MagpieDetailsHost>
+          <ThreadScreenHost key="second">
+            <ThreadScreenBinding
+              {...({
+                selectedThread: { environmentId: "env", id: "b" },
+              } as unknown as ThreadDetailScreenProps)}
+              details={{ ...detail, threadId: "b" }}
+            />
+          </ThreadScreenHost>
+        </MagpieDetailsHost>,
       ),
     );
     expect(screen.details).toHaveBeenLastCalledWith({ ...detail, threadId: "b" });
+    expect(container.querySelectorAll("aside")).toHaveLength(1);
+    expect(container.querySelector("aside")).toBe(first);
   } finally {
     act(() => root.unmount());
     vi.unstubAllGlobals();
   }
 });
 
-it("mounts details on demand, reuses quick reopens and releases the idle or background WebView", () => {
+it("prewarms after the first frame, retains idle details and releases the background WebView", () => {
   vi.useFakeTimers();
+  vi.stubGlobal("requestAnimationFrame", (run: () => void) => setTimeout(run, 16));
+  vi.stubGlobal("cancelAnimationFrame", clearTimeout);
+  vi.stubGlobal("requestIdleCallback", (run: () => void) => setTimeout(run, 10));
+  vi.stubGlobal("cancelIdleCallback", clearTimeout);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   using _cleanup = {
     [Symbol.dispose]: () => {
@@ -233,28 +252,32 @@ it("mounts details on demand, reuses quick reopens and releases the idle or back
         <MagpieEmbedProvider
           value={{ embeddedMode: "magpie-omni", hostId: "host", generation, bottomTabInset: 0 }}
         >
-          <ThreadScreenHost key={generation}>
-            {fallback ? (
-              <ThreadScreenFallback>Loading</ThreadScreenFallback>
-            ) : (
-              <ThreadScreenBinding
-                {...({
-                  selectedThread: { environmentId: "env", id: "a" },
-                } as unknown as ThreadDetailScreenProps)}
-                details={{ ...details, visible }}
-              />
-            )}
-          </ThreadScreenHost>
+          <MagpieDetailsHost key={generation}>
+            <ThreadScreenHost>
+              {fallback ? (
+                <ThreadScreenFallback>Loading</ThreadScreenFallback>
+              ) : (
+                <ThreadScreenBinding
+                  {...({
+                    selectedThread: { environmentId: "env", id: "a" },
+                  } as unknown as ThreadDetailScreenProps)}
+                  details={{ ...details, visible }}
+                />
+              )}
+            </ThreadScreenHost>
+          </MagpieDetailsHost>
         </MagpieEmbedProvider>,
       ),
     );
   screen.details.mockClear();
   draw(false);
-  act(() => vi.advanceTimersByTime(60000));
   expect(screen.details).not.toHaveBeenCalled();
-  draw(true);
+  act(() => vi.advanceTimersByTime(1000));
   const initial = container.querySelector("aside");
   expect(initial).not.toBeNull();
+  expect(screen.details).toHaveBeenLastCalledWith(details);
+  draw(true);
+  expect(container.querySelector("aside")).toBe(initial);
   draw(false);
   expect(screen.details).toHaveBeenLastCalledWith(details);
   act(() => vi.advanceTimersByTime(29000));
@@ -262,8 +285,8 @@ it("mounts details on demand, reuses quick reopens and releases the idle or back
   act(() => vi.advanceTimersByTime(5000));
   expect(container.querySelector("aside")).toBe(initial);
   draw(false);
-  act(() => vi.advanceTimersByTime(30000));
-  expect(container.querySelector("aside")).toBeNull();
+  act(() => vi.advanceTimersByTime(60000));
+  expect(container.querySelector("aside")).toBe(initial);
   draw(true);
   screen.foreground = false;
   draw(false);
@@ -294,15 +317,17 @@ it("never mounts or prewarms a WebView inside a native subagent preview", () => 
         <MagpieEmbedProvider
           value={{ embeddedMode: "magpie-omni", hostId: "host", generation: 1, bottomTabInset: 0 }}
         >
-          <ThreadScreenHost allowDetails={false}>
-            <ThreadScreenBinding
-              {...({
-                selectedThread: { environmentId: "env", id: "child" },
-                selectedThreadFeed: [],
-              } as unknown as ThreadDetailScreenProps)}
-              details={details}
-            />
-          </ThreadScreenHost>
+          <MagpieDetailsHost>
+            <ThreadScreenHost allowDetails={false}>
+              <ThreadScreenBinding
+                {...({
+                  selectedThread: { environmentId: "env", id: "child" },
+                  selectedThreadFeed: [],
+                } as unknown as ThreadDetailScreenProps)}
+                details={details}
+              />
+            </ThreadScreenHost>
+          </MagpieDetailsHost>
         </MagpieEmbedProvider>,
       ),
     );

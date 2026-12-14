@@ -56,5 +56,19 @@ export function useMagpiePanelMotion(visible: boolean, distance: number) {
     [distance, run],
   );
   const settle = useCallback(() => run(0), [run]);
-  return { offset, presented, close, settle };
+  if (reduceMotion !== false) {
+    return { offset, opacity: reduceMotion && visible ? 1 : 0, scale: 1, presented, close, settle };
+  }
+  const inputRange = distance < 0 ? [distance, 0] : [0, Math.max(1, distance)];
+  const opacity = offset.interpolate({
+    inputRange,
+    outputRange: distance < 0 ? [0, 1] : [1, 0],
+    extrapolate: "clamp",
+  });
+  const scale = offset.interpolate({
+    inputRange,
+    outputRange: distance < 0 ? [0.96, 1] : [1, 0.96],
+    extrapolate: "clamp",
+  });
+  return { offset, opacity, scale, presented, close, settle };
 }

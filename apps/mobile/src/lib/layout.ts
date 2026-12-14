@@ -362,6 +362,7 @@ export function magpieDrawerGeometry(
 }
 
 export function magpieDrawerSwipe(dx: number, dy: number): "open" | "close" | null {
+  "worklet";
   return Math.abs(dx) >= 52 && Math.abs(dx) > Math.abs(dy) * 1.5
     ? dx > 0
       ? "open"

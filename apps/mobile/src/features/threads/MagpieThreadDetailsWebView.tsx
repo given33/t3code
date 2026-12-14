@@ -1,13 +1,13 @@
 import { useMagpiePanelMotion } from "./magpiePanelMotion";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Animated, Pressable, View } from "react-native";
+import { Animated, Pressable, View, type GestureResponderEvent } from "react-native";
 import { WebView } from "react-native-webview";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useGT, useLocale } from "gt-react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { SymbolView } from "../../components/ui/AppSymbol";
-import { useOpenPullRequest } from "../../native/useOpenPullRequest";
+import { MAGPIE_THREAD_HEADER_HEIGHT } from "../../lib/layoutMetrics";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { useMagpieEmbed } from "./MagpieEmbedContext";
 import { useMagpieCanvasColor } from "./magpieTheme";
@@ -25,8 +25,50 @@ type DetailsProps = {
   readonly environmentId: string;
   readonly threadId: string;
   readonly onClose: () => void;
-  readonly onOpenSubagent?: (threadId: string) => void;
+  readonly onOpenExternal?: ((url: string) => void) | undefined;
+  readonly onOpenSubagent?: ((threadId: string) => void) | undefined;
 };
+
+function DetailsLoadingMask({ onClose }: Pick<DetailsProps, "onClose">) {
+  const gt = useGT();
+  const tap = useRef<Pick<
+    GestureResponderEvent["nativeEvent"],
+    "identifier" | "pageX" | "pageY"
+  > | null>(null);
+  const withinTap = ({ nativeEvent }: GestureResponderEvent) => {
+    const start = tap.current;
+    return (
+      start !== null &&
+      start.identifier === nativeEvent.identifier &&
+      Math.hypot(nativeEvent.pageX - start.pageX, nativeEvent.pageY - start.pageY) < 8
+    );
+  };
+  return (
+    <View
+      testID="magpie-details-loading-mask"
+      className="absolute inset-0"
+      accessible
+      accessibilityRole="button"
+      accessibilityLabel={gt`Close thread details`}
+      onAccessibilityTap={onClose}
+      onTouchStart={({ nativeEvent: { identifier, pageX, pageY, touches } }) => {
+        tap.current = touches.length === 1 ? { identifier, pageX, pageY } : null;
+      }}
+      onTouchMove={(event) => {
+        if (!withinTap(event)) tap.current = null;
+      }}
+      onTouchCancel={() => {
+        tap.current = null;
+      }}
+      onTouchEnd={(event) => {
+        const dismiss = withinTap(event) && event.nativeEvent.touches.length === 0;
+        tap.current = null;
+        if (dismiss) onClose();
+      }}
+    />
+  );
+}
+
 export function MagpieThreadDetailsWebView(props: DetailsProps) {
   const [revision, setRevision] = useState(0);
   const embed = useMagpieEmbed();
@@ -45,8 +87,7 @@ function ThreadDetailsSurface(props: DetailsProps & { readonly onRetry: () => vo
   const embed = useMagpieEmbed();
   const canvas = useMagpieCanvasColor();
   const { themeAppearance } = useAppearancePreferences();
-  const motion = useMagpiePanelMotion(props.visible, 36);
-  const openExternal = useOpenPullRequest();
+  const motion = useMagpiePanelMotion(props.visible, -12);
   const web = useRef<WebView<object>>(null);
   const ready = useRef<string | null>(null);
   const loadingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -60,17 +101,15 @@ function ThreadDetailsSurface(props: DetailsProps & { readonly onRetry: () => vo
   const [mode, setMode] = useState<"details" | "dialog" | "feature">("details");
   const { environmentId, threadId, visible } = props;
   const routePath = threadDetailsPath(environmentId, threadId);
-  const activeRoute = visible ? routePath : null;
-  if (readyRoute && activeRoute && readyRoute !== activeRoute) setReadyRoute(null);
+  if (readyRoute && readyRoute !== routePath) setReadyRoute(null);
   const loading = readyRoute !== routePath;
+  const hidden = !motion.presented;
   const syncVisibility = useCallback(() => {
-    if (activeRoute && ready.current !== activeRoute) ready.current = null;
+    if (ready.current !== routePath) ready.current = null;
     web.current?.injectJavaScript(
-      activeRoute
-        ? `window.__MAGPIE_WEB_DETAILS__?.resume(${JSON.stringify(activeRoute)});true;`
-        : "window.__MAGPIE_WEB_DETAILS__?.pause();true;",
+      `window.__MAGPIE_WEB_DETAILS__?.resume(${JSON.stringify(routePath)});${hidden ? "window.__MAGPIE_WEB_DETAILS__?.backToDetails();" : ""}true;`,
     );
-  }, [activeRoute]);
+  }, [routePath, hidden]);
   const startLoadingTimer = useCallback(() => {
     clearLoadingTimer();
     if (visible && ready.current !== routePath && !error) {
@@ -125,10 +164,11 @@ function ThreadDetailsSurface(props: DetailsProps & { readonly onRetry: () => vo
       accessibilityElementsHidden={!visible}
       importantForAccessibility={visible ? "auto" : "no-hide-descendants"}
       style={{
-        opacity: motion.presented ? 1 : 0,
-        transform: [{ translateY: motion.offset }],
+        opacity: motion.presented ? motion.opacity : 0,
+        transformOrigin: "right top",
+        transform: [{ translateY: motion.offset }, { scale: motion.scale }],
         position: "absolute",
-        top: loading || mode === "details" ? insets.top + 52 : 0,
+        top: loading || mode === "details" ? insets.top + MAGPIE_THREAD_HEADER_HEIGHT : 0,
         left: 0,
         right: 0,
         bottom: Math.max(insets.bottom, embed.bottomTabInset),
@@ -180,7 +220,7 @@ function ThreadDetailsSurface(props: DetailsProps & { readonly onRetry: () => vo
             }
             onShouldStartLoadWithRequest={(request) => {
               if (allowsDetailsNavigation(request.url, url)) return true;
-              if (/^https:\/\//i.test(request.url)) void openExternal(request.url);
+              if (visible && /^https:\/\//i.test(request.url)) props.onOpenExternal?.(request.url);
               return false;
             }}
             onMessage={(event) => {
@@ -196,7 +236,10 @@ function ThreadDetailsSurface(props: DetailsProps & { readonly onRetry: () => vo
                   ready.current = routePath;
                   setReadyRoute(routePath);
                   clearLoadingTimer();
-                  if (!visible) syncVisibility();
+                } else if (ready.current === routePath) {
+                  ready.current = null;
+                  setReadyRoute(null);
+                  startLoadingTimer();
                 }
               }
             }}
@@ -216,13 +259,9 @@ function ThreadDetailsSurface(props: DetailsProps & { readonly onRetry: () => vo
             onContentProcessDidTerminate={fail}
           />
         ) : null}
-        {visible && (loading || error) ? (
+        {motion.presented && (loading || error) ? (
           <View className="absolute inset-0">
-            <Pressable
-              className="absolute inset-0"
-              accessibilityLabel={gt`Close thread details`}
-              onPress={props.onClose}
-            />
+            <DetailsLoadingMask onClose={props.onClose} />
             {error ? (
               <View
                 testID="magpie-details-error-card"

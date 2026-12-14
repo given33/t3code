@@ -499,6 +499,13 @@ final class T3ImageViewerController: UIViewController, UIScrollViewDelegate, UIG
   private lazy var saveItem = UIBarButtonItem(
     title: "Save to Photos", image: UIImage(systemName: "square.and.arrow.down"),
     primaryAction: UIAction { [weak self] _ in self?.save() })
+  private lazy var exportItem = UIBarButtonItem(
+    title: Locale.preferredLanguages.first?.hasPrefix("zh") == true ? "保存到文件" : "Save to Files",
+    image: UIImage(systemName: "folder.badge.plus"),
+    primaryAction: UIAction { [weak self] _ in
+      guard let self, let file = self.fileForPage(self.currentIndex) else { return }
+      self.present(UIDocumentPickerViewController(forExporting: [file], asCopy: true), animated: true)
+    })
   private lazy var shareItem = UIBarButtonItem(
     systemItem: .action, primaryAction: UIAction { [weak self] _ in self?.share() })
   private static let pageGap: CGFloat = 20
@@ -572,7 +579,7 @@ final class T3ImageViewerController: UIViewController, UIScrollViewDelegate, UIG
       titles.alignment = .center
       navigationItem.titleView = titles
     }
-    toolbarItems = [.flexibleSpace(), saveItem, shareItem]
+    toolbarItems = [.flexibleSpace(), saveItem, exportItem, shareItem]
     setContentScrollView(pager, for: .top)
     setContentScrollView(pager, for: .bottom)
   }
@@ -636,6 +643,7 @@ final class T3ImageViewerController: UIViewController, UIScrollViewDelegate, UIG
   private func updateActions() {
     let ready = pages[safe: currentIndex]?.isFull == true
     saveItem.isEnabled = ready
+    exportItem.isEnabled = ready && fileForPage(currentIndex) != nil
     shareItem.isEnabled = ready
   }
 

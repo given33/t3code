@@ -5,9 +5,14 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { ThreadHeader } from "./ThreadHeader";
 
 const mocks = vi.hoisted(() => ({
-  embed: { embeddedMode: "magpie-omni" as string | undefined, permissions: { terminal: false } },
+  embed: {
+    embeddedMode: "magpie-omni" as string | undefined,
+    permissions: { terminal: false, readOnly: false },
+  },
+  navigate: vi.fn(),
+  canMove: false,
+  linked: new Map<string, string>(),
   insets: { top: 0, right: 0, bottom: 0, left: 0 },
-  canvas: "#FFFFFF",
   sidebar: vi.fn(),
   back: vi.fn(),
   setOptions: vi.fn(),
@@ -20,8 +25,19 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock("@react-navigation/native", async () => {
   const { createContext } = await import("react");
-  return { NavigationContext: createContext(null), NavigationRouteContext: createContext(null) };
+  return {
+    NavigationContext: createContext(null),
+    NavigationRouteContext: createContext(null),
+    useNavigation: () => ({ navigate: mocks.navigate }),
+  };
 });
+vi.mock("../../state/threadHandoff", () => ({ useCanMoveThreads: () => mocks.canMove }));
+vi.mock("../../state/entities", () => ({
+  useThreadShell: (ref: unknown) => (ref ? { handoff: null } : null),
+}));
+vi.mock("../../state/peerLinks", () => ({
+  useLinkedEnvironments: (id: string | null) => (id ? mocks.linked : new Map()),
+}));
 vi.mock("./MagpiePanelIcon", () => ({ MagpiePanelIcon: () => <i /> }));
 vi.mock("@effect/atom-react", () => ({ useAtomValue: () => null }));
 vi.mock("../../state/server", () => ({ serverEnvironment: { configValueAtom: () => null } }));
@@ -30,8 +46,18 @@ vi.mock("../../state/shell", () => ({ shellEnvironment: { openInEditor: vi.fn() 
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => vi.fn() }));
 vi.mock("../../components/ui/Dialog", () => ({ alert: vi.fn() }));
 vi.mock("react-native", () => ({
-  View: ({ children, style }: { children?: ReactNode; style?: object }) => (
-    <div style={style}>{children}</div>
+  View: ({
+    children,
+    style,
+    className,
+  }: {
+    children?: ReactNode;
+    style?: object;
+    className?: string;
+  }) => (
+    <div style={style} className={className}>
+      {children}
+    </div>
   ),
   Pressable: ({
     children,
@@ -77,7 +103,6 @@ vi.mock("../../components/ui/AppBar", () => ({
   },
 }));
 vi.mock("../../native/StackHeader", () => ({ useScreenOptionsWriter: () => mocks.setOptions }));
-vi.mock("./magpieTheme", () => ({ useMagpieCanvasColor: () => mocks.canvas }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => mocks.insets }));
 vi.mock("./MagpieEmbedContext", () => ({ useMagpieEmbed: () => mocks.embed }));
 vi.mock("./useSideChatVisibility", () => ({
@@ -102,9 +127,11 @@ vi.mock("./ThreadGitControls", () => ({
 function setup(previous: "Home" | "Thread" | null, onReturnToThread?: () => void, cwd = false) {
   vi.clearAllMocks();
   mocks.dismissed = [];
+  mocks.canMove = false;
+  mocks.linked.clear();
+  mocks.embed.permissions.readOnly = false;
   mocks.embed.embeddedMode = "magpie-omni";
   mocks.insets = { top: 0, right: 0, bottom: 0, left: 0 };
-  mocks.canvas = "#FFFFFF";
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const container = document.createElement("div");
   const root = createRoot(container);
@@ -116,7 +143,12 @@ function setup(previous: "Home" | "Thread" | null, onReturnToThread?: () => void
   const props = {
     title: "Parent or child",
     subtitle: "",
-    gitControls: { canOpenFiles: true, canOpenTerminal: true },
+    gitControls: {
+      canOpenFiles: true,
+      canOpenTerminal: true,
+      environmentId: "desk",
+      threadId: "thread-1",
+    },
     hasThreadCwd: cwd,
     onToggleThreadDetails: mocks.details,
     onToggleTerminalDrawer: mocks.terminal,
@@ -147,22 +179,37 @@ function setup(previous: "Home" | "Thread" | null, onReturnToThread?: () => void
 }
 
 describe("Magpie thread navigation", () => {
-  it.each([
-    { top: 0, canvas: "#FFFFFF", background: "rgb(255, 255, 255)" },
-    { top: 59, canvas: "#FFFFFF", background: "rgb(255, 255, 255)" },
-    { top: 0, canvas: "#0A0A0A", background: "rgb(10, 10, 10)" },
-    { top: 59, canvas: "#0A0A0A", background: "rgb(10, 10, 10)" },
-  ])("keeps the $canvas header below a $top-point safe area", ({ top, canvas, background }) => {
+  it("opens the official handoff sheet only for a permitted thread with a linked peer", () => {
+    using screen = setup(null);
+    const action = expect.objectContaining({ id: "continue-elsewhere" });
+    mocks.canMove = true;
+    screen.render();
+    expect(mocks.menu.mock.lastCall![0].actions).not.toContainEqual(action);
+    mocks.linked.set("cloud", "Cloud");
+    screen.render();
+    const menu = mocks.menu.mock.lastCall![0];
+    expect(menu.actions).toContainEqual(action);
+    act(() => menu.onPressAction({ nativeEvent: { event: "continue-elsewhere" } }));
+    expect(mocks.navigate).toHaveBeenCalledWith("ThreadHandoff", {
+      environmentId: "desk",
+      threadId: "thread-1",
+    });
+    mocks.embed.permissions.readOnly = true;
+    screen.render();
+    expect(mocks.menu.mock.lastCall![0].actions).not.toContainEqual(action);
+  });
+  it.each([0, 59])("floats the header below a %i-point safe area", (top) => {
     using screen = setup(null);
     mocks.insets.top = top;
-    mocks.canvas = canvas;
     screen.render();
     const header = screen.container.querySelector<HTMLButtonElement>(
       '[aria-label="Open sidebar"]',
     )!.parentElement!;
     expect(header.style.paddingTop).toBe(`${top}px`);
     expect(header.style.height).toBe(`${52 + top}px`);
-    expect(header.style.backgroundColor).toBe(background);
+    expect(header.style.position).toBe("absolute");
+    expect(header.style.backgroundColor).toBe("");
+    expect(header.firstElementChild?.classList.contains("bg-linear-to-b")).toBe(true);
   });
   it("shows exactly three right actions, connects toggles, and keeps files in More", () => {
     using screen = setup(null, undefined, true);

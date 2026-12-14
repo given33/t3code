@@ -35,7 +35,13 @@ import { m } from "../../i18n/messages";
 import { downloadAndShareAttachment } from "../../lib/attachmentDownload";
 import { removeDocumentPickerCacheFiles } from "../../lib/composerImages";
 import { beginForegroundHandoff } from "../../lib/foreground-handoff";
-import { usePreviewStreamAccess } from "../../state/preview";
+import { previewSurfaceAtom, usePreviewStreamAccess } from "../../state/preview";
+import { useEnvironmentQuery } from "../../state/query";
+import {
+  requireMagpieSessionTransport,
+  type MagpieNativeTransport,
+} from "../../connection/magpieSession";
+import { uuidv4 } from "../../lib/uuid";
 import { previewPromptText } from "./previewPromptText";
 
 import {
@@ -72,9 +78,67 @@ type NativeStreamBridge = {
   readonly pdfUri?: string | null;
 };
 
-async function sendFilesToPage(chooser: PreviewStreamFileChooser, pick: boolean) {
+type PreviewSurface = Awaited<ReturnType<MagpieNativeTransport["preparePreviewSurface"]>>;
+
+async function sendPinnedFiles(
+  surface: PreviewSurface,
+  chooser: PreviewStreamFileChooser,
+  files: ReadonlyArray<{ uri: string; name: string; mimeType?: string | undefined }>,
+) {
+  const { File, FileMode, Paths } = await import("expo-file-system");
+  const boundary = `preview-${uuidv4()}`;
+  const body = new File(Paths.cache, boundary);
+  const encoder = new TextEncoder();
+  body.create();
+  try {
+    const writer = body.open(FileMode.WriteOnly);
+    try {
+      for (const file of files) {
+        const name = file.name.replace(/["\r\n\\/]/g, "_");
+        const type = file.mimeType?.replace(/[\r\n]/g, "") || "application/octet-stream";
+        await writer.writeBytes(
+          encoder.encode(
+            `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${name}"\r\nContent-Type: ${type}\r\n\r\n`,
+          ),
+        );
+        const reader = new File(file.uri).open(FileMode.ReadOnly);
+        try {
+          while (true) {
+            const chunk = await reader.readBytes(256 * 1024);
+            if (!chunk.byteLength) break;
+            await writer.writeBytes(chunk);
+          }
+        } finally {
+          reader.close();
+        }
+        await writer.writeBytes(encoder.encode("\r\n"));
+      }
+      await writer.writeBytes(encoder.encode(`--${boundary}--\r\n`));
+    } finally {
+      writer.close();
+    }
+    const result = await requireMagpieSessionTransport().upload(
+      surface.fileUrl(chooser.uploadUrl, "upload"),
+      body.uri,
+      {
+        mimeType: `multipart/form-data; boundary=${boundary}`,
+      },
+    );
+    if (result.status < 200 || result.status >= 300)
+      throw new Error(m(msg("The upload was refused.")));
+  } finally {
+    if (body.exists) body.delete();
+  }
+}
+
+async function sendFilesToPage(
+  chooser: PreviewStreamFileChooser,
+  pick: boolean,
+  surface: PreviewSurface | null,
+) {
   const body = new FormData();
   const stagedUris: string[] = [];
+  let files: import("expo-document-picker").DocumentPickerAsset[] = [];
   if (pick) {
     const { getDocumentAsync } = await import("expo-document-picker");
     const endHandoff = beginForegroundHandoff();
@@ -84,8 +148,10 @@ async function sendFilesToPage(chooser: PreviewStreamFileChooser, pick: boolean)
     } finally {
       endHandoff();
     }
-    for (const asset of result.canceled ? [] : result.assets) {
+    files = result.canceled ? [] : result.assets;
+    for (const asset of files) {
       stagedUris.push(asset.uri);
+      if (surface) continue;
       body.append("file", {
         uri: asset.uri,
         name: asset.name,
@@ -94,6 +160,7 @@ async function sendFilesToPage(chooser: PreviewStreamFileChooser, pick: boolean)
     }
   }
   try {
+    if (surface) return await sendPinnedFiles(surface, chooser, files);
     const response = await fetch(chooser.uploadUrl, {
       method: "POST",
       body,
@@ -105,17 +172,22 @@ async function sendFilesToPage(chooser: PreviewStreamFileChooser, pick: boolean)
   }
 }
 
-function offerDownload(download: PreviewStreamDownload) {
+async function shareDownload(download: PreviewStreamDownload, surface: PreviewSurface | null) {
+  const url = surface ? surface.fileUrl(download.url, "download") : download.url;
+  await downloadAndShareAttachment({
+    url,
+    attachment: { name: download.fileName, mimeType: "application/octet-stream" },
+    signal: new AbortController().signal,
+  });
+}
+
+function offerDownload(download: PreviewStreamDownload, surface: PreviewSurface | null) {
   Dialog.alert(m(msg`Downloaded ${{ fileName: download.fileName }}`), undefined, [
     { text: m(msg("Not now")), style: "cancel" },
     {
       text: m(msg("Save or share")),
       onPress: () =>
-        void downloadAndShareAttachment({
-          url: download.url,
-          attachment: { name: download.fileName, mimeType: "application/octet-stream" },
-          signal: new AbortController().signal,
-        }).catch((cause: unknown) =>
+        void shareDownload(download, surface).catch((cause: unknown) =>
           Dialog.alert(
             m(msg("Could not save the download")),
             cause instanceof Error ? (errorDisplayMessage(cause, m) ?? cause.message) : undefined,
@@ -190,7 +262,7 @@ function AuthorizedPreviewStream({
   }
   const processRetried = useRef(false);
   const unauthorized = useRef(0);
-  const configuration = JSON.stringify({
+  const configuration = {
     access: props.access,
     threadId: props.threadId,
     tabId: props.tabId,
@@ -202,10 +274,10 @@ function AuthorizedPreviewStream({
       pictureInPictureNotReady: gt`The page has not shown yet. Try again in a moment.`,
       pictureInPictureUnavailable: gt`Picture in picture is unavailable.`,
     },
-  } satisfies PreviewStreamConfiguration);
+  } satisfies PreviewStreamConfiguration;
   return (
-    <PreviewStreamDocumentView
-      key={`${attempt}:${configuration}`}
+    <PreviewStreamSurface
+      key={`${attempt}:${JSON.stringify(configuration)}`}
       {...props}
       ref={ref}
       configuration={configuration}
@@ -234,9 +306,38 @@ function AuthorizedPreviewStream({
   );
 }
 
+type StreamDocumentProps = Omit<NativeStreamBridge, "onUnauthorized" | "onRefused"> & {
+  readonly configuration: PreviewStreamConfiguration;
+  readonly background: string;
+  readonly onUnauthorized: () => boolean;
+  readonly onRetry: () => void;
+  readonly onStreaming: () => void;
+  readonly onRecoverProcess: () => boolean;
+};
+
+function PreviewStreamSurface(props: StreamDocumentProps) {
+  const gt = useGT();
+  const session = props.configuration.access.nativeSession;
+  const [surfaceAtom] = useState(() => (session ? previewSurfaceAtom(session) : null));
+  const surface = useEnvironmentQuery(surfaceAtom);
+  if (session && !surface.data) {
+    return (
+      <View className="flex-1 items-center justify-center gap-4">
+        {surface.error ? (
+          <Button label={gt`Reconnect`} tone="secondary" onPress={surface.refresh} />
+        ) : (
+          <AppActivityIndicator colorClassName="accent-icon" />
+        )}
+      </View>
+    );
+  }
+  return <PreviewStreamDocumentView {...props} surface={surface.data} />;
+}
+
 function PreviewStreamDocumentView({
   ref,
   configuration,
+  surface,
   background,
   compact,
   pdfUri,
@@ -250,14 +351,7 @@ function PreviewStreamDocumentView({
   onRetry,
   onStreaming,
   onRecoverProcess,
-}: Omit<NativeStreamBridge, "onUnauthorized" | "onRefused"> & {
-  readonly configuration: string;
-  readonly background: string;
-  readonly onUnauthorized: () => boolean;
-  readonly onRetry: () => void;
-  readonly onStreaming: () => void;
-  readonly onRecoverProcess: () => boolean;
-}) {
+}: StreamDocumentProps & { readonly surface: PreviewSurface | null }) {
   const webView = useRef<WebView<object>>(null);
   const gt = useGT();
   const messages = useMessages();
@@ -280,7 +374,7 @@ function PreviewStreamDocumentView({
     if (!chooser || fileChooserBusy) return;
     setUploadingChooser(chooser);
     // A rejected upload leaves the page's chooser open, so keep offering it until one succeeds.
-    void sendFilesToPage(chooser, pick)
+    void sendFilesToPage(chooser, pick, surface)
       .then(
         () => setFileChooser((current) => (current === chooser ? null : current)),
         (cause: unknown) =>
@@ -344,14 +438,12 @@ function PreviewStreamDocumentView({
       streamEnded();
     };
   }, []);
-  const source = {
-    html: previewStreamDocument(
-      configuration,
-      previewStreamScript,
-      gt`Browser viewer stopped unexpectedly.`,
-    ),
-    baseUrl: Platform.OS === "android" ? "https://localhost/" : "file:///",
-  };
+  const html = previewStreamDocument(
+    JSON.stringify(surface ? { ...configuration, access: surface.access } : configuration),
+    previewStreamScript,
+    gt`Browser viewer stopped unexpectedly.`,
+  );
+  const baseUrl = Platform.OS === "android" ? "https://localhost/" : "file:///";
   useImperativeHandle(ref, () => ({
     command,
     paste,
@@ -383,12 +475,17 @@ function PreviewStreamDocumentView({
       <View className="relative flex-1">
         <WebView<object>
           ref={webView}
-          source={source}
+          source={surface ? { uri: surface.uri } : { html, baseUrl }}
+          injectedJavaScript={
+            surface
+              ? `if(location.href===${JSON.stringify(surface.documentUrl)}&&!window.T3PreviewStream){document.open();document.write(${JSON.stringify(html)});document.close();}true;`
+              : undefined
+          }
           originWhitelist={["*"]}
           scrollEnabled={false}
           bounces={false}
-          mixedContentMode="always"
-          allowUniversalAccessFromFileURLs
+          mixedContentMode={surface ? "never" : "always"}
+          allowUniversalAccessFromFileURLs={!surface}
           contentInsetAdjustmentBehavior="never"
           setSupportMultipleWindows={false}
           allowsInlineMediaPlayback
@@ -400,7 +497,10 @@ function PreviewStreamDocumentView({
           onContentProcessDidTerminate={processTerminated}
           onRenderProcessGone={processTerminated}
           onShouldStartLoadWithRequest={(request) =>
-            request.url === "about:blank" || request.url === source.baseUrl
+            request.url === "about:blank" ||
+            (surface
+              ? request.url === surface.uri || request.url === surface.documentUrl
+              : request.url === baseUrl)
           }
           onMessage={(event) => {
             if (!active.current || failed.current) return;
@@ -443,7 +543,7 @@ function PreviewStreamDocumentView({
                 void Clipboard.setStringAsync(message.text).catch(() => undefined);
                 return;
               case "download":
-                offerDownload(message);
+                offerDownload(message, surface);
                 return;
               case "fileChooser":
                 setFileChooser(message.chooser);

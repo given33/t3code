@@ -1,6 +1,7 @@
 import { MagpiePanelIcon } from "./MagpiePanelIcon";
-import { useMagpieCanvasColor } from "./magpieTheme";
-import { NavigationContext, NavigationRouteContext } from "@react-navigation/native";
+import { MAGPIE_THREAD_HEADER_HEIGHT } from "../../lib/layoutMetrics";
+import { NavigationContext, NavigationRouteContext, useNavigation } from "@react-navigation/native";
+import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import { use, useLayoutEffect, useSyncExternalStore, type ReactNode } from "react";
 import { useScreenOptionsWriter } from "../../native/StackHeader";
 import { useMagpieEmbed } from "./MagpieEmbedContext";
@@ -14,12 +15,15 @@ import type { MenuAction } from "@react-native-menu/menu";
 import type { AppBarMenuItem } from "../../components/ui/AppBar.types";
 import { useGT, useMessages } from "gt-react-native";
 import { useAtomValue } from "@effect/atom-react";
-import { AuthOrchestrationOperateScope, EnvironmentId } from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope, EnvironmentId, ThreadId } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 
 import * as Dialog from "../../components/ui/Dialog";
 import { serverEnvironment } from "../../state/server";
+import { useThreadShell } from "../../state/entities";
+import { useCanMoveThreads } from "../../state/threadHandoff";
+import { useLinkedEnvironments } from "../../state/peerLinks";
 import { shellEnvironment } from "../../state/shell";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -65,6 +69,25 @@ export function ThreadHeader(props: {
   const gitMenu = useThreadGitMenuDefinition(props.gitControls);
   const terminalMenu = threadTerminalMenu(props.gitControls, m);
   const environmentId = EnvironmentId.make(String(props.gitControls.environmentId));
+  const navigation = useNavigation();
+  const threadRef =
+    embed.embeddedMode === "magpie-omni" &&
+    !props.draft &&
+    props.gitControls.hasThread !== false &&
+    props.gitControls.threadId
+      ? { environmentId, threadId: ThreadId.make(String(props.gitControls.threadId)) }
+      : null;
+  const thread = useThreadShell(threadRef);
+  const canMove = useCanMoveThreads(threadRef?.environmentId ?? null);
+  const linked = useLinkedEnvironments(
+    canMove &&
+      thread &&
+      threadCanStartHandoff(thread.handoff) &&
+      !embed.permissions?.readOnly &&
+      embed.permissions?.actions !== false
+      ? environmentId
+      : null,
+  );
   const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const openInEditor = useAtomCommand(shellEnvironment.openInEditor, { reportFailure: false });
@@ -208,6 +231,16 @@ export function ThreadHeader(props: {
               }),
             ),
             ...menus.flatMap((menu) => menu.items.map(toMenu)),
+            ...(threadRef && linked.size > 0
+              ? [
+                  toMenu({
+                    id: "continue-elsewhere",
+                    title: gt`Continue on another machine`,
+                    icon: "arrow.up.right",
+                    onPress: () => navigation.navigate("ThreadHandoff", threadRef),
+                  }),
+                ]
+              : []),
           ]}
           onPressAction={({ nativeEvent }) => leafActions.get(nativeEvent.event)?.()}
         >
@@ -247,7 +280,6 @@ export function MagpieThreadHeader(props: {
   readonly children?: ReactNode;
 }) {
   const gt = useGT();
-  const canvas = useMagpieCanvasColor();
   const insets = useSafeAreaInsets();
   const navigation = use(NavigationContext);
   const route = use(NavigationRouteContext);
@@ -270,15 +302,23 @@ export function MagpieThreadHeader(props: {
   return (
     <View
       style={{
-        backgroundColor: canvas,
+        position: "absolute",
+        top: 0,
+        left: 0,
+        right: 0,
+        zIndex: 10,
         paddingTop: insets.top,
-        height: 52 + insets.top,
+        height: MAGPIE_THREAD_HEADER_HEIGHT + insets.top,
         flexDirection: "row",
         alignItems: "center",
         paddingHorizontal: 10,
         gap: 8,
       }}
     >
+      <View
+        pointerEvents="none"
+        className="absolute inset-x-0 top-0 -bottom-4 bg-linear-to-b from-screen via-screen/95 to-screen/0"
+      />
       <Pressable
         accessibilityLabel={isSecondaryThread ? gt`Return to chat` : gt`Open sidebar`}
         onPress={isSecondaryThread ? (props.onReturnToThread ?? goBack) : togglePrimarySidebar}

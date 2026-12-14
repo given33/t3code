@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 const mocks = vi.hoisted(() => ({
   web: null as null | Record<string, unknown>,
   surface: null as null | Record<string, unknown>,
+  mask: null as null | import("react-native").ViewProps,
   inject: vi.fn(),
   open: vi.fn(),
   locale: "en",
@@ -70,6 +71,7 @@ vi.mock("react-native", () => ({
     testID?: string;
   }) => {
     if (props.testID === "magpie-thread-details") mocks.surface = { style, ...props };
+    if (props.testID === "magpie-details-loading-mask") mocks.mask = props;
     const domStyle = style ? { ...style, transform: undefined } : undefined;
     return <div style={domStyle}>{children}</div>;
   },
@@ -108,7 +110,6 @@ vi.mock("../../components/ui/AppActivityIndicator", () => ({
   AppActivityIndicator: () => <span>Loading</span>,
 }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
-vi.mock("../../native/useOpenPullRequest", () => ({ useOpenPullRequest: () => mocks.open }));
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   useAppearancePreferences: () => ({ themeAppearance: mocks.scheme }),
 }));
@@ -142,7 +143,14 @@ async function render(
     close = vi.fn();
   let route = { environmentId: "env", threadId: "thread", visible };
   const draw = () =>
-    root.render(<MagpieThreadDetailsWebView {...route} onClose={close} {...extra} />);
+    root.render(
+      <MagpieThreadDetailsWebView
+        {...route}
+        onClose={close}
+        onOpenExternal={mocks.open}
+        {...extra}
+      />,
+    );
   await act(async () => draw());
   return {
     container,
@@ -287,7 +295,10 @@ describe("Magpie thread details WebView", () => {
     for (const visible of [false, true, false, true]) {
       await act(async () => screen.rerender({ visible }));
       expect(mocks.surface).toMatchObject({
-        style: { transform: [{ translateY: { value: visible ? 0 : 36 } }] },
+        style: {
+          transformOrigin: "right top",
+          transform: [{ translateY: { value: visible ? 0 : -12 } }, { scale: 1 }],
+        },
       });
     }
   });
@@ -302,17 +313,35 @@ describe("Magpie thread details WebView", () => {
     );
     await act(async () => screen.rerender({ visible: false }));
     expect(mocks.surface).toMatchObject({
-      style: { opacity: 0, zIndex: -1, transform: [{ translateY: { value: 36 } }] },
+      style: {
+        opacity: 0,
+        zIndex: -1,
+        transform: [{ translateY: { value: -12 } }, { scale: expect.anything() }],
+      },
       pointerEvents: "none",
       accessibilityViewIsModal: false,
       accessibilityElementsHidden: true,
       importantForAccessibility: "no-hide-descendants",
     });
     expect(mocks.surface?.style).not.toHaveProperty("display");
-    expect(mocks.inject).toHaveBeenLastCalledWith("window.__MAGPIE_WEB_DETAILS__?.pause();true;");
+    expect(mocks.inject).toHaveBeenLastCalledWith(expect.stringContaining("backToDetails()"));
     screen.rerender({ threadId: "intermediate" });
-    expect(mocks.inject).toHaveBeenLastCalledWith("window.__MAGPIE_WEB_DETAILS__?.pause();true;");
-    screen.rerender({ visible: true, threadId: "second:child" });
+    expect(mocks.inject).toHaveBeenLastCalledWith(
+      expect.stringContaining('resume("/env/intermediate")'),
+    );
+    screen.rerender({ threadId: "second:child" });
+    expect(mocks.inject).toHaveBeenLastCalledWith(
+      expect.stringContaining('resume("/env/second%3Achild")'),
+    );
+    act(() =>
+      web().onMessage?.({
+        nativeEvent: {
+          data: '{"type":"viewState","mode":"details","route":"/env/second%3Achild","ready":true}',
+        },
+      } as never),
+    );
+    screen.rerender({ visible: true });
+    expect(screen.container.textContent).not.toContain("Loading");
     expect(screen.container.querySelector("[data-webview]")).toBe(mounted);
     expect(web().source).toEqual(initialSource);
     expect(mocks.prepare).toHaveBeenCalledOnce();
@@ -430,6 +459,27 @@ describe("Magpie thread details WebView", () => {
       expect(screen.container.querySelector("[data-webview]")).not.toBeNull();
     }
     expect(mocks.prepare).toHaveBeenCalledTimes(4);
+  });
+  it("rejects drags, cancellations and mismatched touches on the native loading mask", async () => {
+    using screen = await render();
+    const mask = mocks.mask!;
+    const touch = (pageY: number, identifier = 1, touches = 0) =>
+      ({ nativeEvent: { identifier, pageX: 0, pageY, touches: Array(touches) } }) as never;
+    const start = () => mask.onTouchStart!(touch(0, 1, 1));
+    start();
+    mask.onTouchMove!(touch(32, 1, 1));
+    mask.onTouchEnd!(touch(0));
+    start();
+    mask.onTouchCancel!(touch(0));
+    mask.onTouchEnd!(touch(0));
+    start();
+    mask.onTouchEnd!(touch(8));
+    start();
+    mask.onTouchEnd!(touch(0, 2));
+    expect(screen.close).not.toHaveBeenCalled();
+    start();
+    mask.onTouchEnd!(touch(7));
+    expect(screen.close).toHaveBeenCalledOnce();
   });
   it("keeps the native loading mask until readiness, with a bounded and disposable fallback", async () => {
     vi.useFakeTimers();
@@ -575,6 +625,26 @@ describe("Magpie thread details WebView", () => {
       holder.remove();
     }
   });
+  it("keeps the handoff machine picker clickable when the details card is hidden behind a modal", async () => {
+    using page = coordinator();
+    await page.flush();
+    const card = document.querySelector<HTMLElement>("[data-thread-details-card]")!;
+    const viewport = document.createElement("div");
+    viewport.dataset.slot = "dialog-viewport";
+    viewport.innerHTML =
+      '<div role="dialog" data-slot="dialog-popup"><button role="radio">Cloud</button></div>';
+    document.body.appendChild(viewport);
+    await page.flush();
+    expect(page.messages.at(-1)?.mode).toBe("dialog");
+    const target = viewport.querySelector("button")!;
+    expect(getComputedStyle(target).visibility).toBe("visible");
+    expect(getComputedStyle(target).pointerEvents).toBe("auto");
+    expect(getComputedStyle(card).pointerEvents).toBe("none");
+    viewport.remove();
+    await page.flush();
+    expect(page.messages.at(-1)?.mode).toBe("details");
+    expect(getComputedStyle(card).pointerEvents).toBe("auto");
+  });
   it("layers Base UI overlays above details and hides duplicate chat only on the original route", async () => {
     using page = coordinator();
     await page.flush();
@@ -703,6 +773,9 @@ it("dismisses blank space once and lets an open submenu close without dismissing
   await page.flush();
   await page.flush();
   const card = document.querySelector("[data-thread-details-card]")!;
+  expect(getComputedStyle(card).backgroundColor).toBe("rgb(255, 255, 255)");
+  page.run(detailsThemeScript("dark"));
+  expect(getComputedStyle(card).backgroundColor).toBe("rgb(24, 24, 27)");
   card.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
   expect(page.messages.some((message) => "type" in message && message.type === "dismiss")).toBe(
     false,
@@ -723,7 +796,28 @@ it("dismisses blank space once and lets an open submenu close without dismissing
   );
   const underlay = vi.fn();
   document.body.addEventListener("click", underlay, { once: true });
-  blank.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true }));
+  const pointer = (type: string, clientX: number, pointerId = 1, target = blank) =>
+    target.dispatchEvent(
+      Object.assign(new MouseEvent(type, { bubbles: true, cancelable: true, clientX }), {
+        pointerId,
+      }),
+    );
+  pointer("pointerdown", 0, 1, card);
+  pointer("pointerup", 0);
+  pointer("pointerdown", 0);
+  pointer("pointerup", 8);
+  pointer("pointerdown", 0);
+  pointer("pointermove", 50);
+  pointer("pointerup", 1);
+  pointer("pointerdown", 0);
+  pointer("pointercancel", 0);
+  pointer("pointerup", 0);
+  pointer("pointerdown", 0);
+  pointer("pointerup", 0, 2);
+  blank.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+  pointer("pointerdown", 0);
+  expect(page.messages.filter((message) => message.type === "dismiss")).toHaveLength(0);
+  pointer("pointerup", 7);
   blank.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
   expect(
     page.messages.filter((message) => "type" in message && message.type === "dismiss"),

@@ -6,12 +6,37 @@ import UIKit
 import UniformTypeIdentifiers
 import WidgetKit
 
+@MainActor private final class T3FileExport: NSObject, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
+  private let directory: URL?
+  private var completion: ((Bool) -> Void)?
+
+  init(directory: URL?, completion: @escaping (Bool) -> Void) {
+    self.directory = directory
+    self.completion = completion
+  }
+
+  func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+    finish(!urls.isEmpty)
+  }
+
+  func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { finish(false) }
+  func presentationControllerDidDismiss(_ presentationController: UIPresentationController) { finish(false) }
+
+  private func finish(_ saved: Bool) {
+    guard let completion else { return }
+    self.completion = nil
+    if let directory { try? FileManager.default.removeItem(at: directory) }
+    completion(saved)
+  }
+}
+
 @ExpoModule("T3NativeControls")
 public final class T3NativeControlsModule: Module {
   private let presentationSources = T3PresentationSources()
   private var videoPresentation: T3NativeVideoPresentation?
   private var filePresentation: T3NativeFilePresentation?
   private var imageViewer: T3NativeImageViewer?
+  private var fileExport: T3FileExport?
   /// The last file preview that closed. Written on main, read synchronously from JS.
   private let filePreviewActivity = NSLock()
   private var finishedFilePreview: String?
@@ -153,6 +178,42 @@ public final class T3NativeControlsModule: Module {
         view.contentHeight = CGFloat(height)
       }
     }
+
+    AsyncFunction("saveFileToFiles") { (url: URL, title: String, promise: Promise) in
+      try MainActor.assumeIsolated {
+        guard self.fileExport == nil, url.isFileURL,
+          let presenter = self.appContext?.utilities?.currentViewController(),
+          presenter.viewIfLoaded?.window != nil, !presenter.isBeingDismissed,
+          presenter.presentedViewController == nil else { throw URLError(.cannotOpenFile) }
+        let source = url.resolvingSymlinksInPath().standardizedFileURL
+        let roots = [FileManager.default.temporaryDirectory, URL.documentsDirectory, URL.cachesDirectory]
+        guard roots.contains(where: { source.path.hasPrefix($0.resolvingSymlinksInPath().standardizedFileURL.path + "/") }),
+          try source.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { throw URLError(.cannotOpenFile) }
+        let name = (title as NSString).lastPathComponent.components(separatedBy: .controlCharacters).joined(separator: "_")
+        var directory: URL?
+        var exportUrl = source
+        if !name.isEmpty, name != ".", name != "..", name != "/", name != source.lastPathComponent {
+          let folder = FileManager.default.temporaryDirectory.appendingPathComponent("t3-export-" + UUID().uuidString, isDirectory: true)
+          try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+          directory = folder
+          exportUrl = folder.appendingPathComponent(name)
+          do { try FileManager.default.linkItem(at: source, to: exportUrl) }
+          catch {
+            do { try FileManager.default.copyItem(at: source, to: exportUrl) }
+            catch { try? FileManager.default.removeItem(at: folder); throw error }
+          }
+        }
+        let picker = UIDocumentPickerViewController(forExporting: [exportUrl], asCopy: true)
+        let delegate = T3FileExport(directory: directory) { [weak self] saved in
+          self?.fileExport = nil
+          promise.resolve(saved)
+        }
+        self.fileExport = delegate
+        picker.delegate = delegate
+        presenter.present(picker, animated: !UIAccessibility.isReduceMotionEnabled)
+        picker.presentationController?.delegate = delegate
+      }
+    }.runOnQueue(.main)
 
     AsyncFunction("shareFileFromSource") { (url: URL, title: String, identifier: String, promise: Promise) in
       try self.shareFile(url: url, title: title, sourceIdentifier: identifier, promise: promise)

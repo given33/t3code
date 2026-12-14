@@ -26,6 +26,9 @@ vi.mock("react-native", () => ({
   Animated: {
     Value: class {
       constructor(readonly value: number) {}
+      interpolate(config: object) {
+        return config;
+      }
       setValue() {}
       stopAnimation = native.stop;
     },
@@ -93,6 +96,11 @@ it("uses the zero-overshoot spring on enter and exit and retains the panel until
   });
   act(() => root.render(<Panel visible={false} />));
   expect(motion.presented).toBe(true);
+  expect(motion.opacity).toMatchObject({
+    inputRange: [0, 320],
+    outputRange: [1, 0],
+    extrapolate: "clamp",
+  });
   expect(native.spring.mock.lastCall?.[1]).toMatchObject({ toValue: 320 });
   act(() => native.callbacks.at(-1)?.({ finished: true }));
   expect(motion.presented).toBe(false);
