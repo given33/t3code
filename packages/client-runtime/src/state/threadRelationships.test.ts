@@ -5,6 +5,7 @@ import * as DateTime from "effect/DateTime";
 import {
   deriveThreadRelationshipGraph,
   immediateThreadRelationships,
+  orderWebThreadLineageRows,
   resolveMergeBackTargetThreadId,
   selectLatestSubagentsByChildThread,
   threadRelationshipRowStatus,
@@ -183,6 +184,47 @@ describe("thread relationships", () => {
 const current = ThreadId.make("thread-current");
 
 describe("web thread lineage ordering", () => {
+  it("orders completed children omitted from shells by start time, falling back to updated time", () => {
+    const oldest = ThreadId.make("child-a");
+    const newest = ThreadId.make("child-z");
+    const middle = ThreadId.make("child-b");
+    const graph = deriveThreadRelationshipGraph({
+      threads: [],
+      projection: {
+        thread: { id: current, lineage: { parentThreadId: null } },
+        subagents: [
+          {
+            childThreadId: oldest,
+            startedAt: DateTime.makeUnsafe(1),
+            updatedAt: DateTime.makeUnsafe(9),
+            status: "completed",
+          },
+          {
+            childThreadId: middle,
+            startedAt: null,
+            updatedAt: DateTime.makeUnsafe(2),
+            status: "completed",
+          },
+          {
+            childThreadId: newest,
+            startedAt: DateTime.makeUnsafe(3),
+            updatedAt: DateTime.makeUnsafe(4),
+            status: "completed",
+          },
+        ],
+        contextTransfers: [],
+      } as never,
+    });
+    expect(graph.nodes.get(newest)?.thread).toBeNull();
+    const rows = orderWebThreadLineageRows({
+      graph,
+      rows: immediateThreadRelationships(graph, current),
+      currentThreadId: current,
+      mergeTargetThreadId: null,
+    });
+    expect(rows.map((row) => row.threadId)).toEqual([newest, middle, oldest]);
+  });
+
   it("prefers a newer pending follow-up over a completed task, but keeps a running task over a queued follow-up stamped later", () => {
     const childA = ThreadId.make("thread-child-followup");
     const childB = ThreadId.make("thread-child-running");
@@ -266,12 +308,14 @@ describe("web thread lineage ordering", () => {
         targetThreadId: childA,
         kind: "subagent",
         status: "pending",
+        timestampMs: DateTime.toEpochMillis(later),
       },
       {
         sourceThreadId: current,
         targetThreadId: childB,
         kind: "subagent",
         status: "running",
+        timestampMs: DateTime.toEpochMillis(earlier),
       },
     ]);
   });

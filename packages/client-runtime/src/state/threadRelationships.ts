@@ -20,6 +20,7 @@ export interface ThreadRelationshipEdge {
   readonly targetThreadId: ThreadId;
   readonly kind: ThreadRelationshipKind;
   readonly status: string | null;
+  readonly timestampMs?: number;
 }
 
 export interface ThreadRelationshipGraph {
@@ -136,10 +137,14 @@ export function deriveThreadRelationshipGraph(input: {
     const latestByChildId = selectLatestSubagentsByChildThread(input.projection.subagents);
     for (const [childThreadId, subagent] of latestByChildId) {
       const child = threadsById.get(childThreadId);
+      const timestamp = subagent.startedAt ?? subagent.updatedAt;
       addEdge({
         sourceThreadId: ownerThreadId,
         targetThreadId: childThreadId,
         kind: "subagent",
+        ...(DateTime.isDateTime(timestamp)
+          ? { timestampMs: DateTime.toEpochMillis(timestamp) }
+          : {}),
         status:
           child?.activityRunStatus ??
           (child?.latestRunId != null && !isOrchestrationV2WorkActive(subagent.status)
@@ -224,11 +229,14 @@ export function orderWebThreadLineageRows(input: {
     return 2;
   };
 
+  const createdAt = (row: ThreadRelationshipWalkRow) =>
+    threadCreatedAtMillis(input.graph.nodes.get(row.threadId)) ??
+    (row.threadId === row.edge.targetThreadId ? (row.edge.timestampMs ?? null) : null);
   return [...input.rows].sort((left, right) => {
     const rankDelta = pinRank(left) - pinRank(right);
     if (rankDelta !== 0) return rankDelta;
-    const leftCreatedAt = threadCreatedAtMillis(input.graph.nodes.get(left.threadId));
-    const rightCreatedAt = threadCreatedAtMillis(input.graph.nodes.get(right.threadId));
+    const leftCreatedAt = createdAt(left);
+    const rightCreatedAt = createdAt(right);
     if (leftCreatedAt !== rightCreatedAt) {
       if (leftCreatedAt === null) return 1;
       if (rightCreatedAt === null) return -1;
