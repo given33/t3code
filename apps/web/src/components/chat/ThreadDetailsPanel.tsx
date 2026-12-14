@@ -80,6 +80,7 @@ interface ThreadDetailsPanelProps extends Pick<
   /** False when no worktree can come from this folder, so it offers no workspace modes. */
   offersWorkspaceModes: boolean;
   envLocked: boolean;
+  onThreadHandoff?: (() => void) | undefined;
   availableEnvironments: readonly EnvironmentOption[];
   autoEnvironmentLabel?: string | undefined;
   onAutoEnvironment?: (() => void) | undefined;
@@ -209,6 +210,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
             <BranchToolbar
               layout="panel"
               panelSection="workspace"
+              onThreadHandoff={props.onThreadHandoff}
               availableEnvironments={props.availableEnvironments}
               {...(props.onEnvironmentChange
                 ? { onEnvironmentChange: props.onEnvironmentChange }

@@ -270,6 +270,7 @@ function Panel({
   offersWorkspaceModes = false,
   forceNewWorktree = false,
   onMachines = false,
+  onThreadHandoff,
   withScripts = false,
 }: {
   fixture: ReturnType<typeof setup>;
@@ -281,6 +282,7 @@ function Panel({
   offersWorkspaceModes?: boolean;
   forceNewWorktree?: boolean;
   onMachines?: boolean;
+  onThreadHandoff?: () => void;
   withScripts?: boolean;
 }) {
   const noop = () => {};
@@ -327,6 +329,7 @@ function Panel({
         offersWorkspaceModes={offersWorkspaceModes}
         forceNewWorktree={forceNewWorktree}
         envLocked={draftEnvMode === undefined}
+        onThreadHandoff={onThreadHandoff}
         availableEnvironments={onMachines ? machines : []}
         {...(onMachines ? { onEnvironmentChange: noop } : {})}
         onEnvModeChange={noop}
@@ -344,6 +347,28 @@ function Panel({
     </ChatCanvasContext>
   );
 }
+
+it("offers only handoff on a locked machine and leaves drafts on their regular picker", async () => {
+  using fixture = setup({ workspaceRoot: "/work/plain", folder: "/work/plain" });
+  const handoff = vi.fn();
+  await using screen = await render(<Panel fixture={fixture} onMachines />);
+  const trigger = page.getByRole("button", { name: /Run context: This Mac/ });
+  await expect.element(page.getByText("This Mac", { exact: true })).toBeInTheDocument();
+  await expect.element(trigger).not.toBeInTheDocument();
+  await screen.rerender(<Panel fixture={fixture} onMachines onThreadHandoff={handoff} />);
+  await trigger.click();
+  await expect.element(page.getByRole("menuitemradio")).not.toBeInTheDocument();
+  await page.getByRole("menuitem", { name: "Continue on another machine" }).click();
+  expect(handoff).toHaveBeenCalledOnce();
+  await screen.rerender(
+    <Panel fixture={fixture} onMachines draftEnvMode="local" onThreadHandoff={handoff} />,
+  );
+  await trigger.click();
+  await expect.element(page.getByRole("menuitemradio", { name: /Server/ })).toBeInTheDocument();
+  await expect
+    .element(page.getByRole("menuitem", { name: "Continue on another machine" }))
+    .not.toBeInTheDocument();
+});
 
 it("updates the draft base branch instead of checking out a previous worktree when forceNewWorktree is set", async () => {
   const worktreePath = "/work/repo/.t3/worktrees/prev";

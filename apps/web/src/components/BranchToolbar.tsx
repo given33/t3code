@@ -124,6 +124,7 @@ interface BranchToolbarProps {
   autoEnvironmentLabel?: string | undefined;
   onAutoEnvironment?: (() => void) | undefined;
   envLocked: boolean;
+  onThreadHandoff?: (() => void) | undefined;
   onCheckoutPullRequestRequest?: (reference: string) => void;
   onComposerFocusRequest?: () => void;
   /** Shown at the end of the composer strip, such as the new thread's permissions. */
@@ -176,6 +177,7 @@ interface RunContextSelectorProps {
   autoEnvironmentLabel?: string | undefined;
   onAutoEnvironment?: (() => void) | undefined;
   envLocked: boolean;
+  onThreadHandoff?: (() => void) | undefined;
   envModeLocked: boolean;
   environmentId: EnvironmentId;
   availableEnvironments: readonly EnvironmentOption[] | undefined;
@@ -200,6 +202,7 @@ const RunContextSelector = memo(function RunContextSelector({
   autoEnvironmentLabel,
   onAutoEnvironment,
   envLocked,
+  onThreadHandoff,
   envModeLocked,
   environmentId,
   availableEnvironments,
@@ -305,7 +308,8 @@ const RunContextSelector = memo(function RunContextSelector({
     </>
   );
 
-  if (isLocked) {
+  const handoff = isPanel && envLocked && activeEnvironment ? onThreadHandoff : undefined;
+  if (isLocked && !handoff) {
     return (
       <span
         className={cn(
@@ -381,8 +385,15 @@ const RunContextSelector = memo(function RunContextSelector({
         }
         {...(!isPanel ? composerFloatingLayerProps : {})}
       >
-        {availableEnvironments &&
-        ((showEnvironmentPicker && onEnvironmentChange) || addTargets.length > 0) ? (
+        {handoff ? (
+          <MenuGroup>
+            <MenuGroupLabel>{activeEnvironment?.label}</MenuGroupLabel>
+            <MenuItem onClick={handoff}>
+              <T>Continue on another machine</T>
+            </MenuItem>
+          </MenuGroup>
+        ) : availableEnvironments &&
+          ((showEnvironmentPicker && onEnvironmentChange) || addTargets.length > 0) ? (
           <>
             <MenuGroup>
               <MenuGroupLabel>
@@ -474,7 +485,7 @@ const RunContextSelector = memo(function RunContextSelector({
             {offersWorkspaceModes ? <MenuSeparator /> : null}
           </>
         ) : null}
-        {offersWorkspaceModes ? (
+        {!handoff && offersWorkspaceModes ? (
           <MenuGroup>
             <MenuGroupLabel>
               <T>Workspace</T>
@@ -705,6 +716,7 @@ export const BranchToolbar = memo(function BranchToolbar({
   autoEnvironmentLabel,
   onAutoEnvironment,
   envLocked,
+  onThreadHandoff,
   onCheckoutPullRequestRequest,
   onComposerFocusRequest,
   availableEnvironments,
@@ -796,6 +808,7 @@ export const BranchToolbar = memo(function BranchToolbar({
         {panelSection !== "branch" ? (
           <RunContextSelector
             displayMode="panel"
+            onThreadHandoff={onThreadHandoff}
             workspaceRoot={activeProject.workspaceRoot}
             forceNewWorktree={forceNewWorktree}
             offersWorkspaceModes={showGitControls}

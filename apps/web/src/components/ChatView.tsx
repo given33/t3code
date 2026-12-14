@@ -91,6 +91,8 @@ import { useUsageLimitsPanel } from "./chat/useUsageLimitsPanel";
 import { useWorktreeSetup } from "./chat/useWorktreeSetup";
 import { useChatShortcuts } from "./chat/useChatShortcuts";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
+import { canMoveThreadsAtom, openThreadHandoffDialog } from "../state/threadHandoff";
+import { useLinkedEnvironments } from "../state/peerLinks";
 import { canMoveThreadWorkspaceAtom } from "../state/threadWorkspace";
 import { MissingWorkspaceWarning } from "./chat/ThreadWorkspaceDialog";
 import { ChatBannerLane } from "./chat/ChatBannerLane";
@@ -1610,6 +1612,18 @@ export default function ChatView(props: ChatViewProps) {
   // messages, so it would otherwise be offered a machine picker that does nothing.
   const canChangeEnvironment =
     hasMultipleEnvironments && !envLocked && draftId !== null && !draftThread?.promotedTo;
+  const canMoveThreads = useAtomValue(canMoveThreadsAtom(environmentId));
+  const canOfferHandoff =
+    envLocked &&
+    isServerThread &&
+    activeThreadShell != null &&
+    threadCanStartHandoff(activeThreadShell.handoff) &&
+    canMoveThreads;
+  const linkedMachines = useLinkedEnvironments(canOfferHandoff ? environmentId : null);
+  const continueElsewhere = useStableCallback(() => {
+    if (canOfferHandoff && activeThreadRef && linkedMachines.size > 0)
+      openThreadHandoffDialog(activeThreadRef);
+  });
 
   const loadBalancingSettings = useClientSettings((settings) => ({
     loadBalancingEnabled: settings.loadBalancingEnabled,
@@ -4656,6 +4670,9 @@ export default function ChatView(props: ChatViewProps) {
                   isGitRepo={isGitRepo}
                   offersWorkspaceModes={workspaceModesOffered}
                   envLocked={envLocked}
+                  onThreadHandoff={
+                    canOfferHandoff && linkedMachines.size > 0 ? continueElsewhere : undefined
+                  }
                   availableEnvironments={logicalProjectEnvironments}
                   autoEnvironmentLabel={autoEnvironmentLabel}
                   onAutoEnvironment={
