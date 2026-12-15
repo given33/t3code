@@ -116,6 +116,9 @@ import * as PeerLinkRequests from "./peer/PeerLinkRequests.ts";
 import * as HandoffGit from "./peer/handoff/HandoffGit.ts";
 import * as HandoffImport from "./peer/handoff/HandoffImport.ts";
 import * as ThreadHandoff from "./peer/handoff/ThreadHandoff.ts";
+import * as LinkMirrorHttp from "./peer/mirror/linkMirrorHttp.ts";
+import * as UnifiedMirrorService from "./peer/mirror/UnifiedMirrorService.ts";
+import * as UnifiedMirrorStore from "./peer/mirror/UnifiedMirrorStore.ts";
 import * as PeerLinks from "./peer/PeerLinks.ts";
 import * as PeerMcpClient from "./peer/PeerMcpClient.ts";
 import * as PeerThreadRelay from "./peer/PeerThreadRelay.ts";
@@ -966,6 +969,7 @@ const layerMakeRoutes = Layer.mergeAll(
     ServerHttp.layerAttachmentUploadRoute,
     GuestHttp.layer,
     LinkThreadHttp.layer,
+    LinkMirrorHttp.layer,
     DeviceHubProxy.layer,
     ServerBrowserStream.routeLayer,
     PreviewTunnel.routeLayer,
@@ -998,6 +1002,15 @@ const layerMakeRoutes = Layer.mergeAll(
   // Runs moves that waited for a turn to end, and settles any a restart cut short.
   Layer.effectDiscard(
     ThreadHandoff.ThreadHandoff.pipe(Effect.flatMap((handoff) => handoff.start_())),
+  ),
+  Layer.effectDiscard(
+    UnifiedMirrorService.UnifiedMirrorService.pipe(Effect.flatMap((mirror) => mirror.start_())),
+  ).pipe(
+    Layer.provide(
+      UnifiedMirrorService.layer.pipe(
+        Layer.provide(Layer.merge(ProjectionStoreV2.layer, ProjectStore.layer)),
+      ),
+    ),
   ),
 ).pipe(
   Layer.provide(
@@ -1389,6 +1402,7 @@ const layerMakeServer = Layer.unwrap(
       disableLogger: !config.logWebSocketEvents,
       routerConfig: HTTP_ROUTER_CONFIG,
     }).pipe(
+      Layer.provide(UnifiedMirrorStore.layer),
       withUntracedRequests,
       withRootRequestSpans,
       Layer.tap(() => Deferred.succeed(routesReady, undefined).pipe(Effect.orDie)),

@@ -13,6 +13,7 @@ import {
   type AuthEnvironmentScope,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
+  EnvironmentId,
   managedCapabilityDenial,
   MCP_PEER_LINK_SOFTWARE_ID,
   mcpClientScopes,
@@ -153,10 +154,12 @@ const ClientIdPayload = Schema.Struct({
   r: Schema.Array(Schema.String),
   /** Registered as another T3 Code environment's peer link. */
   p: Schema.optionalKey(Schema.Literal(1)),
+  peerEnvironmentId: Schema.optionalKey(EnvironmentId),
 });
 const decodeClientIdPayload = Schema.decodeUnknownOption(Schema.fromJsonString(ClientIdPayload));
 
 export interface McpOAuthClient {
+  readonly peerEnvironmentId?: EnvironmentId;
   readonly clientId: string;
   readonly name: string;
   readonly redirectUris: ReadonlyArray<string>;
@@ -192,6 +195,7 @@ export interface AuthorizationRequest {
 }
 
 interface PendingCode {
+  readonly peerEnvironmentId?: EnvironmentId;
   readonly clientId: string;
   readonly clientName: string;
   readonly peerLink: boolean;
@@ -277,9 +281,19 @@ const make = Effect.gen(function* () {
 
   const sign = (domain: string, payload: string) => signer.sign(`${domain}.${payload}`);
 
-  const signClientId = (name: string, redirectUris: ReadonlyArray<string>, peerLink: boolean) => {
+  const signClientId = (
+    name: string,
+    redirectUris: ReadonlyArray<string>,
+    peerLink: boolean,
+    peerEnvironmentId?: EnvironmentId,
+  ) => {
     const body = base64UrlEncode(
-      JSON.stringify({ v: 1, n: name, r: redirectUris, ...(peerLink ? { p: 1 } : {}) }),
+      JSON.stringify({
+        v: 1,
+        n: name,
+        r: redirectUris,
+        ...(peerLink ? { p: 1, peerEnvironmentId } : {}),
+      }),
     );
     return sign("mcp-client-id", body).pipe(Effect.map((signature) => `${body}.${signature}`));
   };
@@ -301,6 +315,9 @@ const make = Effect.gen(function* () {
           name: payload.n,
           redirectUris: payload.r,
           peerLink: payload.p === 1,
+          ...(payload.p === 1 && payload.peerEnvironmentId
+            ? { peerEnvironmentId: payload.peerEnvironmentId }
+            : {}),
         })),
       ),
     );
@@ -354,7 +371,8 @@ const make = Effect.gen(function* () {
           error_description: linksDisabled,
         });
       }
-      const clientId = yield* signClientId(name, redirectUris, peerLink);
+      const peerEnvironmentId = peerLink ? metadata.peerEnvironmentId : undefined;
+      const clientId = yield* signClientId(name, redirectUris, peerLink, peerEnvironmentId);
       if (
         redirectUris.length > MAX_UNBOUNDED_CLIENT_ID_REDIRECT_URIS &&
         clientId.length > MAX_CLIENT_ID_LENGTH
@@ -369,6 +387,7 @@ const make = Effect.gen(function* () {
         name,
         redirectUris,
         peerLink,
+        ...(peerEnvironmentId ? { peerEnvironmentId } : {}),
       };
     },
   );
@@ -457,6 +476,9 @@ const make = Effect.gen(function* () {
         clientId: authorization.client.clientId,
         clientName: authorization.client.name,
         peerLink: authorization.client.peerLink,
+        ...(authorization.client.peerEnvironmentId
+          ? { peerEnvironmentId: authorization.client.peerEnvironmentId }
+          : {}),
         redirectUri: authorization.redirectUri,
         codeChallenge: authorization.codeChallenge,
         resource: authorization.resource,
@@ -577,6 +599,7 @@ const make = Effect.gen(function* () {
           label: pending.clientName,
           access: pending.access,
           peerLink: pending.peerLink,
+          ...(pending.peerEnvironmentId ? { peerEnvironmentId: pending.peerEnvironmentId } : {}),
           client: deriveAuthClientMetadata({ request }),
           approvedAtRevocationCount: pending.approvedAtRevocationCount,
         })

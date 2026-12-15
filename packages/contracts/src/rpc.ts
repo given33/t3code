@@ -40,6 +40,9 @@ import {
   PeerLinkSubscribeThreadInput,
   PeerLinkThreadItemInput,
   PeerLinkThreadReadError,
+  PeerMirrorCatalogResult,
+  PeerMirrorThreadInput,
+  PeerMirrorThreadResult,
 } from "./peerLink.ts";
 import {
   ChatGptReconnectProfileInput,
@@ -640,6 +643,8 @@ export const WS_METHODS = {
   serverReclaimDatabaseSpace: "server.reclaimDatabaseSpace",
   peerLinksList: "peerLinks.list",
   peerLinksNames: "peerLinks.names",
+  peerLinksMirroredCatalog: "peerLinks.mirroredCatalog",
+  peerLinksMirroredThread: "peerLinks.mirroredThread",
   threadHandoffOptions: "threadHandoff.options",
   threadHandoffStart: "threadHandoff.start",
   threadHandoffCancel: "threadHandoff.cancel",
@@ -1098,6 +1103,18 @@ const WsPeerLinksListRpc = Rpc.make(WS_METHODS.peerLinksList, {
 const WsPeerLinksNamesRpc = Rpc.make(WS_METHODS.peerLinksNames, {
   payload: Schema.Struct({}),
   success: Schema.Struct({ links: Schema.Array(PeerLinkName) }),
+  error: Schema.Union([PeerLinkError, EnvironmentAuthorizationError]),
+});
+
+const WsPeerLinksMirroredCatalogRpc = Rpc.make(WS_METHODS.peerLinksMirroredCatalog, {
+  payload: Schema.Struct({}),
+  success: PeerMirrorCatalogResult,
+  error: Schema.Union([PeerLinkError, EnvironmentAuthorizationError]),
+});
+
+const WsPeerLinksMirroredThreadRpc = Rpc.make(WS_METHODS.peerLinksMirroredThread, {
+  payload: PeerMirrorThreadInput,
+  success: PeerMirrorThreadResult,
   error: Schema.Union([PeerLinkError, EnvironmentAuthorizationError]),
 });
 
@@ -2746,6 +2763,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerUpdateSettingsRpc,
   WsPeerLinksListRpc,
   WsPeerLinksNamesRpc,
+  WsPeerLinksMirroredCatalogRpc,
+  WsPeerLinksMirroredThreadRpc,
   WsThreadHandoffOptionsRpc,
   WsThreadHandoffStartRpc,
   WsThreadHandoffCancelRpc,

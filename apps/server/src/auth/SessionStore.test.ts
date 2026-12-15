@@ -273,6 +273,35 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("SessionStore.lay
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layerSessionStore(), TestClock.layer()))),
   );
 
+  it.effect("retains only the signed peer binding across a disk-backed restart", () =>
+    Effect.gen(function* () {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+      const peerEnvironmentId = EnvironmentId.make("environment-source");
+      const input = {
+        method: "bearer-access-token",
+        subject: "mcp-client",
+        peerLink: true,
+      } as const;
+      const issued = yield* Effect.gen(function* () {
+        const sessions = yield* SessionStore.SessionStore;
+        return {
+          bound: yield* sessions.issue({ ...input, peerEnvironmentId }),
+          legacy: yield* sessions.issue(input),
+          ordinary: yield* sessions.issue({ ...input, peerLink: false, peerEnvironmentId }),
+        };
+      }).pipe(Effect.provide(yield* makeDiskSessionStoreLayer(directory)), Effect.scoped);
+      yield* Effect.gen(function* () {
+        const sessions = yield* SessionStore.SessionStore;
+        const bound = yield* sessions.verify(issued.bound.token);
+        expect(bound.peerEnvironmentId).toBe(peerEnvironmentId);
+        const legacy = yield* sessions.verify(issued.legacy.token);
+        expect(legacy.peerLink).toBe(true);
+        expect(legacy.peerEnvironmentId).toBeUndefined();
+        expect((yield* sessions.verify(issued.ordinary.token)).peerEnvironmentId).toBeUndefined();
+      }).pipe(Effect.provide(yield* makeDiskSessionStoreLayer(directory)), Effect.scoped);
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("keeps reusable dev auth local across disk-backed stores and restarts", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
