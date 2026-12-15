@@ -126,6 +126,7 @@ vi.mock("@react-navigation/native", async () => {
 });
 vi.mock("./connection/magpieNativeTransport", () => ({
   createMagpieNativeTransport: () => ({
+    activateHost: () => true,
     dispose: () => {
       mocks.disposed = true;
     },
@@ -185,6 +186,8 @@ it("opens the thread synchronously while storage is pending and cleans the gener
     notifyRouteChanged: mocks.notifyRouteChanged,
   } as unknown as MagpieOmniBridge;
   const session = createMagpieSessionsSession(bridge, host);
+  expect(mocks.ensureDrafts).toHaveBeenCalledOnce();
+  expect(mocks.hydrate).toHaveBeenCalledOnce();
   await act(async () =>
     root.render(<MagpieSessionsApp host={host} bridge={bridge} session={session} />),
   );
@@ -258,6 +261,27 @@ it("restores the cached thread and reports only first paint for a direct-only la
     expect(mocks.open).toHaveBeenCalledWith(host.environmentId, host.initialThreadId);
     expect(mocks.notifyFirstPaint).toHaveBeenCalledOnce();
     expect(mocks.notifyRouteChanged).not.toHaveBeenCalled();
+    const previewRegistry = mocks.currentRegistry;
+    const live = {
+      ...host,
+      generation: 2,
+      permissions: { readOnly: false, actions: true, terminal: true },
+    };
+    await act(async () => {
+      session.activateHost!(live);
+      root.render(<MagpieSessionsApp host={live} bridge={bridge} session={session} />);
+    });
+    expect(mocks.embed.mock.lastCall?.[0]).toMatchObject({
+      generation: 2,
+      permissions: live.permissions,
+    });
+    expect(mocks.currentRegistry).toBe(previewRegistry);
+    expect(mocks.disposeRuntime).not.toHaveBeenCalled();
+    expect(mocks.replaceRuntime).toHaveBeenCalledOnce();
+    expect(mocks.open).toHaveBeenCalledOnce();
+    expect(mocks.notifyRouteChanged).toHaveBeenCalledWith(
+      expect.objectContaining({ generation: 2, threadId: "thread" }),
+    );
   } finally {
     await act(async () => session.dispose());
   }

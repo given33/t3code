@@ -19,6 +19,7 @@ const client = Layer.mergeAll(
 ).pipe(
   Layer.provideMerge(
     Connection.layerWithOptions({
+      omitKeybindings: true,
       usageLimitSources: true,
       usageLimitsCommand: true,
       providerCatalogsOnDemand: true,

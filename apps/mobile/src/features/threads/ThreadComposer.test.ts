@@ -18,6 +18,23 @@ const running = {
 } as const;
 
 describe("embedded running composer", () => {
+  it("keeps the idle offline send action separate from steering and queue menus", () => {
+    const idle = resolveComposerSendPresentation({
+      ...running,
+      running: false,
+      deliveryDeferred: true,
+    });
+    const send = vi.fn();
+    const menu = composerSendMenu(idle, false, send);
+    expect(idle.icon).toBe("arrow.up");
+    expect(menu.actions).toEqual([]);
+    menu.press();
+    expect(send).toHaveBeenCalledOnce();
+    expect(resolveComposerSendPresentation({ ...running, followUpBehavior: "steer" }).icon).toBe(
+      "arrow.turn.left.up",
+    );
+  });
+
   it("only offers Stop for empty drafts outside a queued edit", () => {
     expect(composerDraftActions(draft).showStopAction).toBe(true);
     expect(composerDraftActions({ ...draft, queuedEdit: {} }).showStopAction).toBe(false);

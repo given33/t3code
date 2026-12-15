@@ -152,6 +152,7 @@ export function createMagpieNativeTransport(
   initial: MagpieHostInitialProps,
   catalog?: () => EnvironmentCatalogState,
   directOnly = false,
+  listenForHostChanges = true,
 ) {
   let state = magpieHostState(initial);
   let disposed = false;
@@ -160,6 +161,7 @@ export function createMagpieNativeTransport(
   const sockets = new Map<string, { cancel(): void }>();
   const dictations = new Set<string>();
   const subscriptions = new Set<{ remove(): void }>();
+  const wakeups = new Set<() => void>();
   const current = (handle: MagpieSessionHandle) =>
     !disposed &&
     !suspended &&
@@ -261,7 +263,22 @@ export function createMagpieNativeTransport(
     state = safe;
     suspended = false;
   };
-  subscriptions.add(bridge.addListener("hostStateChanged", updateHost));
+  if (listenForHostChanges)
+    subscriptions.add(
+      bridge.addListener("hostStateChanged", (next) => {
+        if (
+          next &&
+          directOnly &&
+          next.hostId === state.hostId &&
+          next.environmentId === state.environmentId
+        ) {
+          if (next.generation >= state.generation) activateHost(next);
+          return;
+        }
+        updateHost(next);
+        if (next && current(layerHandle) && current(next)) for (const wake of wakeups) wake();
+      }),
+    );
 
   const operation = <A extends MagpieSessionHandle>(
     run: (requestId: string, session: MagpieSessionHandle) => Promise<A>,
@@ -560,8 +577,41 @@ export function createMagpieNativeTransport(
       });
     return socket;
   };
-  const layerHandle = handle();
-  const authority = new URL(state.httpBaseUrl).host;
+  let layerHandle = handle();
+  let authority = new URL(state.httpBaseUrl).host;
+  const previousAuthorities = new Set<string>();
+  function activateHost(next: MagpieHostInitialProps) {
+    const safe = magpieHostState(next);
+    if (
+      disposed ||
+      suspended ||
+      safe.hostId !== state.hostId ||
+      safe.environmentId !== state.environmentId ||
+      safe.generation < state.generation
+    )
+      throw cancelled();
+    const replace =
+      directOnly ||
+      safe.generation !== state.generation ||
+      safe.httpBaseUrl !== state.httpBaseUrl ||
+      safe.wsUrl !== state.wsUrl;
+    const changed =
+      replace ||
+      safe.hostLabel !== state.hostLabel ||
+      safe.permissions.readOnly !== state.permissions.readOnly ||
+      safe.permissions.actions !== state.permissions.actions ||
+      safe.permissions.terminal !== state.permissions.terminal;
+    if (replace) {
+      previousAuthorities.add(authority);
+      cancelAll();
+    }
+    state = safe;
+    directOnly = false;
+    layerHandle = handle();
+    authority = new URL(state.httpBaseUrl).host;
+    for (const wake of wakeups) wake();
+    return changed;
+  }
   const isNativeUrl = (raw: string, websocket = false) => {
     if (!current(layerHandle)) throw cancelled();
     const url = new URL(raw);
@@ -572,18 +622,21 @@ export function createMagpieNativeTransport(
       url.hash
     )
       throw failure();
+    if (url.host !== authority && previousAuthorities.has(url.host)) throw cancelled();
     return url.host === authority;
   };
   const fetchEnvironment: typeof globalThis.fetch = async (input, init) => {
     const raw = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     if (isNativeUrl(raw) || (init as MagpieNativeRequestInit | undefined)?.magpieNativeSession)
       return fetchNative(input, init);
+    if (directOnly) throw cancelled();
+    const started = layerHandle;
     const response = await globalThis.fetch(input, {
       ...init,
       credentials: "omit",
       redirect: "error",
     });
-    if (!current(layerHandle)) throw cancelled();
+    if (!current(started)) throw cancelled();
     return response;
   };
   const usesNativeAssetTransport = (raw: string, environmentId?: EnvironmentId) => {
@@ -622,7 +675,10 @@ export function createMagpieNativeTransport(
     return fetchEnvironment(input, init);
   };
   return {
-    directOnly,
+    get directOnly() {
+      return directOnly;
+    },
+    activateHost,
     fetch: fetchNative,
     fetchEnvironment,
     usesNativeAssetTransport,
@@ -634,18 +690,15 @@ export function createMagpieNativeTransport(
     updateHost,
     subscribeWakeups(listener: () => void): () => void {
       if (disposed) return () => undefined;
-      const subscription = bridge.addListener("hostStateChanged", (host) => {
-        if (host && current(layerHandle) && current(host)) listener();
-      });
-      subscriptions.add(subscription);
+      wakeups.add(listener);
       return () => {
-        if (subscriptions.delete(subscription)) subscription.remove();
+        wakeups.delete(listener);
       };
     },
     getHostState: () => state,
     preparePreviewSurface,
     openHostSettings: async () => {
-      if (disposed || suspended) throw cancelled();
+      if (directOnly || disposed || suspended) throw cancelled();
       await bridge.requestHostAction({ kind: "openHostSettings" });
     },
     isActive: () => !disposed && !suspended,
@@ -673,6 +726,7 @@ export function createMagpieNativeTransport(
     socketLayer: Layer.effect(
       Socket.WebSocketConstructor,
       Effect.map(Socket.WebSocketConstructor, (openDirect) => (url, options) => {
+        if (directOnly) throw cancelled();
         if (!isNativeUrl(url, true)) return openDirect(url, options);
         if (options !== undefined && !Array.isArray(options) && typeof options !== "string")
           throw failure();
@@ -722,6 +776,7 @@ export function createMagpieNativeTransport(
       cancelAll();
       for (const sub of subscriptions) sub.remove();
       subscriptions.clear();
+      wakeups.clear();
     },
   };
 }

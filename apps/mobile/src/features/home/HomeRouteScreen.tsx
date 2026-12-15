@@ -3,7 +3,6 @@ import { useMagpieEmbed } from "../threads/MagpieEmbedContext";
 import { useAtomValue } from "@effect/atom-react";
 import { uuidv4 } from "../../lib/uuid";
 import { use } from "react";
-import { Button } from "../../components/ui/Button";
 import { NativePrimaryColumnContext } from "../../native/v5-workspace-context";
 import { useNavigation } from "@react-navigation/native";
 import { useMemo, useState } from "react";
@@ -34,6 +33,7 @@ import {
   useWorkspacePaneState,
 } from "../layout/AdaptiveWorkspaceLayout";
 import { HomeScreen } from "./HomeScreen";
+import { homeRouteSurface } from "./HomeRouteScreen.logic";
 import { useHomeListOptions } from "./home-list-options";
 import {
   runWhenHomeCovered,
@@ -203,19 +203,16 @@ export function HomeRouteScreen() {
     setSelection(effectiveSelection);
   }
 
-  if (embed.embeddedMode === "magpie-omni" && !drawer && !nativePrimaryColumn) {
-    return (
-      <View className="flex-1 items-center justify-center gap-3 bg-screen">
-        <Button
-          label={gt`Manage environments`}
-          onPress={() => openEnvironmentSettings("SettingsEnvironments")}
-        />
-        <Button label={gt`New task`} onPress={startNewTask} />
-      </View>
-    );
-  }
-
-  if (layout.usesSplitView && !nativePrimaryColumn) {
+  const surface = homeRouteSurface({
+    split: layout.usesSplitView,
+    primary: Boolean(nativePrimaryColumn),
+    embeddedDetail: embed.embeddedMode === "magpie-omni" && !drawer,
+    openingThread: !visible && Boolean(embed.initialThreadId),
+    loading:
+      catalogState.isLoadingConnections ||
+      (catalogState.hasPendingShellSnapshot && !catalogState.hasLoadedShellSnapshot),
+  });
+  if (surface === "empty-detail") {
     return (
       <WorkspaceListEmptyDetail
         hasConnections={catalogState.hasConnections}
@@ -223,6 +220,10 @@ export function HomeRouteScreen() {
         onStartNewTask={startNewTask}
       />
     );
+  }
+
+  if (surface === "canvas") {
+    return <View className="flex-1 bg-screen" />;
   }
 
   return (

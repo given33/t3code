@@ -27,6 +27,7 @@ import "../global.css";
 
 export type { MagpieHostInitialProps } from "./native/magpieBridge";
 export interface MagpieSessionsSession {
+  activateHost?(host: MagpieHostInitialProps): void;
   dispose(): void;
 }
 export interface MagpieSessionsIntegration {
@@ -68,6 +69,7 @@ export function MagpieConnectingView() {
   );
 }
 interface ActiveSession {
+  readonly key: number;
   readonly host: MagpieHostInitialProps;
   readonly bridge: MagpieOmniBridge;
   readonly session: MagpieSessionsSession;
@@ -115,10 +117,20 @@ function MagpieSessionsApp(props: MagpieHostInitialProps) {
     if (!bridge || !integration) return null;
     try {
       const host = normalizeHostState(props);
+      const directOnly =
+        host.generation === 1 &&
+        host.permissions.readOnly &&
+        !host.permissions.actions &&
+        !host.permissions.terminal;
+      if (directOnly && !integration.createDirectSession) return null;
       return {
+        key: 0,
         host,
         bridge,
-        session: createConfiguredSession(integration, bridge, host),
+        directOnly,
+        session: directOnly
+          ? integration.createDirectSession!(bridge, host)
+          : createConfiguredSession(integration, bridge, host),
       };
     } catch {
       return null;
@@ -132,15 +144,8 @@ function MagpieSessionsApp(props: MagpieHostInitialProps) {
     const configured = integration;
     let current = initial.current;
     initial.current = null;
-    const preview =
-      current?.host.generation === 1 &&
-      current.host.permissions.readOnly &&
-      !current.host.permissions.actions &&
-      !current.host.permissions.terminal
-        ? current.host
-        : null;
-    let awaitingInitialSnapshot = true;
     let generation = current?.host.generation ?? 0;
+    let key = 0;
     let revision = 0;
     let disposed = false;
     const retire = () => {
@@ -152,22 +157,8 @@ function MagpieSessionsApp(props: MagpieHostInitialProps) {
     const accept = (value: MagpieHostInitialProps | null, snapshot = false) => {
       if (disposed) return;
       if (value === null) {
-        if (
-          preview &&
-          current?.host === preview &&
-          (!snapshot || current.directOnly || !configured.createDirectSession)
-        )
-          return;
+        if (snapshot && current?.directOnly) return;
         retire();
-        if (snapshot && preview && configured.createDirectSession) {
-          try {
-            const session = configured.createDirectSession(bridge, preview);
-            current = { host: preview, bridge, session, directOnly: true };
-            setActive(current);
-          } catch {
-            retire();
-          }
-        }
         return;
       }
       let host: MagpieHostInitialProps;
@@ -177,27 +168,29 @@ function MagpieSessionsApp(props: MagpieHostInitialProps) {
         retire();
         return;
       }
-      // The first native snapshot is authoritative even if the surface was created from stale props.
-      if (
-        host.generation <= generation &&
-        !(
-          snapshot &&
-          current &&
-          (host.hostId !== current.host.hostId ||
-            host.environmentId !== current.host.environmentId ||
-            host.httpBaseUrl !== current.host.httpBaseUrl ||
-            host.wsUrl !== current.host.wsUrl ||
-            host.permissions.actions !== current.host.permissions.actions ||
-            host.permissions.terminal !== current.host.permissions.terminal ||
-            host.permissions.readOnly !== current.host.permissions.readOnly)
-        )
-      )
-        return;
-      retire();
+      if (host.generation < generation || (!current && host.generation === generation)) return;
+      const sameIdentity =
+        current &&
+        host.hostId === current.host.hostId &&
+        host.environmentId === current.host.environmentId;
       generation = host.generation;
       try {
+        if (current && sameIdentity && current.session.activateHost) {
+          current.session.activateHost(host);
+          current = { ...current, host, directOnly: false };
+          setActive(current);
+          return;
+        }
+        if (
+          current &&
+          sameIdentity &&
+          !current.directOnly &&
+          host.generation === current.host.generation
+        )
+          return;
+        retire();
         const session = createConfiguredSession(configured, bridge, host);
-        current = { host, bridge, session };
+        current = { key: ++key, host, bridge, session };
         setActive(current);
       } catch {
         retire();
@@ -205,18 +198,15 @@ function MagpieSessionsApp(props: MagpieHostInitialProps) {
     };
     const subscription = bridge.addListener("hostStateChanged", (host) => {
       revision += 1;
-      if (host !== null) awaitingInitialSnapshot = false;
       accept(host);
     });
     const initialRevision = revision;
     void bridge.getHostState().then(
       (host) => {
-        if (revision === initialRevision || (awaitingInitialSnapshot && !host && preview))
-          accept(host, true);
-        awaitingInitialSnapshot = false;
+        if (revision === initialRevision) accept(host, true);
       },
       () => {
-        if (!disposed && revision === initialRevision && !preview) retire();
+        if (!disposed && revision === initialRevision && !current?.directOnly) retire();
       },
     );
     return () => {
@@ -234,11 +224,11 @@ function MagpieSessionsApp(props: MagpieHostInitialProps) {
       ? props.bottomTabInset
       : (active?.host.bottomTabInset ?? 0);
   const keyboardVisible = useKeyboardState((state) => state.isVisible);
-  const [layout, setLayout] = useState({ session: active, inset: measuredBottomInset });
-  const freezeInset = keyboardVisible && layout.session === active;
+  const [layout, setLayout] = useState({ session: active?.session, inset: measuredBottomInset });
+  const freezeInset = keyboardVisible && layout.session === active?.session;
   const bottomTabInset = freezeInset ? layout.inset : measuredBottomInset;
-  if (layout.session !== active || layout.inset !== bottomTabInset) {
-    setLayout({ session: active, inset: bottomTabInset });
+  if (layout.session !== active?.session || layout.inset !== bottomTabInset) {
+    setLayout({ session: active?.session, inset: bottomTabInset });
   }
   const propColorScheme =
     props.colorScheme === "light" || props.colorScheme === "dark" ? props.colorScheme : undefined;
@@ -258,23 +248,12 @@ function MagpieSessionsApp(props: MagpieHostInitialProps) {
   const Provider = integration?.Provider;
   const sessions =
     active && effectiveHost && Sessions ? (
-      <Sessions
-        key={JSON.stringify([active.host.hostId, active.host.generation])}
-        host={effectiveHost}
-        bridge={active.bridge}
-        session={active.session}
-      />
+      <Sessions host={effectiveHost} bridge={active.bridge} session={active.session} />
     ) : (
       <MagpieConnectingView />
     );
   return (
-    <MagpieSessionsErrorBoundary
-      key={
-        active
-          ? JSON.stringify([active.host.hostId, active.host.generation, active.directOnly])
-          : "disconnected"
-      }
-    >
+    <MagpieSessionsErrorBoundary key={active?.key ?? "disconnected"}>
       <GestureHandlerRootView style={styles.fill}>
         <KeyboardProvider statusBarTranslucent>
           <View testID="magpie-sessions-frame" style={styles.fill}>

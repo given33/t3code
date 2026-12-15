@@ -19,7 +19,50 @@ import {
   magpieConnectionTargets,
   type MagpieDeviceWakeupAdapter,
   magpieWakeupStream,
-} from "./platform.magpie";
+} from "./magpieConnectionSource";
+
+it.effect("publishes the authenticated primary to the original preview subscription", () =>
+  Effect.gen(function* () {
+    const primary = new PrimaryConnectionTarget({
+      environmentId: EnvironmentId.make("desk"),
+      label: "Live",
+      httpBaseUrl: "https://desk.invalid/",
+      wsBaseUrl: "wss://desk.invalid/ws",
+      nativeSession: { hostId: "desk", generation: 2 },
+    });
+    const ready = Promise.withResolvers<() => void>();
+    const unsubscribe = vi.fn();
+    const transport = {
+      directOnly: true,
+      primaryTarget: () => primary,
+      subscribeWakeups: (listener: () => void) => {
+        ready.resolve(listener);
+        return unsubscribe;
+      },
+    };
+    const storage = Layer.succeed(Persistence.ConnectionTargetStore, {
+      list: Effect.succeed([]),
+      listDisabled: Effect.succeed([]),
+      listRemoved: Effect.succeed([]),
+      listPinned: Effect.succeed([]),
+    });
+    const fiber = yield* Effect.gen(function* () {
+      const source = yield* PlatformConnectionSource.PlatformConnectionSource;
+      return yield* source.registrations.pipe(Stream.take(2), Stream.runCollect);
+    }).pipe(
+      Effect.provide(
+        magpieConnectionTargets(primary, true, transport).pipe(Layer.provide(storage)),
+      ),
+      Effect.forkChild,
+    );
+    const wake = yield* Effect.promise(() => ready.promise);
+    transport.directOnly = false;
+    wake();
+    const registrations = yield* Fiber.join(fiber);
+    expect(registrations).toMatchObject([[], [{ target: primary }]]);
+    expect(unsubscribe).toHaveBeenCalledOnce();
+  }),
+);
 
 it.effect("resets retry backoff on a native wakeup and releases the listener", () =>
   Effect.gen(function* () {
@@ -127,6 +170,7 @@ it("keeps Metro from enumerating native module getters through dynamic imports",
   for (const file of ["platform.magpie.ts", "device-wakeups.magpie.ts"]) {
     const source = NodeFS.readFileSync(new URL(file, import.meta.url), "utf8");
     expect(source).not.toMatch(/\bimport\s*\(\s*["'`](?:react-native|expo-network)["'`]/);
+    expect(source).not.toMatch(/\bimport\s*\(/);
   }
 });
 

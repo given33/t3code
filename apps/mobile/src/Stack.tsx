@@ -978,9 +978,14 @@ registerPresentedRoutes(
 export const RootStack = RootStackConfig.with(function AdaptiveRootStack({ Navigator }) {
   const { width, height } = useWindowDimensions();
   const nativeMetrics = useNativeLayoutMetrics();
-  const usesSplitView = deriveLayout({ width, height, nativeMetrics }).usesSplitView;
   const resolve = useMessages();
   const embed = useMagpieEmbed();
+  const usesSplitView = deriveLayout({
+    width: nativeMetrics?.width ?? width,
+    height: nativeMetrics?.height ?? height,
+    nativeMetrics,
+    embedded: embed.embeddedMode === "magpie-omni",
+  }).usesSplitView;
 
   /* oxlint-disable react/no-unstable-nested-components -- React Navigation invokes screenLayout as a render callback. */
   return (

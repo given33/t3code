@@ -75,9 +75,12 @@ function makeSession(bridge: MagpieOmniBridge, host: MagpieHostInitialProps, dir
     host,
     () => registry.get(environmentCatalog.catalogValueAtom),
     directOnly,
+    false,
   );
   const detach = attachMagpieSessionTransport(transport);
   const registry = replaceComposerDraftsRegistry(replaceMagpieAtomRegistry);
+  ensureComposerDraftsLoaded();
+  void hydrateWorkspaceSelections();
   void replaceMagpieRuntime();
   const managedRuntime = runtime;
   const embed: ReturnType<typeof createMagpieEmbedConfig> = directOnly
@@ -97,6 +100,14 @@ function makeSession(bridge: MagpieOmniBridge, host: MagpieHostInitialProps, dir
     transport,
     registry,
     embed,
+    activateHost(next: MagpieHostInitialProps) {
+      if (disposed) return;
+      const changed = transport.activateHost(next);
+      if (!changed) return;
+      this.embed = createMagpieEmbedConfig(bridge, next, transport);
+      notifySessionNavigation(this, rootNavigationRef.getRootState());
+      this.embed.onNotifyFirstPaint?.();
+    },
     isDisposed: () => disposed,
     subscribeDisposed(listener: () => void) {
       disposedListeners.add(listener);
@@ -271,8 +282,6 @@ function SessionsContent({ session }: { readonly session: ReturnType<typeof make
   const [initialState] = useState(() => buildInitialMagpieState(session.embed));
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own native runtime listeners and registry subscriptions for the mounted session.
   useEffect(() => {
-    ensureComposerDraftsLoaded();
-    void hydrateWorkspaceSelections();
     const releases = [
       () => {
         const subscription = AppState.addEventListener("change", (state) => {

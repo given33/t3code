@@ -153,7 +153,7 @@ afterEach(async () => {
   native.bridge = null;
 });
 describe("Magpie embedded root host gate", () => {
-  it("keeps the preview visible across resets before and after the empty launch snapshot", async () => {
+  it("retires even a preview on an explicit reset and ignores the late empty snapshot", async () => {
     const harnessState = harness();
     native.bridge = harnessState.bridge;
     let resolve!: (state: MagpieHostInitialProps | null) => void;
@@ -181,47 +181,57 @@ describe("Magpie embedded root host gate", () => {
     );
     await act(async () => harnessState.emit("hostStateChanged", null));
     expect(dispose).not.toHaveBeenCalled();
-    expect(element.textContent).toBe("native");
+    expect(element.textContent).toContain("Connecting");
     await act(async () => resolve(null));
-    expect(dispose).toHaveBeenCalledOnce();
-    expect(element.textContent).toBe("direct");
-    expect(createSession).toHaveBeenCalledOnce();
+    expect(createSession).not.toHaveBeenCalled();
     await act(async () => harnessState.emit("hostStateChanged", null));
-    expect(direct.dispose).not.toHaveBeenCalled();
-    expect(element.textContent).toBe("direct");
-  });
-  it("retires a read-only cold preview before direct-only fallback and never reuses it after a host event", async () => {
-    const harnessState = harness();
-    native.bridge = harnessState.bridge;
-    harnessState.bridge.getHostState.mockResolvedValue(null);
-    const direct = { dispose: vi.fn() };
-    const createDirectSession = vi.fn(() => direct);
-    const dispose = vi.fn();
-    configureMagpieSessionsRoot({
-      createSession: () => ({ dispose }),
-      createDirectSession,
-      Sessions: ({ session }) => <span>{session === direct ? "direct" : "native"}</span>,
-    });
-    await act(async () =>
-      root.render(
-        <MagpieSessionsRoot
-          {...host}
-          permissions={{ readOnly: true, actions: false, terminal: false }}
-        />,
-      ),
-    );
-    expect(dispose).toHaveBeenCalledOnce();
-    expect(element.textContent).toBe("direct");
-    await act(async () => harnessState.emit("hostStateChanged", null));
-    expect(direct.dispose).not.toHaveBeenCalled();
-    expect(element.textContent).toBe("direct");
-    await act(async () => harnessState.emit("hostStateChanged", { ...host, generation: 2 }));
     expect(direct.dispose).toHaveBeenCalledOnce();
-    expect(element.textContent).toBe("native");
-    await act(async () => harnessState.emit("hostStateChanged", null));
-    expect(createDirectSession).toHaveBeenCalledOnce();
     expect(element.textContent).toContain("Connecting");
   });
+  it.each([1, 2])(
+    "upgrades a single cold preview in place at generation %s",
+    async (generation) => {
+      const harnessState = harness();
+      native.bridge = harnessState.bridge;
+      harnessState.bridge.getHostState.mockResolvedValue(null);
+      const direct = { dispose: vi.fn(), activateHost: vi.fn() };
+      const createDirectSession = vi.fn(() => direct);
+      const dispose = vi.fn();
+      configureMagpieSessionsRoot({
+        createSession: () => ({ dispose }),
+        createDirectSession,
+        Sessions: ({ session, host: current }) => (
+          <span>
+            {session === direct ? "same" : "native"}:{String(current.permissions.readOnly)}
+          </span>
+        ),
+      });
+      await act(async () =>
+        root.render(
+          <MagpieSessionsRoot
+            {...host}
+            permissions={{ readOnly: true, actions: false, terminal: false }}
+          />,
+        ),
+      );
+      expect(dispose).not.toHaveBeenCalled();
+      expect(element.textContent).toBe("same:true");
+      const mounted = element.querySelector("span");
+      await act(async () => harnessState.emit("hostStateChanged", { ...host, generation }));
+      expect(direct.activateHost).toHaveBeenCalledWith(expect.objectContaining({ generation }));
+      expect(element.querySelector("span")).toBe(mounted);
+      expect(element.textContent).toBe("same:false");
+      expect(direct.dispose).not.toHaveBeenCalled();
+      await act(async () =>
+        harnessState.emit("hostStateChanged", { ...host, generation: 3, environmentId: "other" }),
+      );
+      expect(direct.dispose).toHaveBeenCalledOnce();
+      expect(element.textContent).toBe("native:false");
+      await act(async () => harnessState.emit("hostStateChanged", null));
+      expect(createDirectSession).toHaveBeenCalledOnce();
+      expect(element.textContent).toContain("Connecting");
+    },
+  );
   it("opens from validated native props before the bridge reply, consumes the inset once, immediately disposes on null and recreates only a newer generation", async () => {
     const h = harness();
     native.bridge = h.bridge;

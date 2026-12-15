@@ -260,13 +260,35 @@ describe("Magpie native transport", () => {
       ).rejects.toThrow();
       expect(() => transport.createSocket(initial.wsUrl)).toThrow();
       await expect(transport.dictation.start("request")).rejects.toThrow();
-      await expect(transport.fetchEnvironment("https://cloud.invalid/")).resolves.toBeInstanceOf(
-        Response,
-      );
+      await expect(
+        transport.fetchEnvironment("https://cloud.invalid/", { method: "POST" }),
+      ).rejects.toThrow();
       expect(bridge.fetch).not.toHaveBeenCalled();
       expect(bridge.wsOpen).not.toHaveBeenCalled();
       expect(bridge.dictationStart).not.toHaveBeenCalled();
-      expect(remote).toHaveBeenCalledOnce();
+      expect(remote).not.toHaveBeenCalled();
+      const wake = vi.fn(() => transport.primaryTarget());
+      transport.subscribeWakeups(wake);
+      const next = {
+        ...initial,
+        generation: 2,
+        hostLabel: "Live",
+        httpBaseUrl: "https://new.invalid/",
+        wsUrl: "wss://new.invalid/ws",
+      };
+      transport.activateHost(next);
+      expect(transport.directOnly).toBe(false);
+      expect(wake).toHaveBeenCalledOnce();
+      expect(wake.mock.results[0]?.value).toMatchObject({
+        label: "Live",
+        nativeSession: { generation: 2 },
+      });
+      expect(() => transport.activateHost(initial)).toThrow();
+      expect(() => transport.activateHost({ ...next, environmentId: "different" })).toThrow();
+      await expect(transport.fetchEnvironment(initial.httpBaseUrl)).rejects.toThrow();
+      expect(remote).not.toHaveBeenCalled();
+      transport.createSocket(next.wsUrl).close();
+      expect(bridge.wsOpen).toHaveBeenCalledOnce();
     } finally {
       remote.mockRestore();
       transport.dispose();

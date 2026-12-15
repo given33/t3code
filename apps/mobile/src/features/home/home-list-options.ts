@@ -47,15 +47,16 @@ export function HomeListOptionsProvider({
   readonly savedFilters?: ThreadListFilters | undefined;
 }>) {
   const registry = useContext(RegistryContext);
-  const [optionsAtom] = useState(() => Atom.make(defaultHomeListOptions(savedFilters)));
-  const options = useAtomValue(optionsAtom);
+  const [optionsAtom] = useState(() => Atom.make<Partial<HomeListOptions>>({}));
+  const options = { ...defaultHomeListOptions(savedFilters), ...useAtomValue(optionsAtom) };
   const savePreferences = useAtomCommand(saveMobilePreferences);
   // Only the scope persists; the sort order is per session. Updates read the
   // registry, so several in one event each build on the last and save it.
   const updateOptions = (patch: Partial<HomeListOptions>) => {
-    const current = registry.get(optionsAtom);
+    const overrides = registry.get(optionsAtom);
+    const current = { ...defaultHomeListOptions(savedFilters), ...overrides };
     const next = { ...current, ...patch };
-    registry.set(optionsAtom, next);
+    registry.set(optionsAtom, { ...overrides, ...patch });
     if (
       next.selectedEnvironmentId !== current.selectedEnvironmentId ||
       next.selectedProjectKey !== current.selectedProjectKey
