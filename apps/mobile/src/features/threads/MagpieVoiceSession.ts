@@ -1,6 +1,13 @@
 import type { MagpieDictationAdapter } from "./MagpieEmbedContext";
 
-export const MAGPIE_VOICE_TIMING = { hold: 125, limit: 60_000, watchdog: 4_600 } as const;
+export const MAGPIE_VOICE_TIMING = {
+  hold: 85,
+  enter: 190,
+  morph: 180,
+  exit: 190,
+  limit: 60_000,
+  watchdog: 4_600,
+} as const;
 export type VoiceTarget = "insert" | "cancel" | "edit";
 export type MagpieVoiceState = {
   phase: "idle" | "starting" | "recording" | "finishing" | "error";
@@ -50,7 +57,10 @@ export class MagpieVoiceSession {
         this.fail(event.error ?? "Dictation failed");
         return;
       }
-      if (event.type === "level") this.set({ level: Math.max(0, Math.min(1, event.level ?? 0)) });
+      if (event.type === "level")
+        this.set({
+          level: Number.isFinite(event.level) ? Math.max(0, Math.min(1, event.level!)) : 0,
+        });
       if (event.type === "partial") this.set({ text: event.text ?? "" });
       if (event.type === "recording" && this.state.phase === "starting")
         this.set({ phase: "recording" });
@@ -66,9 +76,10 @@ export class MagpieVoiceSession {
     if (!this.disposed) this.changed(this.state);
   }
   press() {
+    clearTimeout(this.pressTimer);
     this.movement = 0;
     this.holdStarted = false;
-    if (this.state.inline && this.state.phase !== "idle" && this.state.phase !== "error") return;
+    if (this.requestId || this.disposed) return;
     this.pressTimer = setTimeout(() => {
       this.holdStarted = true;
       this.start(false);
@@ -76,10 +87,14 @@ export class MagpieVoiceSession {
   }
   move(dx: number, dy: number, target?: VoiceTarget) {
     this.movement = Math.max(this.movement, Math.hypot(dx, dy));
-    if (this.requestId && !this.state.inline)
-      this.set({
-        target: target ?? (Math.abs(dx) >= 20 ? (dx < 0 ? "cancel" : "edit") : "insert"),
-      });
+    const next = target ?? (Math.abs(dx) >= 20 ? (dx < 0 ? "cancel" : "edit") : "insert");
+    if (
+      this.requestId &&
+      !this.state.inline &&
+      this.state.phase !== "finishing" &&
+      next !== this.state.target
+    )
+      this.set({ target: next });
   }
   release() {
     clearTimeout(this.pressTimer);
@@ -88,7 +103,12 @@ export class MagpieVoiceSession {
       return;
     }
     if (this.state.inline && this.movement >= 14) return;
-    if (this.state.target === "cancel") {
+    this.complete(this.state.target);
+  }
+  complete(target: VoiceTarget) {
+    if (!this.requestId || this.state.phase === "finishing") return;
+    if (target !== this.state.target) this.set({ target });
+    if (target === "cancel") {
       void this.cancel();
       return;
     }
@@ -101,7 +121,7 @@ export class MagpieVoiceSession {
     const requestId = `magpie-voice-${Date.now()}-${++sequence}`;
     this.requestId = requestId;
     this.set({ ...idle(), phase: "starting", inline });
-    this.limitTimer = setTimeout(() => void this.stop(), MAGPIE_VOICE_TIMING.limit);
+    this.limitTimer = setTimeout(() => this.complete(this.state.target), MAGPIE_VOICE_TIMING.limit);
     this.starting = this.adapter
       .start({ requestId })
       .then(() => {

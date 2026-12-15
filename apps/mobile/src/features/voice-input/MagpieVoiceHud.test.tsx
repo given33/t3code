@@ -3,7 +3,13 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import type { MagpieDictationAdapter } from "../threads/MagpieEmbedContext";
 import { MagpieEmbedProvider } from "../threads/MagpieEmbedContext";
-import { useVoiceHud, useVoiceSessionKey, type MagpieVoiceHudProps } from "./MagpieVoiceHud.logic";
+import {
+  useVoiceHud,
+  useVoiceSessionKey,
+  voiceBubbleFrame,
+  voiceStageGeometry,
+  type MagpieVoiceHudProps,
+} from "./MagpieVoiceHud.logic";
 const mocks = {
   render: vi.fn(),
   level: vi.fn(),
@@ -27,7 +33,7 @@ function Probe(props: MagpieVoiceHudProps) {
     mocks.gesture = hud.handlers;
   });
   return (
-    <div data-sonar={hud.sonar} data-converting={hud.converting}>
+    <div data-locked={hud.locked} data-stage={hud.stageVisible} data-converting={hud.converting}>
       {hud.toast}
       {hud.instruction}
       {hud.remaining}
@@ -133,7 +139,7 @@ it("only taps once per changed target and cancels without inserting", async () =
   expect(adapter.cancel).toHaveBeenCalledOnce();
   expect(insert).not.toHaveBeenCalled();
 });
-it("limits the recording rings and conversion pulse to their respective phases", async () => {
+it("retains the locked stage until the exit worklet finishes", async () => {
   mocks.reduced = false;
   await render();
   const tap = () =>
@@ -142,12 +148,15 @@ it("limits the recording rings and conversion pulse to their respective phases",
       mocks.gesture.onPanResponderRelease();
     });
   await tap();
-  expect(element.querySelector('[data-sonar="true"]')).not.toBeNull();
+  expect(element.querySelector('[data-locked="true"][data-stage="true"]')).not.toBeNull();
   expect(mocks.scale.mock.calls).toEqual([[0.89], [1]]);
   await tap();
-  expect(element.querySelector('[data-sonar="true"]')).toBeNull();
+  expect(element.querySelector('[data-locked="true"]')).toBeNull();
   expect(element.querySelector('[data-converting="true"]')).not.toBeNull();
   await event("final", "done");
+  expect(element.querySelector('[data-stage="true"]')).not.toBeNull();
+  await act(async () => mocks.render.mock.lastCall![0].exited());
+  expect(element.querySelector('[data-stage="true"]')).toBeNull();
   expect(element.querySelector('[data-converting="true"]')).toBeNull();
   expect(vi.getTimerCount()).toBe(0);
 });
@@ -199,15 +208,15 @@ it("shows a centered permission notice that disappears after 2.8 seconds", async
   expect(adapter.stop).not.toHaveBeenCalled();
 });
 
-it("uses the inline microphone state without a separate cancel bar", async () => {
+it("opens the same stage on a tap and skips motion for reduced motion", async () => {
   await act(async () => {
     mocks.gesture.onPanResponderGrant();
     mocks.gesture.onPanResponderRelease();
   });
   expect(adapter.start).toHaveBeenCalledOnce();
-  expect(element.querySelector('[data-sonar="true"]')).toBeNull();
+  expect(element.querySelector('[data-locked="true"][data-stage="true"]')).not.toBeNull();
   expect(mocks.scale).not.toHaveBeenCalled();
-  expect(element.textContent).not.toContain("Cancel");
+  expect(element.textContent).toContain("Cancel");
   expect(element.textContent).not.toContain("Listening");
   await act(async () => {
     mocks.gesture.onPanResponderGrant();
@@ -215,6 +224,25 @@ it("uses the inline microphone state without a separate cancel bar", async () =>
   });
   await event("final", "inline draft");
   expect(insert).toHaveBeenCalledWith("inline draft", false);
+  expect(element.querySelector('[data-stage="true"]')).toBeNull();
+});
+it.each([
+  [393, 852],
+  [834, 1194],
+  [870, 834],
+  [1194, 834],
+])("keeps the wings and morphing bubble aligned in %s x %s", (width, height) => {
+  const geometry = voiceStageGeometry(width, height, 34);
+  const frame = (cancel: number, edit: number) =>
+    voiceBubbleFrame(geometry.stageWidth, geometry.editWidth, cancel, edit);
+  expect(geometry.left + geometry.stageWidth / 2).toBe(width / 2);
+  expect(frame(0, 0).width).toBe(162);
+  expect(frame(1, 0).width).toBeLessThan(frame(0.5, 0).width);
+  expect(frame(1, 0).offset).toBeLessThan(frame(0.5, 0).offset);
+  expect(frame(0, 1).width).toBeLessThanOrEqual(420);
+  expect(frame(0, 1).tail).toBeGreaterThan(frame(0, 0.5).tail);
+  expect(width / 2 + frame(0, 1).tail).toBeGreaterThan(geometry.edit.left);
+  expect(height - geometry.bubbleBottom).toBeLessThan(geometry.cancel.top);
 });
 it("only shows the remaining recording time during the final ten seconds", async () => {
   await hold();

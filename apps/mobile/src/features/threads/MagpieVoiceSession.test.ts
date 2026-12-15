@@ -30,6 +30,23 @@ function setup() {
 }
 afterEach(() => vi.useRealTimers());
 describe("Magpie dictation state machine", () => {
+  it.each(["insert", "cancel", "edit"] as const)(
+    "completes locked taps once through %s",
+    async (target) => {
+      const { session, adapter, inserted, event } = setup();
+      session.press();
+      session.release();
+      session.complete(target);
+      session.complete("insert");
+      await vi.advanceTimersByTimeAsync(0);
+      event("final", { text: "transcript" });
+      expect(adapter.cancel).toHaveBeenCalledTimes(target === "cancel" ? 1 : 0);
+      expect(adapter.stop).toHaveBeenCalledTimes(target === "cancel" ? 0 : 1);
+      if (target === "cancel") expect(inserted).not.toHaveBeenCalled();
+      else expect(inserted).toHaveBeenCalledExactlyOnceWith("transcript", target === "edit");
+      session.dispose();
+    },
+  );
   it("ends a permission-only gesture immediately and releases every timer", async () => {
     const { session, adapter, event, inserted } = setup();
     session.start(true);
@@ -65,10 +82,10 @@ describe("Magpie dictation state machine", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("starts a hold at exactly 125ms and inserts only on release", async () => {
+  it("starts a hold at exactly 85ms and inserts only on release", async () => {
     const { session, adapter, inserted, event } = setup();
     session.press();
-    await vi.advanceTimersByTimeAsync(124);
+    await vi.advanceTimersByTimeAsync(84);
     expect(adapter.start).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(adapter.start).toHaveBeenCalledOnce();

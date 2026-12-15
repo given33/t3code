@@ -1,82 +1,399 @@
 import * as Haptics from "expo-haptics";
+import { useGT } from "gt-react-native";
+import { memo, useCallback, useRef, useState, type ComponentRef } from "react";
+import {
+  Keyboard,
+  PanResponder,
+  Pressable,
+  StyleSheet,
+  useWindowDimensions,
+  View,
+} from "react-native";
 import Animated, {
+  cancelAnimation,
   Easing,
-  FadeIn,
-  FadeInDown,
-  FadeOut,
+  interpolateColor,
+  runOnJS,
   type SharedValue,
-  useSharedValue,
   useAnimatedStyle,
+  useReducedMotion,
+  useSharedValue,
+  withDelay,
   withRepeat,
   withTiming,
-  withDelay,
-  withSpring,
-  cancelAnimation,
-  useReducedMotion,
 } from "react-native-reanimated";
-import { memo, useEffect, useState } from "react";
-import { PanResponder, useWindowDimensions, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Defs, LinearGradient, Path, Stop } from "react-native-svg";
-import { useGT } from "gt-react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { OverlayPortal } from "../../components/ui/OverlayPortal";
 import {
+  MAGPIE_VOICE_TIMING as timing,
+  type MagpieVoiceState,
+  type VoiceTarget,
+} from "../threads/MagpieVoiceSession";
+import { useNativeLayoutMetrics } from "../../native/native-layout-metrics";
+import {
   SILENCE,
   useVoiceHud,
   useVoiceSessionKey,
+  voiceBubbleFrame,
   type MagpieVoiceHudProps,
 } from "./MagpieVoiceHud.logic";
-const LEVEL_TIMING = { duration: 100, easing: Easing.out(Easing.quad) };
-const SPRING = { damping: 21, stiffness: 310, mass: 0.8 };
-const ENTER = FadeInDown.springify().damping(20).stiffness(270);
-const EXIT = FadeOut.duration(140);
-const MASK_ENTER = FadeIn.duration(160);
+
+const ease = Easing.out(Easing.cubic);
+const domePath = "M -8 211 A 592.6 592.6 0 0 1 401 211 L 401 310 L -8 310 Z";
+const wingPath = "M -35 123 A 680 680 0 0 1 141 91 A 33 33 0 0 1 147 157 A 614 614 0 0 0 -13 189 Z";
+type Motion = SharedValue<number>;
+type Hud = ReturnType<typeof useVoiceHud>;
 
 const WaveformBar = memo(function WaveformBar({
   levels,
   index,
-  ink,
   reduced,
 }: {
   readonly levels: SharedValue<readonly number[]>;
   readonly index: number;
-  readonly ink: string;
   readonly reduced: boolean;
 }) {
   const distance = Math.abs(index - 12);
-  const envelope = 1 - (0.55 * distance) / 12;
   const response = Math.exp(-(distance ** 2) / 36) * (distance % 2 ? 0.78 : 1);
   const style = useAnimatedStyle(() => {
     const samples = levels.value;
-    const level = Math.max(samples[distance] ?? 0, (samples[0] ?? 0) * response) * envelope;
+    const level =
+      Math.max(samples[distance] ?? 0, (samples[0] ?? 0) * response) * (1 - (0.55 * distance) / 12);
     const scale = 0.14 + level * 0.86;
-    const opacity = 0.32 + level * 0.68;
     return {
-      opacity: reduced ? opacity : withTiming(opacity, LEVEL_TIMING),
-      transform: [{ scaleY: reduced ? scale : withTiming(scale, LEVEL_TIMING) }],
+      transform: [{ scaleY: reduced ? scale : withTiming(scale, { duration: 90, easing: ease }) }],
     };
   });
-  return (
-    <Animated.View
-      style={[{ width: 2, height: 26, borderRadius: 1, backgroundColor: ink }, style]}
-    />
-  );
+  return <Animated.View style={[styles.bar, style]} />;
 });
 
-function ConversionPulse({ animated }: { readonly animated: boolean }) {
-  const pulse = useSharedValue(1);
-  const style = useAnimatedStyle(() => ({ opacity: pulse.value }));
+function Wing({
+  side,
+  opening,
+  exit,
+  selected,
+  geometry,
+  locked,
+  complete,
+}: {
+  readonly side: "cancel" | "edit";
+  readonly opening: Motion;
+  readonly exit: Motion;
+  readonly selected: Motion;
+  readonly geometry: Hud["geometry"];
+  readonly locked: boolean;
+  readonly complete: (target: VoiceTarget) => void;
+}) {
   const gt = useGT();
-  const startPulse = () => {
-    if (animated) pulse.set(withRepeat(withTiming(0.55, { duration: 650 }), 8, true));
-    return () => cancelAnimation(pulse);
-  };
+  const left = side === "cancel";
+  const style = useAnimatedStyle(() => ({
+    opacity: opening.value * (1 - exit.value),
+    transform: [
+      { translateY: (1 - opening.value) * 82 + exit.value * 196 },
+      { scale: 0.9 + 0.1 * opening.value + 0.115 * selected.value },
+    ],
+  }));
+  const highlight = useAnimatedStyle(() => ({ opacity: selected.value }));
+  const hint = useAnimatedStyle(() => ({
+    opacity: selected.value,
+    transform: [{ translateY: (1 - selected.value) * 9 }],
+  }));
+  const label = useAnimatedStyle(() => ({
+    color: interpolateColor(selected.value, [0, 1], ["#FFFFFF", "#141416"]),
+  }));
+  const title = left ? gt`Cancel` : locked ? gt`Convert to text` : gt`Slide here to edit text`;
   return (
-    <Animated.View ref={startPulse} style={style}>
-      <Text style={{ color: "white", fontSize: 13 }}>{gt`Converting to text...`}</Text>
+    <Animated.View
+      pointerEvents="box-none"
+      style={[
+        StyleSheet.absoluteFill,
+        { transformOrigin: left ? "left center" : "right center" },
+        style,
+      ]}
+    >
+      <View pointerEvents="none" style={[StyleSheet.absoluteFill, !left && styles.mirror]}>
+        <Svg
+          width="100%"
+          height={geometry.stageHeight}
+          viewBox="0 0 393 300"
+          preserveAspectRatio="none"
+        >
+          <Path d={wingPath} fill="#515154" />
+        </Svg>
+        <Animated.View style={[StyleSheet.absoluteFill, highlight]}>
+          <Svg
+            width="100%"
+            height={geometry.stageHeight}
+            viewBox="0 0 393 300"
+            preserveAspectRatio="none"
+          >
+            <Path d={wingPath} fill="#F0F0F2" />
+          </Svg>
+        </Animated.View>
+      </View>
+      <Pressable
+        disabled={!locked}
+        accessible={locked}
+        accessibilityRole="button"
+        accessibilityLabel={title}
+        onPress={() => complete(side)}
+        style={[
+          styles.wingButton,
+          { left: left ? "0%" : "55%", transform: [{ rotate: left ? "-10deg" : "10deg" }] },
+        ]}
+      >
+        {!locked && (
+          <Animated.View style={[styles.hint, hint]}>
+            <Text style={styles.hintText}>
+              {left ? gt`Release to cancel` : gt`Release to edit text`}
+            </Text>
+          </Animated.View>
+        )}
+        <Animated.Text numberOfLines={1} adjustsFontSizeToFit style={[styles.label, label]}>
+          {title}
+        </Animated.Text>
+      </Pressable>
     </Animated.View>
+  );
+}
+
+function VoiceStage({
+  hud,
+  stage,
+  levels,
+  reduced,
+}: {
+  readonly hud: Hud;
+  readonly stage: MagpieVoiceState;
+  readonly levels: SharedValue<readonly number[]>;
+  readonly reduced: boolean;
+}) {
+  const gt = useGT();
+  const { geometry, recording, session, origin } = hud;
+  const { stageWidth, stageHeight, editWidth, bubbleBottom, inset } = geometry;
+  const container = useRef<ComponentRef<typeof View>>(null);
+  const opening = useSharedValue(reduced ? 1 : 0);
+  const exit = useSharedValue(0);
+  const cancel = useSharedValue(0);
+  const edit = useSharedValue(0);
+  const ready = useSharedValue(0);
+  const spin = useSharedValue(0);
+  const blink = useSharedValue(1);
+  const locked = stage.inline && recording;
+  const complete = (target: VoiceTarget) => session.current?.complete(target);
+  const finishExit = hud.exited;
+  const start = useCallback(() => {
+    if (recording) {
+      exit.set(0);
+      opening.set(
+        reduced ? 1 : withTiming(1, { duration: timing.enter, easing: Easing.out(Easing.quad) }),
+      );
+    } else if (reduced) finishExit();
+    else
+      exit.set(
+        withTiming(1, { duration: timing.exit, easing: Easing.inOut(Easing.quad) }, (finished) => {
+          if (finished) runOnJS(finishExit)();
+        }),
+      );
+    return () => {
+      cancelAnimation(opening);
+      cancelAnimation(exit);
+    };
+  }, [exit, opening, recording, reduced, finishExit]);
+  const target = stage.target;
+  const move = useCallback(() => {
+    const animate = (value: number) =>
+      reduced
+        ? value
+        : withTiming(value, { duration: timing.morph, easing: Easing.inOut(Easing.quad) });
+    cancel.set(animate(target === "cancel" ? 1 : 0));
+    edit.set(animate(target === "edit" ? 1 : 0));
+    if (target === "edit" && !reduced)
+      blink.set(withRepeat(withTiming(0.12, { duration: 510 }), 120, true));
+    else blink.set(1);
+    return () => cancelAnimation(blink);
+  }, [blink, cancel, edit, reduced, target]);
+  const audioReady = stage.phase === "recording";
+  const startAudio = useCallback(() => {
+    if (!reduced)
+      spin.set(withRepeat(withTiming(360, { duration: 700, easing: Easing.linear }), 5));
+    ready.set(
+      reduced
+        ? Number(audioReady)
+        : audioReady
+          ? withDelay(
+              115,
+              withTiming(1, { duration: 75 }, () => cancelAnimation(spin)),
+            )
+          : 0,
+    );
+    return () => {
+      cancelAnimation(spin);
+      cancelAnimation(ready);
+    };
+  }, [audioReady, ready, reduced, spin]);
+  const mask = useAnimatedStyle(() => ({ opacity: opening.value * (1 - exit.value) }));
+  const dome = useAnimatedStyle(() => ({
+    opacity: opening.value * (1 - exit.value),
+    transform: [
+      {
+        translateY: (1 - opening.value) * 68 + exit.value * 132 + (cancel.value + edit.value) * 10,
+      },
+    ],
+  }));
+  const dim = useAnimatedStyle(() => ({ opacity: cancel.value + edit.value }));
+  const bubble = useAnimatedStyle(() => {
+    const frame = voiceBubbleFrame(stageWidth, editWidth, cancel.value, edit.value);
+    const progress = opening.value;
+    const leaving = exit.value;
+    return {
+      width: frame.width,
+      height: frame.height,
+      opacity: Math.min(1, progress * 1.25) * (1 - leaving ** 3),
+      backgroundColor: interpolateColor(cancel.value, [0, 1], ["#95EC69", "#FA5151"], "RGB", {
+        gamma: 1,
+      }),
+      transform: [
+        { translateX: frame.offset + (1 - cancel.value) * leaving * stageWidth * 0.22 },
+        { translateY: (1 - progress) * 102 + leaving * (bubbleBottom - 42) * (1 - cancel.value) },
+        {
+          scale:
+            0.84 +
+            0.16 * progress +
+            0.06 * Math.sin(progress * Math.PI) -
+            leaving * (0.49 + 0.24 * cancel.value),
+        },
+      ],
+    };
+  });
+  const tail = useAnimatedStyle(() => ({
+    backgroundColor: interpolateColor(cancel.value, [0, 1], ["#95EC69", "#FA5151"], "RGB", {
+      gamma: 1,
+    }),
+    opacity: Math.max(0, 1 - exit.value * 5),
+    transform: [
+      { translateX: voiceBubbleFrame(stageWidth, editWidth, cancel.value, edit.value).tail },
+      { rotate: "45deg" },
+    ],
+  }));
+  const wave = useAnimatedStyle(() => ({
+    opacity: ready.value * Math.max(0, 1 - exit.value * 5),
+    transform: [
+      { translateX: edit.value * (editWidth / 2 - 39) },
+      { translateY: edit.value * 27 },
+      { scale: 1 - 0.56 * edit.value - 0.55 * cancel.value },
+    ],
+  }));
+  const spinner = useAnimatedStyle(() => ({
+    opacity: 1 - ready.value,
+    transform: [{ rotate: `${spin.value}deg` }],
+  }));
+  const transcript = useAnimatedStyle(() => ({
+    opacity: Math.max(0, edit.value * 2 - 1) * (1 - exit.value),
+  }));
+  const cursor = useAnimatedStyle(() => ({ opacity: blink.value }));
+  const domeLabel =
+    target !== "insert"
+      ? gt({ context: "voice input mode" })`Voice`
+      : locked
+        ? gt`Tap to send`
+        : gt`Release to send`;
+  return (
+    <View
+      ref={container}
+      onLayout={() =>
+        container.current?.measureInWindow((left, top) => {
+          origin.current = { x: left, y: top };
+        })
+      }
+      pointerEvents={locked ? "auto" : "none"}
+      accessibilityViewIsModal={locked}
+      onAccessibilityEscape={() => complete("cancel")}
+      style={styles.stage}
+    >
+      <Animated.View ref={start} style={[styles.mask, mask]} />
+      <Animated.View ref={move} style={[styles.bubble, { bottom: bubbleBottom }, bubble]}>
+        <Animated.View style={[styles.tail, tail]} />
+        <Animated.View ref={startAudio} style={[styles.spinner, spinner]} />
+        <Animated.View style={[styles.transcript, { width: editWidth - 36 }, transcript]}>
+          <Text numberOfLines={2} ellipsizeMode="head" style={styles.text}>
+            {target === "edit" ? stage.text : null}
+            <Animated.Text style={[styles.cursor, cursor]}>{"▏"}</Animated.Text>
+          </Text>
+        </Animated.View>
+        <Animated.View accessibilityElementsHidden style={[styles.wave, wave]}>
+          {Array.from({ length: 25 }, (_, index) => (
+            <WaveformBar key={index} levels={levels} index={index} reduced={reduced} />
+          ))}
+        </Animated.View>
+        {hud.remaining && <Text style={styles.countdown}>{hud.remaining}</Text>}
+      </Animated.View>
+      <View
+        style={{ position: "absolute", bottom: inset, width: stageWidth, height: stageHeight }}
+        pointerEvents="box-none"
+      >
+        <Wing
+          side="cancel"
+          opening={opening}
+          exit={exit}
+          selected={cancel}
+          geometry={geometry}
+          locked={locked}
+          complete={complete}
+        />
+        <Wing
+          side="edit"
+          opening={opening}
+          exit={exit}
+          selected={edit}
+          geometry={geometry}
+          locked={locked}
+          complete={complete}
+        />
+        <Animated.View pointerEvents="box-none" style={[StyleSheet.absoluteFill, dome]}>
+          <Svg
+            pointerEvents="none"
+            width="100%"
+            height={stageHeight}
+            viewBox="0 0 393 300"
+            preserveAspectRatio="none"
+          >
+            <Defs>
+              <LinearGradient id="voiceDome" x1="0" x2="0" y1="0" y2="1">
+                <Stop offset="0%" stopColor="#9E9EA1" />
+                <Stop offset="100%" stopColor="#D3D3D5" />
+              </LinearGradient>
+            </Defs>
+            <Path
+              d={domePath}
+              fill="url(#voiceDome)"
+              stroke="rgba(255,255,255,0.22)"
+              strokeWidth={2}
+            />
+          </Svg>
+          <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, dim]}>
+            <Svg width="100%" height={stageHeight} viewBox="0 0 393 300" preserveAspectRatio="none">
+              <Path d={domePath} fill="#4A4A4C" />
+            </Svg>
+          </Animated.View>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={domeLabel}
+            accessible={locked}
+            disabled={!locked}
+            onPress={() => complete("insert")}
+            style={styles.domeButton}
+          >
+            <Text style={[styles.label, { color: target === "insert" ? "#141416" : "white" }]}>
+              {domeLabel}
+            </Text>
+          </Pressable>
+        </Animated.View>
+      </View>
+    </View>
   );
 }
 
@@ -86,6 +403,7 @@ export function MagpieVoiceHud(props: MagpieVoiceHudProps) {
 
 function VoiceHudSession(props: MagpieVoiceHudProps) {
   const window = useWindowDimensions();
+  const metrics = useNativeLayoutMetrics();
   const insets = useSafeAreaInsets();
   const gt = useGT();
   const reduced = useReducedMotion();
@@ -93,428 +411,119 @@ function VoiceHudSession(props: MagpieVoiceHudProps) {
   const micStyle = useAnimatedStyle(() => ({ transform: [{ scale: micScale.value }] }));
   const levels = useSharedValue(SILENCE);
   const hud = useVoiceHud(props, {
-    width: window.width,
-    height: window.height,
+    width: metrics?.width ?? window.width,
+    height: metrics?.height ?? window.height,
     bottom: insets.bottom,
     reduced,
     sample: (samples) => levels.set(samples),
+    dismissKeyboard: Keyboard.dismiss,
     select: () => void Haptics.selectionAsync().catch(() => undefined),
-    scale: (value) => micScale.set(withSpring(value, SPRING)),
+    scale: (value) => micScale.set(withTiming(value, { duration: 85 })),
   });
-  const { state, toast, session, active, recording, stageHeight } = hud;
   const [gesture] = useState(() => PanResponder.create(hud.handlers));
-  const cancel = state.target === "cancel";
-  const bubbleColor = cancel ? "#FB5151" : "#95EC69";
-  const ink = cancel ? "#6B1313" : "#367A23";
-  const bubbleWidth = cancel
-    ? 84
-    : state.target === "edit"
-      ? Math.min(window.width * 0.882, 346)
-      : 162;
-  const bubbleCenter = cancel ? Math.max(window.width * 0.164, 64) : window.width / 2;
-  const edit = state.target === "edit";
-  const bubbleStyle = useAnimatedStyle(() => ({
-    width: reduced ? bubbleWidth : withSpring(bubbleWidth, SPRING),
-    left: reduced
-      ? bubbleCenter - bubbleWidth / 2
-      : withSpring(bubbleCenter - bubbleWidth / 2, SPRING),
-    minHeight: reduced ? (edit ? 118 : 82) : withTiming(edit ? 118 : 82, { duration: 175 }),
-  }));
-  const tintStyle = useAnimatedStyle(() => ({
-    backgroundColor: reduced ? bubbleColor : withTiming(bubbleColor, { duration: 155 }),
-  }));
-  const waveStyle = useAnimatedStyle(() => ({
-    transform: [
-      { scale: reduced ? (edit ? 0.46 : 1) : withSpring(edit ? 0.46 : 1, SPRING) },
-      { scaleX: reduced ? (cancel ? 0.56 : 1) : withSpring(cancel ? 0.56 : 1, SPRING) },
-    ],
-  }));
-  const leftWing = useTargetScale(cancel, reduced);
-  const rightWing = useTargetScale(edit, reduced);
-  const dome = useTargetScale(!edit && !cancel, reduced, 1.025);
-  const motion = reduced ? {} : { entering: ENTER, exiting: EXIT };
-  const waves = (
-    <Animated.View
-      accessibilityElementsHidden
-      style={[
-        {
-          height: 26,
-          flexDirection: "row",
-          gap: 2,
-          alignItems: "center",
-          justifyContent: "center",
-          ...(state.target === "edit"
-            ? { position: "absolute", right: 14, bottom: 10, transformOrigin: "right bottom" }
-            : {}),
-        },
-        waveStyle,
-      ]}
-    >
-      {Array.from({ length: 25 }, (_, index) => (
-        <WaveformBar key={index} index={index} levels={levels} ink={ink} reduced={reduced} />
-      ))}
-    </Animated.View>
-  );
   return (
     <>
       <Animated.View
         {...gesture.panHandlers}
         accessible
         accessibilityRole="button"
-        accessibilityLabel={active ? gt`Stop dictation` : gt`Dictate message`}
+        accessibilityLabel={hud.active ? gt`Stop dictation` : gt`Dictate message`}
         accessibilityState={{ disabled: props.disabled }}
         accessibilityActions={[
           { name: "activate" },
           { name: "escape", label: gt`Cancel dictation` },
         ]}
-        onAccessibilityAction={({ nativeEvent }) =>
-          !props.disabled &&
-          (nativeEvent.actionName === "escape"
-            ? void session.current?.cancel()
-            : active
-              ? void session.current?.stop()
-              : session.current?.start(true))
-        }
-        style={[
-          {
-            width: 32,
-            height: 32,
-            alignItems: "center",
-            justifyContent: "center",
-            opacity: props.disabled ? 0.4 : 1,
-            backgroundColor: state.inline && recording ? "#07c160" : "transparent",
-            borderRadius: 16,
-          },
-          micStyle,
-        ]}
+        onAccessibilityAction={({ nativeEvent }) => {
+          if (props.disabled) return;
+          if (nativeEvent.actionName === "escape") void hud.session.current?.cancel();
+          else if (hud.active) hud.session.current?.complete("insert");
+          else hud.session.current?.start(true);
+        }}
+        style={[styles.mic, { opacity: props.disabled ? 0.4 : 1 }, micStyle]}
       >
-        {hud.sonar ? <InlineSonar /> : null}
-        <SymbolView
-          name="mic"
-          size={18}
-          tintColorClassName={state.inline && recording ? undefined : "accent-foreground-muted"}
-          tintColor={state.inline && recording ? "white" : undefined}
-        />
+        <SymbolView name="mic" size={18} tintColorClassName="accent-foreground-muted" />
       </Animated.View>
-      {toast || (state.inline && state.phase === "finishing") ? (
+      {hud.stage && (
         <OverlayPortal>
-          <View
-            pointerEvents="none"
-            style={{
-              position: "absolute",
-              inset: 0,
-              alignItems: "center",
-              justifyContent: "center",
-            }}
-          >
-            <Animated.View
-              {...motion}
-              accessibilityRole="alert"
-              style={{
-                maxWidth: window.width - 48,
-                borderRadius: 999,
-                paddingVertical: 12,
-                paddingHorizontal: 20,
-                backgroundColor: "rgba(46,50,48,0.94)",
-              }}
-            >
-              {toast ? (
-                <Text style={{ color: "white", fontSize: 13, textAlign: "center" }}>{toast}</Text>
-              ) : (
-                <ConversionPulse animated={hud.converting} />
-              )}
-            </Animated.View>
-          </View>
+          <VoiceStage hud={hud} stage={hud.stage} levels={levels} reduced={reduced} />
         </OverlayPortal>
-      ) : null}
-      {hud.stageVisible ? (
+      )}
+      {hud.toast || (hud.state.phase === "finishing" && !hud.stage) ? (
         <OverlayPortal>
-          {/* An in-window portal preserves the original mic responder and the keyboard owner. */}
-          <Animated.View
-            entering={reduced ? undefined : MASK_ENTER}
-            exiting={reduced ? undefined : EXIT}
-            pointerEvents="none"
-            style={{ position: "absolute", inset: 0, backgroundColor: "rgba(42,42,44,0.88)" }}
-          >
-            {state.phase !== "finishing" ? (
-              <Animated.View
-                {...motion}
-                style={[
-                  {
-                    position: "absolute",
-                    bottom: Math.min(window.width * 0.625, 246) + insets.bottom,
-                    borderRadius: 18,
-                    paddingVertical: state.target === "edit" ? 18 : 14,
-                    paddingHorizontal: state.target === "edit" ? 20 : 16,
-                    justifyContent: "center",
-                    alignItems: state.target === "edit" ? "flex-start" : "center",
-                    paddingBottom: state.target === "edit" ? 32 : 14,
-                    gap: 4,
-                  },
-                  bubbleStyle,
-                  tintStyle,
-                ]}
-              >
-                {state.target === "edit" ? (
-                  <Text
-                    style={{
-                      color: "#111111",
-                      fontSize: 16,
-                      lineHeight: 24,
-                      opacity: state.text ? 1 : 0.55,
-                    }}
-                  >
-                    {hud.editText}
-                  </Text>
-                ) : null}
-                {waves}
-                {hud.remaining ? (
-                  <Text
-                    style={{
-                      color: ink,
-                      fontSize: 11.5,
-                      fontWeight: "500",
-                      fontVariant: ["tabular-nums"],
-                    }}
-                  >
-                    {hud.remaining}
-                  </Text>
-                ) : null}
-                <Animated.View
-                  style={[
-                    {
-                      position: "absolute",
-                      bottom: -5,
-                      width: 12,
-                      height: 12,
-                      borderRadius: 2,
-                      transform: [{ rotate: "45deg" }],
-                    },
-                    tintStyle,
-                  ]}
-                />
-              </Animated.View>
-            ) : null}
-            {state.phase === "finishing" ? (
-              <Animated.View
-                {...motion}
-                accessibilityRole="progressbar"
-                style={{
-                  position: "absolute",
-                  top: window.height / 2 - 22,
-                  alignSelf: "center",
-                  paddingVertical: 8,
-                  paddingHorizontal: 18,
-                  borderRadius: 999,
-                  borderWidth: 1,
-                  borderColor: "rgba(255,255,255,0.14)",
-                  backgroundColor: "rgba(46,50,48,0.94)",
-                }}
-              >
-                <ConversionPulse animated={hud.converting} />
-              </Animated.View>
-            ) : (
-              <Animated.View
-                {...motion}
-                style={{
-                  position: "absolute",
-                  bottom: 0,
-                  left: 0,
-                  right: 0,
-                  height: stageHeight + insets.bottom,
-                }}
-              >
-                {state.target !== "insert" ? (
-                  <Text
-                    style={{
-                      position: "absolute",
-                      top: stageHeight * 0.245,
-                      left: cancel ? window.width * 0.06 : undefined,
-                      right: state.target === "edit" ? 12 : undefined,
-                      fontSize: 13,
-                      color: "rgba(235,235,240,0.8)",
-                    }}
-                  >
-                    {hud.instruction}
-                  </Text>
-                ) : null}
-                <Animated.View
-                  style={[
-                    { position: "absolute", inset: 0, transformOrigin: "left center" },
-                    leftWing,
-                  ]}
-                >
-                  <Svg
-                    width="100%"
-                    height={stageHeight}
-                    viewBox="0 0 393 300"
-                    preserveAspectRatio="xMidYMax slice"
-                  >
-                    <Path
-                      fill={cancel ? "#E0E0E2" : "rgba(94,94,97,0.88)"}
-                      d="M -34.7 125.1 A 682.6 682.6 0 0 1 137.0 87.2 A 37.1 37.1 0 0 1 143.5 161.2 A 608.4 608.4 0 0 0 -9.6 194.9 Z"
-                    />
-                  </Svg>
-                </Animated.View>
-                <Animated.View
-                  style={[
-                    { position: "absolute", inset: 0, transformOrigin: "right center" },
-                    rightWing,
-                  ]}
-                >
-                  <Svg
-                    width="100%"
-                    height={stageHeight}
-                    viewBox="0 0 393 300"
-                    preserveAspectRatio="xMidYMax slice"
-                  >
-                    <Path
-                      fill={edit ? "#E0E0E2" : "rgba(94,94,97,0.88)"}
-                      d="M 256.0 87.2 A 682.6 682.6 0 0 1 427.7 125.1 L 402.6 194.9 A 608.4 608.4 0 0 0 249.5 161.2 A 37.1 37.1 0 0 1 256.0 87.2 Z"
-                    />
-                  </Svg>
-                </Animated.View>
-                <Animated.View style={[{ transformOrigin: "center bottom" }, dome]}>
-                  <Svg
-                    width="100%"
-                    height={stageHeight}
-                    viewBox="0 0 393 300"
-                    preserveAspectRatio="xMidYMax slice"
-                  >
-                    <Defs>
-                      <LinearGradient id="magpie-voice-dome" x1="0" y1="0" x2="0" y2="1">
-                        <Stop offset="0%" stopColor="#9E9E9E" />
-                        <Stop offset="48%" stopColor="#B3B3B3" />
-                        <Stop offset="100%" stopColor="#C5C5C5" />
-                      </LinearGradient>
-                    </Defs>
-                    <Path
-                      fill={state.target === "insert" ? "url(#magpie-voice-dome)" : "#595959"}
-                      d="M -8.0 211.0 A 592.6 592.6 0 0 1 401.0 211.0 L 401 306 L -8 306 Z"
-                    />
-                    <Path
-                      fill="none"
-                      stroke="rgba(255,255,255,0.24)"
-                      strokeWidth={1}
-                      d="M -8.0 211.0 A 592.6 592.6 0 0 1 401.0 211.0"
-                    />
-                  </Svg>
-                </Animated.View>
-                <Text
-                  style={{
-                    position: "absolute",
-                    top: stageHeight * 0.444 - 10,
-                    left: window.width * 0.192 - 24,
-                    fontSize: 15.5,
-                    fontWeight: cancel ? "600" : "500",
-                    color: cancel ? "#141416" : "white",
-                    transform: [{ rotate: "-10.8deg" }],
-                  }}
-                >
-                  {hud.cancelLabel}
-                </Text>
-                <Text
-                  style={{
-                    position: "absolute",
-                    top: stageHeight * 0.44 - 10,
-                    right: window.width * 0.209 - 24,
-                    fontSize: 15.5,
-                    fontWeight: "500",
-                    color: state.target === "edit" ? "#141416" : "white",
-                    transform: [{ rotate: "10.2deg" }],
-                  }}
-                >
-                  {gt`Slide here to edit text`}
-                </Text>
-                <Text
-                  style={{
-                    position: "absolute",
-                    top: stageHeight * 0.692 - 10,
-                    alignSelf: "center",
-                    fontSize: 15.5,
-                    fontWeight: "600",
-                    color: "#141416",
-                  }}
-                >
-                  {state.target === "insert"
-                    ? gt`Release to insert`
-                    : gt({ context: "voice input mode" })`Voice`}
-                </Text>
-                <View
-                  style={{
-                    position: "absolute",
-                    bottom: 0,
-                    height: insets.bottom,
-                    left: 0,
-                    right: 0,
-                    backgroundColor: state.target === "insert" ? "#C5C5C5" : "#595959",
-                  }}
-                />
-              </Animated.View>
-            )}
-          </Animated.View>
+          <View pointerEvents="none" style={[styles.stage, { justifyContent: "center" }]}>
+            <Text accessibilityRole="alert" style={styles.toast}>
+              {hud.toast ?? gt`Converting to text...`}
+            </Text>
+          </View>
         </OverlayPortal>
       ) : null}
     </>
   );
 }
 
-function useTargetScale(active: boolean, reduced: boolean, size = 1.065) {
-  const scale = active ? size : 1;
-  return useAnimatedStyle(() => ({
-    transform: [{ scale: reduced ? scale : withSpring(scale, SPRING) }],
-  }));
-}
-
-function InlineSonar() {
-  const reduced = useReducedMotion();
-  const first = useSharedValue(0);
-  const second = useSharedValue(0);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- animate sonar only while inline recording is mounted and stop both native animations on unmount
-  useEffect(() => {
-    if (!reduced) {
-      first.value = withRepeat(withTiming(1, { duration: 1400 }), -1, false);
-      second.value = withDelay(700, withRepeat(withTiming(1, { duration: 1400 }), -1, false));
-    }
-    return () => {
-      cancelAnimation(first);
-      cancelAnimation(second);
-    };
-  }, [first, second, reduced]);
-  const firstStyle = useAnimatedStyle(() => ({
-    opacity: (1 - first.value) * 0.5,
-    transform: [{ scale: 1 + first.value * 0.9 }],
-  }));
-  const secondStyle = useAnimatedStyle(() => ({
-    opacity: (1 - second.value) * 0.5,
-    transform: [{ scale: 1 + second.value * 0.9 }],
-  }));
-  return (
-    <View pointerEvents="none" style={{ position: "absolute", inset: 0 }}>
-      <Animated.View
-        style={[
-          {
-            position: "absolute",
-            inset: 0,
-            borderRadius: 16,
-            borderWidth: 1.5,
-            borderColor: "#07c160",
-          },
-          firstStyle,
-        ]}
-      />
-      <Animated.View
-        style={[
-          {
-            position: "absolute",
-            inset: 0,
-            borderRadius: 16,
-            borderWidth: 1.5,
-            borderColor: "#07c160",
-          },
-          secondStyle,
-        ]}
-      />
-    </View>
-  );
-}
+const styles = StyleSheet.create({
+  mic: { width: 36, height: 36, alignItems: "center", justifyContent: "center" },
+  stage: { position: "absolute", inset: 0, alignItems: "center", overflow: "hidden" },
+  mask: { position: "absolute", inset: 0, backgroundColor: "rgba(0,0,0,0.78)" },
+  bubble: {
+    position: "absolute",
+    borderRadius: 17,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  tail: { position: "absolute", width: 13, height: 13, borderRadius: 2, bottom: -5 },
+  wave: { position: "absolute", flexDirection: "row", gap: 1.35, alignItems: "center" },
+  bar: { width: 1.8, height: 32, borderRadius: 1, backgroundColor: "#2B5B1E" },
+  spinner: {
+    position: "absolute",
+    height: 25,
+    width: 25,
+    borderRadius: 13,
+    borderWidth: 1.6,
+    borderColor: "rgba(43,91,30,0.2)",
+    borderTopColor: "#2B5B1E",
+    borderLeftColor: "#2B5B1E",
+  },
+  transcript: { position: "absolute", top: 15, left: 18 },
+  text: { fontSize: 17, lineHeight: 24, color: "#141416" },
+  cursor: { color: "#07C160" },
+  countdown: {
+    position: "absolute",
+    bottom: 5,
+    fontSize: 12,
+    fontVariant: ["tabular-nums"],
+    color: "#173412",
+  },
+  mirror: { transform: [{ scaleX: -1 }] },
+  wingButton: {
+    position: "absolute",
+    width: "45%",
+    top: "30%",
+    height: "26%",
+    justifyContent: "center",
+    alignItems: "center",
+    paddingHorizontal: 9,
+  },
+  hint: { position: "absolute", bottom: "95%" },
+  hintText: { fontSize: 13, color: "rgba(240,240,242,0.75)" },
+  label: { fontSize: 15.5, fontWeight: "600", textAlign: "center" },
+  domeButton: {
+    position: "absolute",
+    top: "64%",
+    bottom: 0,
+    width: "100%",
+    paddingTop: 19,
+    alignItems: "center",
+  },
+  toast: {
+    color: "white",
+    fontSize: 13,
+    maxWidth: "86%",
+    borderRadius: 24,
+    overflow: "hidden",
+    backgroundColor: "rgba(46,50,48,0.94)",
+    paddingVertical: 12,
+    paddingHorizontal: 20,
+    textAlign: "center",
+  },
+});
