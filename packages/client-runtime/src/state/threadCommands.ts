@@ -453,7 +453,19 @@ export function createThreadEnvironmentAtoms<R, E>(
       label: "environment-data:commands:thread:interrupt-turn",
       execute: interruptTurn,
       scheduler,
-      concurrency,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) =>
+          JSON.stringify([
+            "interrupt",
+            environmentId,
+            input.threadId,
+            input.runId,
+            input.turnId,
+            input.subagentId,
+            input.commandId,
+          ]),
+      },
     }),
     respondToApproval: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:respond-to-approval",

@@ -278,6 +278,47 @@ describe("history loading", () => {
 });
 
 describe("interrupt turn", () => {
+  it.effect("dispatches Stop before a same-thread send finishes and coalesces repeat taps", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness();
+      const send = yield* Effect.forkChild(
+        harness.commands.startTurn.run(harness.registry, {
+          environmentId: ENVIRONMENT_ID,
+          input: {
+            threadId: THREAD_ID,
+            message: {
+              messageId: MessageId.make("pending"),
+              role: "user",
+              text: "pending",
+              attachments: [],
+            },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            dispatchMode: "start",
+          },
+        }),
+      );
+      const pending = yield* Queue.take(harness.requests);
+      expect(pending.command.type).toBe("message.dispatch");
+      const interrupt = harness.commands.interruptTurn.run(harness.registry, {
+        environmentId: ENVIRONMENT_ID,
+        input: { threadId: THREAD_ID, runId: RunId.make("active") },
+      });
+      const first = yield* Effect.forkChild(interrupt, { startImmediately: true });
+      const repeat = yield* Effect.forkChild(interrupt, { startImmediately: true });
+      const stop = yield* Queue.take(harness.requests);
+      expect(stop.command).toMatchObject({
+        type: "run.interrupt",
+        threadId: THREAD_ID,
+        runId: "active",
+      });
+      yield* Deferred.succeed(stop.reply, { sequence: 1 });
+      yield* Fiber.joinAll([first, repeat]);
+      expect(yield* Queue.size(harness.requests)).toBe(0);
+      yield* Deferred.succeed(pending.reply, { sequence: 2 });
+      yield* Fiber.join(send);
+    }),
+  );
   // A stale cached item has nothing left to interrupt, so the server can reject Stop.
   it.effect("reconciles pending work when the server rejects the interrupt", () =>
     Effect.gen(function* () {

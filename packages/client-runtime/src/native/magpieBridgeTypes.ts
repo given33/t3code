@@ -40,6 +40,7 @@ export interface MagpieBridgeDownloadRequest extends MagpieSessionHandle {
   readonly url: string;
   readonly headers?: Readonly<Record<string, string>>;
   readonly suggestedFilename?: string;
+  readonly cacheKey?: string;
 }
 export interface MagpieBridgeDownloadResponse extends MagpieSessionHandle {
   readonly requestId: string;
@@ -92,6 +93,12 @@ export interface MagpieBridgeEvents {
   readonly dictationEvent: MagpieBridgeDictationEvent;
 }
 export interface MagpieOmniBridge {
+  setVoiceOverlayVisible?(visible: boolean): Promise<void>;
+  getCachedMedia?(request: MagpieSessionHandle & { readonly cacheKey: string }): Promise<{
+    readonly fileUri: string;
+    readonly mimeType?: string;
+    readonly byteLength: number;
+  } | null>;
   prepareWebSurface(request: {
     readonly hostId: string;
     readonly generation: number;
