@@ -33,6 +33,8 @@ import {
   type PullRequestFilterMenu,
 } from "./PullRequestListFilters";
 import { SavedViewsMenu } from "../layout/workspace/SavedViewsMenu";
+import { resolveDefaultMagpieProjectScope } from "../layout/workspace/magpieDefaultProjectScope";
+import { useMagpieEmbed } from "../threads/MagpieEmbedContext";
 import { pullRequestViewMatches } from "./pullRequestSavedViews";
 import { usePullRequestList } from "./usePullRequestList";
 import { usePullRequestListControls } from "./usePullRequestListControls";
@@ -151,10 +153,36 @@ export function PullRequestsScreen(
     selectDetail({ name: "PullRequest", params });
   };
   const allProjects = useProjects();
+  const embed = useMagpieEmbed();
+  const defaultProject = useMemo(
+    () =>
+      resolveDefaultMagpieProjectScope(allProjects, {
+        embeddedMode: embed.embeddedMode,
+        environmentId,
+        preferredEnvironmentId: embed.environmentId,
+        canUseEnvironment: (id) => configs.get(id)?.environment.capabilities.pullRequests === true,
+      }),
+    [allProjects, configs, embed.embeddedMode, embed.environmentId, environmentId],
+  );
   const savedControls = listControls.controlsFor(environmentId);
-  const controls = useMemo(
+  const baseControls = useMemo(
     () => withoutScratchProjectScope(savedControls, allProjects),
     [allProjects, savedControls],
+  );
+  const implicitProject =
+    !listControls.hasExplicitProjectScope(environmentId) && !baseControls.projectId
+      ? defaultProject
+      : null;
+  const controls = useMemo(
+    () =>
+      implicitProject === null
+        ? baseControls
+        : {
+            ...baseControls,
+            projectId: implicitProject.projectId,
+            projectEnvironmentId: implicitProject.environmentId,
+          },
+    [baseControls, implicitProject],
   );
   const targets = useMemo(
     () =>
@@ -246,6 +274,7 @@ export function PullRequestsScreen(
     servesPullRequests: (id) => configs.get(id)?.environment.capabilities.pullRequests === true,
   });
   const filters = usePullRequestListFilters({
+    defaultProject,
     environments: environments.map((item) => ({
       id: String(item.environmentId),
       label: item.environmentLabel,
@@ -264,7 +293,26 @@ export function PullRequestsScreen(
         next.filters,
         reset,
       );
-      listControls.setControls(environmentId, { ...next, filters: update.filters });
+      const updated = { ...next, filters: update.filters };
+      if (reset) {
+        listControls.setControls(environmentId, updated, { explicitProjectScope: false });
+      } else if (
+        next.projectId !== controls.projectId ||
+        next.projectEnvironmentId !== controls.projectEnvironmentId
+      ) {
+        listControls.setControls(environmentId, updated, { explicitProjectScope: true });
+      } else {
+        listControls.setControls(
+          environmentId,
+          implicitProject === null
+            ? updated
+            : {
+                ...updated,
+                projectId: undefined,
+                projectEnvironmentId: undefined,
+              },
+        );
+      }
       if (update.query !== typedQuery)
         workspace.dispatch({ type: "query", tab: "pullRequests", query: update.query });
       void listRef.current?.scrollToOffset({

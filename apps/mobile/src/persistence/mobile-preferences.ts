@@ -71,6 +71,7 @@ export type ThreadListFilters = typeof ThreadListFilters.Type;
 const PullRequestListPreferences = Schema.Struct({
   environmentId: Schema.NullOr(Schema.String),
   controls: Schema.Record(Schema.String, PullRequestListControls),
+  explicitProjectScopes: Schema.optional(Schema.Record(Schema.String, Schema.Boolean)),
 });
 export type PullRequestListPreferences = typeof PullRequestListPreferences.Type;
 

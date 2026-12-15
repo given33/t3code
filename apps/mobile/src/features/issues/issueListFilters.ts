@@ -14,3 +14,22 @@ export const issueProjectFilterAtom = Atom.make<IssueProjectFilter | null>(null)
   Atom.keepAlive,
   Atom.withLabel("mobile:issues:project-filter"),
 );
+
+export const issueProjectFilterTouchedAtom = Atom.make(false).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("mobile:issues:project-filter-touched"),
+);
+
+export function issueProjectSelection(
+  savedProject: IssueProjectFilter | null,
+  projectTouched: boolean,
+  defaultProject: IssueProjectFilter | null,
+) {
+  const project = projectTouched ? savedProject : (savedProject ?? defaultProject);
+  return {
+    project,
+    customized:
+      project?.environmentId !== defaultProject?.environmentId ||
+      project?.projectId !== defaultProject?.projectId,
+  };
+}

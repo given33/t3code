@@ -49,6 +49,8 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { useWorkspaceState } from "../../state/workspace";
 import { useProjectsInSidebarOrder } from "../home/projects-in-sidebar-order";
 import { ListFilterMenu } from "../layout/workspace/ListFilterMenu";
+import { resolveDefaultMagpieProjectScope } from "../layout/workspace/magpieDefaultProjectScope";
+import { useMagpieEmbed } from "../threads/MagpieEmbedContext";
 import { useSearchScrollRestoration } from "../layout/workspace/useSearchScrollRestoration";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import {
@@ -58,7 +60,13 @@ import {
 import { isSelectedIssueRow, issueParamsKey } from "./issueParams";
 import { IssueListRow } from "./IssueListRow";
 import type { PullRequestFilterMenu } from "../pull-requests/PullRequestListFilters";
-import { issueListFiltersAtom, issueProjectFilterAtom, issueSearchQuery } from "./issueListFilters";
+import {
+  issueListFiltersAtom,
+  issueProjectFilterAtom,
+  issueProjectFilterTouchedAtom,
+  issueProjectSelection,
+  issueSearchQuery,
+} from "./issueListFilters";
 import { issueViewMatches, type IssueSavedViewScope } from "./issueSavedViews";
 import { SavedViewsMenu } from "../layout/workspace/SavedViewsMenu";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
@@ -143,7 +151,19 @@ export function IssuesScreen(
   const query = tab.searchMode === "resting" ? "" : debouncedQuery;
   const [state, setState] = useState<IssueListState>("open");
   const [involvement, setInvolvement] = useState<IssueInvolvement>("all");
-  const [project, setProject] = useAtom(issueProjectFilterAtom);
+  const embed = useMagpieEmbed();
+  const defaultProject = resolveDefaultMagpieProjectScope(projects, {
+    embeddedMode: embed.embeddedMode,
+    preferredEnvironmentId: embed.environmentId,
+    canUseEnvironment: (id) => configs.get(id)?.environment.capabilities.issues === true,
+  });
+  const [savedProject, setSavedProject] = useAtom(issueProjectFilterAtom);
+  const [projectTouched, setProjectTouched] = useAtom(issueProjectFilterTouchedAtom);
+  const { project, customized: projectCustomized } = issueProjectSelection(
+    savedProject,
+    projectTouched,
+    defaultProject,
+  );
   const navigation = useNavigation();
   const [{ labels, assignee }, setFilters] = useAtom(issueListFiltersAtom);
   const { themeAppearance } = useAppearancePreferences();
@@ -189,7 +209,7 @@ export function IssuesScreen(
     return () => {
       activeListKey.current = null;
     };
-  }, [listKey]);
+  }, [listKey, activeListKey]);
   const loadPage = useAtomCommand(issueEnvironment.listPage, { reportFailure: false });
   const readPage = async (environmentId: EnvironmentId, cursors: IssueListCursors) => {
     const result = await loadPage({ environmentId, input: { ...listInput, cursors } });
@@ -298,7 +318,7 @@ export function IssuesScreen(
   const customized =
     state !== "open" ||
     involvement !== "all" ||
-    project !== null ||
+    projectCustomized ||
     sort !== "updated" ||
     labels.length > 0 ||
     assignee !== null;
@@ -321,14 +341,11 @@ export function IssuesScreen(
     }),
   ];
   const selectProjectChoice = (value: string) => {
-    if (value === "all") {
-      setProject(null);
-    } else {
-      const chosen = orderedProjects.find(
-        (candidate) => issueProjectChoiceKey(candidate.environmentId, candidate.id) === value,
-      );
-      setProject(chosen ? { environmentId: chosen.environmentId, projectId: chosen.id } : null);
-    }
+    const chosen = orderedProjects.find(
+      (candidate) => issueProjectChoiceKey(candidate.environmentId, candidate.id) === value,
+    );
+    setProjectTouched(true);
+    setSavedProject(chosen ? { environmentId: chosen.environmentId, projectId: chosen.id } : null);
   };
   // The Android header's filter button opens every filter, as the pull request list's does.
   const headerMenu: PullRequestFilterMenu | null =
@@ -385,7 +402,8 @@ export function IssuesScreen(
             if (field === "reset") {
               setState("open");
               setInvolvement("all");
-              setProject(null);
+              setProjectTouched(false);
+              setSavedProject(null);
               setSort("updated");
               setFilters({ labels: [], assignee: null });
             }
@@ -474,7 +492,8 @@ export function IssuesScreen(
                 onApply={(view) => {
                   setState(view.state);
                   setInvolvement(view.involvement);
-                  setProject(
+                  setProjectTouched(true);
+                  setSavedProject(
                     view.projectId !== undefined && view.projectEnvironmentId !== undefined
                       ? { environmentId: view.projectEnvironmentId, projectId: view.projectId }
                       : null,

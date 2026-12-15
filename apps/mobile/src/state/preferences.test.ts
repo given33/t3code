@@ -27,7 +27,9 @@ vi.mock("../lib/runtime", async () => {
 
 import { createMobilePreferencesState } from "./preferences";
 import { useAtomCommand } from "./use-atom-command";
+import { MobileDatabase } from "../persistence/mobile-database";
 import * as MobilePreferences from "../persistence/mobile-preferences";
+import { MobileSecureStorage } from "../persistence/mobile-secure-storage";
 
 function makePreferencesState(
   service: Omit<MobilePreferences.MobilePreferencesStore["Service"], "update"> &
@@ -53,6 +55,33 @@ function makePreferencesState(
 }
 
 describe("mobile preferences state", () => {
+  it.effect("loads PR controls from before and after explicit project scopes were added", () =>
+    Effect.gen(function* () {
+      const legacy = {
+        environmentId: null,
+        controls: { "": { state: "closed", involvement: "all", filters: {}, sort: "oldest" } },
+      };
+      for (const pullRequestListFilters of [
+        legacy,
+        { ...legacy, explicitProjectScopes: { "": true } },
+      ]) {
+        const storage = Layer.merge(
+          Layer.mock(MobileDatabase, {
+            loadPreferencesJson: Effect.succeedSome({
+              payload: JSON.stringify({ pullRequestListFilters }),
+              updatedAt: 1,
+            }),
+          }),
+          Layer.mock(MobileSecureStorage, { getItem: () => Effect.succeed(null) }),
+        );
+        const loaded = yield* MobilePreferences.MobilePreferencesStore.use(
+          (store) => store.load,
+        ).pipe(Effect.provide(MobilePreferences.layer.pipe(Layer.provide(storage))));
+        expect(loaded.pullRequestListFilters).toEqual(pullRequestListFilters);
+      }
+    }),
+  );
+
   it.effect("keeps both favorites when the React command sends updates before a render", () =>
     Effect.gen(function* () {
       let persisted: MobilePreferences.Preferences = { modelFavorites: [] };

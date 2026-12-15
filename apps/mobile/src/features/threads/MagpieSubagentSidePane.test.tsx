@@ -4,6 +4,12 @@ import { describe, expect, it, vi } from "vite-plus/test";
 const motion = vi.hoisted(() => ({
   handlers: {} as Record<string, (...args: unknown[]) => unknown>,
 }));
+type MockViewProps = {
+  children?: ReactNode;
+  testID?: string;
+  style?: object;
+  panEnabled?: boolean;
+};
 vi.mock("./MagpiePanelIcon", () => ({ MagpiePanelIcon: () => null }));
 vi.mock("./thread-inspector-navigation", async () => ({
   ThreadInspectorNavigationContext: (await import("react")).createContext(null),
@@ -21,8 +27,10 @@ vi.mock("react-native", () => ({
       setValue() {}
       stopAnimation() {}
     },
-    View: ({ children, testID }: { children: ReactNode; testID?: string }) => (
-      <div data-testid={testID}>{children}</div>
+    View: ({ children, testID, panEnabled }: MockViewProps) => (
+      <div data-testid={testID} data-pan={panEnabled}>
+        {children}
+      </div>
     ),
     timing: () => ({
       start: (callback?: (state: { finished: boolean }) => void) => callback?.({ finished: true }),
@@ -34,34 +42,33 @@ vi.mock("react-native", () => ({
   PanResponder: {
     create: (handlers: typeof motion.handlers) => {
       motion.handlers = handlers;
-      return { panHandlers: {} };
+      return { panHandlers: { panEnabled: true } };
     },
   },
-  View: ({
-    children,
-    style,
-    testID,
-  }: {
-    children?: ReactNode;
-    style?: object;
-    testID?: string;
-  }) => (
-    <div style={style} data-testid={testID}>
+  View: ({ children, style, testID, panEnabled }: MockViewProps) => (
+    <div style={style} data-testid={testID} data-pan={panEnabled}>
       {children}
     </div>
   ),
   Pressable: ({
     children,
+    testID,
     accessibilityLabel,
     onPress,
     disabled,
   }: {
     children?: ReactNode;
+    testID?: string;
     accessibilityLabel: string;
     onPress: () => void;
     disabled?: boolean;
   }) => (
-    <button aria-label={accessibilityLabel} onClick={onPress} disabled={disabled}>
+    <button
+      data-testid={testID}
+      aria-label={accessibilityLabel}
+      onClick={onPress}
+      disabled={disabled}
+    >
       {children}
     </button>
   ),
@@ -133,6 +140,17 @@ describe("Magpie subagent side pane", () => {
       act(() => root.render(<MagpieSubagentSidePane {...props} />));
       expect((container.firstElementChild as HTMLElement).style.bottom).toBe("0px");
       const body = container.querySelector<HTMLElement>('[data-testid="magpie-subagent-body"]')!;
+      expect(body.closest("[data-pan]")).toBeNull();
+      expect(
+        container.querySelector('[data-testid="magpie-subagent-panel"]')!.hasAttribute("data-pan"),
+      ).toBe(false);
+      expect(
+        Array.from(
+          container.querySelectorAll<HTMLElement>('[data-pan="true"]'),
+          (view) => view.dataset.testid,
+        ),
+      ).toEqual(["magpie-subagent-toolbar", "magpie-subagent-edge-handle"]);
+      expect(motion.handlers.onStartShouldSetPanResponder).toBeUndefined();
       expect(body.style.flex).toBe("1 1 0%");
       expect(body.style.minHeight).toBe("0px");
       expect(body.style.opacity).toBe("");
@@ -141,7 +159,13 @@ describe("Magpie subagent side pane", () => {
         "false",
       );
       const press = (label: string) =>
-        act(() => container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click());
+        act(() =>
+          container
+            .querySelector<HTMLButtonElement>(
+              `[data-testid="magpie-subagent-panel"] [aria-label="${label}"]`,
+            )!
+            .click(),
+        );
       press("Next subagent");
       expect(onSelect).toHaveBeenLastCalledWith("child-b");
       act(() => root.render(<MagpieSubagentSidePane {...props} childThreadId="child-b" />));
@@ -221,7 +245,9 @@ it.each(["backdrop", "gesture"])("closes the native pane through %s", (source) =
       act(() => motion.handlers.onPanResponderRelease?.({}, { dx: 120, dy: 2, vx: 0.8 }));
     else
       act(() =>
-        container.querySelector<HTMLButtonElement>('[aria-label="Close subagent"]')!.click(),
+        container
+          .querySelector<HTMLButtonElement>('[data-testid="magpie-subagent-backdrop"]')!
+          .click(),
       );
     expect(onClose).toHaveBeenCalledOnce();
   } finally {

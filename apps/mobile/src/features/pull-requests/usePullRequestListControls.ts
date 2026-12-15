@@ -6,7 +6,10 @@ import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/prefer
 import { useAtomCommand } from "../../state/use-atom-command";
 import { DEFAULT_PR_LIST_CONTROLS, type PullRequestListControls } from "./pullRequestList";
 import type { PullRequestSavedView } from "../../persistence/mobile-preferences";
-import { pullRequestSavedViewPreferences } from "./pullRequestSavedViews";
+import {
+  pullRequestSavedViewPreferences,
+  withPullRequestListControls,
+} from "./pullRequestSavedViews";
 
 export function usePullRequestListControls() {
   const preferences = useAtomValue(mobilePreferencesAtom);
@@ -17,27 +20,32 @@ export function usePullRequestListControls() {
   const environmentId = saved?.environmentId ?? null;
   const controlsFor = (environment: string | null) =>
     saved?.controls[environment ?? ""] ?? DEFAULT_PR_LIST_CONTROLS;
+  const hasExplicitProjectScope = (environment: string | null) =>
+    saved?.explicitProjectScopes?.[environment ?? ""] === true;
   const setEnvironmentId = (next: string | null) => {
     void savePreferences({
       transform: (current) => ({
         pullRequestListFilters: {
+          ...current.pullRequestListFilters,
           controls: current.pullRequestListFilters?.controls ?? {},
           environmentId: next,
         },
       }),
     });
   };
-  const setControls = (environment: string | null, controls: PullRequestListControls) => {
+  const setControls = (
+    environment: string | null,
+    controls: PullRequestListControls,
+    options?: { readonly explicitProjectScope?: boolean },
+  ) => {
     void savePreferences({
       transform: (current) => ({
-        pullRequestListFilters: {
-          environmentId: current.pullRequestListFilters?.environmentId ?? null,
-          controls: withEnvironmentControls(
-            current.pullRequestListFilters?.controls,
-            environment ?? "",
-            controls,
-          ),
-        },
+        pullRequestListFilters: withPullRequestListControls(
+          current.pullRequestListFilters,
+          environment,
+          controls,
+          options?.explicitProjectScope,
+        ),
       }),
     });
   };
@@ -47,13 +55,12 @@ export function usePullRequestListControls() {
     });
     if (result._tag === "Failure") throw squashAtomCommandFailure(result);
   };
-  return { environmentId, controlsFor, setEnvironmentId, setControls, applyView } as const;
-}
-
-function withEnvironmentControls(
-  saved: Readonly<Record<string, PullRequestListControls>> | undefined,
-  environment: string,
-  controls: PullRequestListControls,
-): Record<string, PullRequestListControls> {
-  return { ...saved, [environment]: controls };
+  return {
+    environmentId,
+    controlsFor,
+    hasExplicitProjectScope,
+    setEnvironmentId,
+    setControls,
+    applyView,
+  } as const;
 }

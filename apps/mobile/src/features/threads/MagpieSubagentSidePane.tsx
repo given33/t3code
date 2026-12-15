@@ -151,7 +151,6 @@ export function MagpieSubagentSidePane(props: {
         testID="magpie-subagent-panel"
         accessibilityViewIsModal
         onAccessibilityEscape={close}
-        {...pan.panHandlers}
         className="border-l border-border"
         style={{
           position: "absolute",
@@ -167,6 +166,7 @@ export function MagpieSubagentSidePane(props: {
       >
         <View
           testID="magpie-subagent-toolbar"
+          {...pan.panHandlers}
           className="flex-row items-center border-b border-border px-2"
           style={{
             paddingTop: insets.top,
@@ -225,6 +225,18 @@ export function MagpieSubagentSidePane(props: {
           </Pressable>
           {button(gt`Close subagent`, "sidebar.right", close)}
         </View>
+        <View
+          testID="magpie-subagent-edge-handle"
+          {...pan.panHandlers}
+          style={{
+            position: "absolute",
+            left: -6,
+            top: MAGPIE_THREAD_HEADER_HEIGHT + insets.top,
+            bottom: 0,
+            width: 14,
+            zIndex: 2,
+          }}
+        />
         <View
           testID="magpie-subagent-body"
           className="flex-1"

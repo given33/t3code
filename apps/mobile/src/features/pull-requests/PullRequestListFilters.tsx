@@ -78,6 +78,7 @@ export interface PullRequestFilterMenu {
 export function usePullRequestListFilters(props: {
   readonly environments: readonly { id: string; label: string }[];
   readonly environmentId: string | null;
+  readonly defaultProject: { readonly environmentId: string; readonly projectId: string } | null;
   readonly onEnvironmentChange: (id: string | null) => void;
   readonly value: PullRequestListControls;
   /** Typed authors the menu cannot show still apply, so Reset stays available to clear them. */
@@ -203,7 +204,12 @@ export function usePullRequestListFilters(props: {
     Number(Boolean(value.filters.draft)) +
     Number(Boolean(value.filters.review)) +
     Number(Boolean(value.filters.checks)) +
-    Number(Boolean(value.projectId));
+    Number(
+      props.defaultProject === null
+        ? Boolean(value.projectId)
+        : value.projectId !== props.defaultProject.projectId ||
+            value.projectEnvironmentId !== props.defaultProject.environmentId,
+    );
   const more: MenuProps["actions"] = [
     {
       id: "drafts",
