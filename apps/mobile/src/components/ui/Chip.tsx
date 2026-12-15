@@ -25,9 +25,15 @@ export function Chip(props: {
   readonly disabled?: boolean;
 }) {
   const small = props.size === "small";
+  const hasLabel = props.label.length > 0;
+  const iconOnly = !hasLabel && !props.trailingIcon;
   const layout = cn(
-    "flex-row items-center gap-1.5 rounded-2xl px-3",
-    small ? "py-1" : "min-h-8 py-1.5",
+    "flex-row items-center rounded-2xl",
+    iconOnly
+      ? small
+        ? "min-h-6 min-w-6 justify-center px-1.5 py-1"
+        : "h-8 w-8 justify-center"
+      : ["gap-1.5 px-3", small ? "py-1" : "min-h-8 py-1.5"],
   );
   const iconColor = props.selected ? "accent-primary-foreground" : "accent-icon-muted";
   const content = (
@@ -35,18 +41,20 @@ export function Chip(props: {
       {props.icon ? (
         <SymbolView name={props.icon} size={15} tintColorClassName={iconColor} />
       ) : null}
-      <AppText
-        textRole={small ? "caption" : "footnote"}
-        numberOfLines={small ? undefined : 1}
-        className={cn(
-          "shrink",
-          !small && "max-w-[180px]",
-          !small && "font-t3-medium",
-          props.selected ? "text-primary-foreground" : "text-foreground-muted",
-        )}
-      >
-        {props.label}
-      </AppText>
+      {iconOnly ? null : (
+        <AppText
+          textRole={small ? "caption" : "footnote"}
+          numberOfLines={small ? undefined : 1}
+          className={cn(
+            "shrink",
+            !small && "max-w-[180px]",
+            !small && "font-t3-medium",
+            props.selected ? "text-primary-foreground" : "text-foreground-muted",
+          )}
+        >
+          {props.label}
+        </AppText>
+      )}
       {props.trailingIcon ? (
         <SymbolView name={props.trailingIcon} size={11} tintColorClassName={iconColor} />
       ) : null}

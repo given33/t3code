@@ -67,13 +67,19 @@ vi.mock("react-native", () => ({
   Pressable: ({
     onPress,
     accessibilityLabel,
+    accessibilityState,
     children,
   }: {
     onPress: () => void;
     accessibilityLabel: string;
+    accessibilityState?: { selected?: boolean };
     children: ReactNode;
   }) => (
-    <button aria-label={accessibilityLabel} onClick={onPress}>
+    <button
+      aria-label={accessibilityLabel}
+      aria-pressed={accessibilityState?.selected}
+      onClick={onPress}
+    >
       {children}
     </button>
   ),
@@ -148,7 +154,9 @@ vi.mock("../../settings/appearance/useScaledTextRole", () => ({
   useScaledTextRole: () => ({ fontSize: 14, lineHeight: 20 }),
 }));
 vi.mock("../../home/swipe-row-activation", () => ({ useSwipeRowDormant: () => false }));
-vi.mock("../../../components/ui/AppSymbol", () => ({ SymbolView: () => <i /> }));
+vi.mock("../../../components/ui/AppSymbol", () => ({
+  SymbolView: ({ name }: { name: string }) => <i data-icon={name} />,
+}));
 vi.mock("../../../state/thread-pr-presentation", () => ({}));
 vi.mock("../../../state/queries", () => ({}));
 vi.mock("../../../state/thread-order", () => ({}));
@@ -186,27 +194,20 @@ vi.mock("./ListFilterMenu", () => ({ ListFilterMenu: () => null }));
 vi.mock("../../settings/appearance/AppearancePreferencesProvider", () => ({
   useAppearancePreferences: () => ({ themeAppearance: "light" }),
 }));
-vi.mock("../../../components/ui/Chip", () => ({
-  Chip: ({
-    onPress,
-    accessibilityLabel,
-    selected,
-    icon,
-    glass,
+vi.mock("uniwind", () => ({ withUniwind: (component: unknown) => component }));
+vi.mock("expo-glass-effect", () => ({
+  GlassView: ({
+    children,
+    className,
+    colorScheme,
   }: {
-    onPress: () => void;
-    accessibilityLabel: string;
-    selected?: boolean;
-    icon: string;
-    glass: boolean;
+    children: ReactNode;
+    className: string;
+    colorScheme: string;
   }) => (
-    <button
-      aria-label={accessibilityLabel}
-      aria-pressed={selected}
-      data-glass={glass}
-      data-icon={icon}
-      onClick={onPress}
-    />
+    <div data-glass={colorScheme} className={className}>
+      {children}
+    </div>
   ),
 }));
 vi.mock("../../../components/ui/GlassSurface", () => ({
@@ -486,7 +487,14 @@ describe("official workspace drawer", () => {
     const search = container.querySelector<HTMLButtonElement>(
       '[aria-label="Select threads"] + [aria-label="Search"]',
     )!;
-    expect(search.dataset).toMatchObject({ glass: "true", icon: "magnifyingglass" });
+    const glass = search.querySelector('[data-glass="light"]')!;
+    expect(glass.querySelector("span")).toBeNull();
+    expect(glass.querySelector('[data-icon="magnifyingglass"]:only-child')).not.toBeNull();
+    expect([...glass.classList]).toEqual(
+      expect.arrayContaining(["h-8", "w-8", "items-center", "justify-center", "rounded-2xl"]),
+    );
+    expect(glass.className).not.toMatch(/\b(?:gap|px)-/);
+    expect(search.previousElementSibling?.textContent).toBe("Select");
     act(() => search.click());
     expect(search.getAttribute("aria-pressed")).toBe("true");
     const input = container.querySelector("input")!;

@@ -1,10 +1,41 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
   resolveThreadFeedDisclosureMode,
+  resolveThreadFeedKeyboardStart,
   resolveThreadFeedReflowAnchor,
   resolveThreadFeedSubmissionAnchor,
   shouldScrollThreadFeedOnInput,
 } from "./thread-feed-scroll-position";
+
+describe("resolveThreadFeedKeyboardStart", () => {
+  const initial = { opening: false, visible: false, armed: false, startRequested: false };
+
+  it("remembers a keyboard start before focus and requests only the first available frame", () => {
+    const start = resolveThreadFeedKeyboardStart({ ...initial, event: "start" });
+    expect(start).toEqual({ opening: true, timing: "none" });
+    const focused = { ...initial, opening: start.opening, armed: true };
+    expect(resolveThreadFeedKeyboardStart({ ...focused, event: "focus" }).timing).toBe(
+      "next-frame",
+    );
+    for (const event of ["focus", "start"] as const) {
+      expect(
+        resolveThreadFeedKeyboardStart({ ...focused, event, startRequested: true }).timing,
+      ).toBe("none");
+    }
+  });
+
+  it("waits for start when focus arrives first and scrolls immediately if already visible", () => {
+    const focused = { ...initial, armed: true, event: "focus" } as const;
+    expect(resolveThreadFeedKeyboardStart(focused).timing).toBe("none");
+    expect(resolveThreadFeedKeyboardStart({ ...focused, event: "start" }).timing).toBe(
+      "next-frame",
+    );
+    expect(resolveThreadFeedKeyboardStart({ ...focused, visible: true }).timing).toBe("immediate");
+    expect(
+      resolveThreadFeedKeyboardStart({ ...focused, opening: true, visible: true }).timing,
+    ).toBe("immediate");
+  });
+});
 
 describe("shouldScrollThreadFeedOnInput", () => {
   const lifted = { isAtEnd: true, isFollowingEnd: true, distanceFromEnd: 2 };

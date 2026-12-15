@@ -6,6 +6,19 @@ type ThreadFeedEndState = Pick<
   "isAtEnd" | "isFollowingEnd" | "distanceFromEnd"
 >;
 
+export function resolveThreadFeedKeyboardStart(input: {
+  readonly event: "focus" | "start";
+  readonly opening: boolean;
+  readonly visible: boolean;
+  readonly armed: boolean;
+  readonly startRequested: boolean;
+}) {
+  const opening = input.event === "start" || input.opening;
+  if (!input.armed || input.startRequested) return { opening, timing: "none" } as const;
+  if (input.event === "focus" && input.visible) return { opening, timing: "immediate" } as const;
+  return { opening, timing: opening ? "next-frame" : "none" } as const;
+}
+
 export function shouldScrollThreadFeedOnInput(
   state: ThreadFeedEndState,
   reason: "keyboard-start" | "keyboard-end" | "edit",

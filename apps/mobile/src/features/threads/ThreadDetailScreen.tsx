@@ -250,6 +250,7 @@ import { ThreadSideChatsRow } from "./ThreadSideChatsRow";
 import { ReadAloudBar } from "../read-aloud/ReadAloudBar";
 import type { ThreadContentPresentation } from "./threadContentPresentation";
 import {
+  resolveThreadFeedKeyboardStart,
   resolveThreadFeedSubmissionAnchor,
   shouldScrollThreadFeedOnInput,
 } from "./thread-feed-scroll-position";
@@ -1329,14 +1330,18 @@ function ThreadDetailBody(
     !isProviderSubagent &&
     !sidebarSearchActive;
   const returnToEndOnInputRef = useRef(false);
-  const inputScrollFrameRef = useRef<number | null>(null);
+  const keyboardOpeningRef = useRef(false);
+  const inputScrollStartRef = useRef<number | "sent" | null>(null);
+  const clearInputScrollStart = useCallback(() => {
+    if (typeof inputScrollStartRef.current === "number") {
+      cancelAnimationFrame(inputScrollStartRef.current);
+    }
+    inputScrollStartRef.current = null;
+  }, []);
   const cancelInputScroll = useCallback(() => {
     returnToEndOnInputRef.current = false;
-    if (inputScrollFrameRef.current !== null) {
-      cancelAnimationFrame(inputScrollFrameRef.current);
-      inputScrollFrameRef.current = null;
-    }
-  }, []);
+    clearInputScrollStart();
+  }, [clearInputScrollStart]);
   useFocusEffect(
     useCallback(() => {
       if (canReturnToEndOnInput) return cancelInputScroll;
@@ -1351,6 +1356,39 @@ function ThreadDetailBody(
     },
     [reduceMotion],
   );
+  const handleInputKeyboard = useCallback(
+    (phase: "focus" | "start" | "end" | "hide") => {
+      const armed = ownedInputFocusedRef.current && returnToEndOnInputRef.current;
+      if (phase === "end" || phase === "hide") {
+        keyboardOpeningRef.current = false;
+        if (phase === "end" && armed) {
+          cancelInputScroll();
+          scrollForInput("keyboard-end");
+        } else {
+          clearInputScrollStart();
+        }
+        return;
+      }
+      const { opening, timing } = resolveThreadFeedKeyboardStart({
+        event: phase,
+        opening: keyboardOpeningRef.current,
+        visible: phase === "focus" && KeyboardController.isVisible(),
+        armed,
+        startRequested: inputScrollStartRef.current !== null,
+      });
+      keyboardOpeningRef.current = opening;
+      if (timing === "immediate") {
+        inputScrollStartRef.current = "sent";
+        scrollForInput("keyboard-start");
+      } else if (timing === "next-frame") {
+        inputScrollStartRef.current = requestAnimationFrame(() => {
+          inputScrollStartRef.current = "sent";
+          if (returnToEndOnInputRef.current) scrollForInput("keyboard-start");
+        });
+      }
+    },
+    [cancelInputScroll, clearInputScrollStart, scrollForInput],
+  );
   const handleOwnedInputFocusChange = (focused: boolean) => {
     ownedInputFocusedRef.current = focused;
     setComposerFocused(focused);
@@ -1362,32 +1400,17 @@ function ThreadDetailBody(
     setKeyboardStateSuspect(false);
     if (!canReturnToEndOnInput) return;
     returnToEndOnInputRef.current = true;
-    if (KeyboardController.isVisible()) scrollForInput("keyboard-start");
+    handleInputKeyboard("focus");
   };
-  const handleInputKeyboard = useCallback(
-    (phase: "start" | "end") => {
-      if (!ownedInputFocusedRef.current || !returnToEndOnInputRef.current) return;
-      if (phase === "end") {
-        cancelInputScroll();
-        scrollForInput("keyboard-end");
-      } else if (inputScrollFrameRef.current === null) {
-        inputScrollFrameRef.current = requestAnimationFrame(() => {
-          inputScrollFrameRef.current = null;
-          if (returnToEndOnInputRef.current) scrollForInput("keyboard-start");
-        });
-      }
-    },
-    [cancelInputScroll, scrollForInput],
-  );
   useKeyboardHandler(
     {
       onStart: (event) => {
         "worklet";
-        if (event.height > 0) runOnJS(handleInputKeyboard)("start");
+        runOnJS(handleInputKeyboard)(event.height > 0 ? "start" : "hide");
       },
       onEnd: (event) => {
         "worklet";
-        if (event.height > 0) runOnJS(handleInputKeyboard)("end");
+        runOnJS(handleInputKeyboard)(event.height > 0 ? "end" : "hide");
       },
     },
     [handleInputKeyboard],
