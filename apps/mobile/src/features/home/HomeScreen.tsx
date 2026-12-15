@@ -344,6 +344,14 @@ export function HomeScreen(props: HomeScreenProps) {
   const onFabScroll = useFabScroll();
   const listRef = useRef<LegendListRef>(null);
   const searchMode = threadsTab?.searchMode;
+  const searchActive = searchMode !== undefined && searchMode !== "resting";
+  const onPressSearch =
+    drawer && workspace
+      ? () => {
+          if (searchActive) workspace.cancelSearch("threads");
+          else workspace.dispatch({ type: "search", tab: "threads" });
+        }
+      : undefined;
   const restoredOffset = threadsTab?.scrollOffset;
   useSearchScrollRestoration(searchMode, () => {
     if (restoredOffset === undefined) return;
@@ -892,7 +900,7 @@ export function HomeScreen(props: HomeScreenProps) {
     return (
       <View className={containerClassName}>
         <ScreenContent surface={sidebarSurface ? "drawer" : "screen"}>
-          {drawer && props.environments.length > 1 ? (
+          {drawer && (workspace || props.environments.length > 1) ? (
             <View>
               <ThreadListFilters
                 gutter={0}
@@ -902,6 +910,8 @@ export function HomeScreen(props: HomeScreenProps) {
                 selectedProjectKey={null}
                 onEnvironmentChange={props.onEnvironmentChange}
                 onProjectChange={props.onProjectChange}
+                onPressSearch={onPressSearch}
+                searchActive={searchActive}
               />
             </View>
           ) : null}
@@ -950,12 +960,12 @@ export function HomeScreen(props: HomeScreenProps) {
     );
   }
 
-  const listHeader = Platform.OS === "ios" ? undefined : <HomeTopContentSpacer />;
+  const listHeader = Platform.OS === "ios" || drawer ? undefined : <HomeTopContentSpacer />;
 
   const v2ListHeader = (
     <>
       {listHeader}
-      {Platform.OS === "ios" && workspace ? (
+      {(Platform.OS === "ios" || drawer) && workspace ? (
         <ThreadListFilters
           gutter={sidebarSurface ? 8 : 0}
           environments={props.environments}
@@ -974,6 +984,8 @@ export function HomeScreen(props: HomeScreenProps) {
           selectedProjectKey={props.selectedProjectKey}
           onEnvironmentChange={props.onEnvironmentChange}
           onProjectChange={props.onProjectChange}
+          onPressSearch={onPressSearch}
+          searchActive={searchActive}
           selectionActive={selectionMode}
           onToggleSelectionMode={
             visibleThreads.length > 0 || selectionMode

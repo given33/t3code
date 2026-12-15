@@ -320,6 +320,7 @@ import {
 } from "@t3tools/client-runtime/state/threads";
 import type { ThreadContentPresentation } from "./threadContentPresentation";
 import {
+  resolveThreadFeedDisclosureMode,
   resolveThreadFeedReflowAnchor,
   resolveThreadWorkGroupInitialScroll,
   type ThreadFeedReflowAnchor,
@@ -512,6 +513,7 @@ export interface ThreadFeedProps {
   readonly usesAutomaticContentInsets?: boolean;
   readonly onHeaderMaterialVisibilityChange?: (visible: boolean) => void;
   readonly onIsAtEndChange?: (isAtEnd: boolean) => void;
+  readonly onUserScrollBeginDrag?: () => void;
   readonly skills?: ReadonlyArray<SelectableMarkdownSkill>;
   readonly onUseArtifactTemplate?: (template: CodexArtifactTemplate) => void;
   readonly onCiteAssistantText?: (citation: AssistantCitation) => void;
@@ -2241,10 +2243,10 @@ function renderFeedEntry(
     readonly renderMarkdownImage: MarkdownImageRenderer;
     readonly renderViewedImage: MarkdownImageRenderer;
     readonly renderReasoning: (text: string, sourceId?: MessageId) => ReactNode;
-    readonly iconSubtleColor: string | import("react-native").ColorValue;
+    readonly iconSubtleColor: ColorValue;
     readonly replyActionSize: { readonly button: number; readonly icon: number };
     readonly screenColor: string;
-    readonly userBubbleColor: string | import("react-native").ColorValue;
+    readonly userBubbleColor: ColorValue;
     readonly markdownStyles: MarkdownStyleSets;
     readonly reviewCommentColors: ReviewCommentColors;
     readonly reviewCommentBubbleWidth: number;
@@ -3381,6 +3383,7 @@ function useThreadFeedPresentation(
 }
 
 type DisclosureLayout = {
+  mode: ReturnType<typeof resolveThreadFeedDisclosureMode>;
   /** Each row's top relative to the anchor row's top, before the toggle. */
   positions: ReadonlyMap<string, number>;
   anchorIndex: number;
@@ -3435,7 +3438,7 @@ function DisclosureRow(props: {
     const state = layout.list.getState();
     const position = state.positionAtIndex(props.index);
     if (position === undefined) return 0;
-    if (state.isFollowingEnd || state.isAtEnd) {
+    if (layout.mode !== "scroll-to-end" && (state.isFollowingEnd || state.isAtEnd)) {
       const end = feedContentEnd(state);
       return end === undefined ? 0 : previous - layout.anchorToEnd - (position - end);
     }
@@ -3550,7 +3553,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const disclosureMotionRef = useRef<DisclosureLayout | null>(null);
   const disclosureMotionTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const disclosureSettleFrameRef = useRef<number | null>(null);
-  const disclosureSettleSecondFrameRef = useRef<number | null>(null);
+  const disclosureScrollTargetRef = useRef<LegendListRef | null>(null);
   const reflowAnchorRef = useRef<
     (ThreadFeedReflowAnchor & { readonly rowTopOffset: number }) | null
   >(null);
@@ -4727,32 +4730,42 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     }
   }
 
+  const cancelDisclosureFrame = useCallback(() => {
+    if (disclosureSettleFrameRef.current !== null) {
+      cancelAnimationFrame(disclosureSettleFrameRef.current);
+      disclosureSettleFrameRef.current = null;
+    }
+  }, []);
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears copy feedback, pending copy fetches, disclosure animation timers, and disclosure and reflow frames on unmount
   useEffect(
     () => () => {
       workRowCopyRef.current?.cancel();
       if (copyFeedbackTimeoutRef.current) clearTimeout(copyFeedbackTimeoutRef.current);
       if (disclosureMotionTimer.current !== null) clearTimeout(disclosureMotionTimer.current);
-      if (disclosureSettleFrameRef.current !== null) {
-        cancelAnimationFrame(disclosureSettleFrameRef.current);
-      }
-      if (disclosureSettleSecondFrameRef.current !== null) {
-        cancelAnimationFrame(disclosureSettleSecondFrameRef.current);
-      }
+      cancelDisclosureFrame();
+      disclosureScrollTargetRef.current = null;
       if (reflowFrameRef.current !== null) cancelAnimationFrame(reflowFrameRef.current);
     },
-    [],
+    [cancelDisclosureFrame],
   );
 
+  const clearDisclosureMotion = () => {
+    cancelDisclosureFrame();
+    disclosureScrollTargetRef.current = null;
+    if (disclosureMotionTimer.current !== null) clearTimeout(disclosureMotionTimer.current);
+    disclosureMotionTimer.current = null;
+    disclosureMotionRef.current = null;
+    setDisclosureLayout(null);
+  };
+
   const settleDisclosureAfterLayout = () => {
-    if (disclosureSettleFrameRef.current !== null) {
-      cancelAnimationFrame(disclosureSettleFrameRef.current);
-    }
-    if (disclosureSettleSecondFrameRef.current !== null) {
-      cancelAnimationFrame(disclosureSettleSecondFrameRef.current);
-    }
+    cancelDisclosureFrame();
     disclosureSettleFrameRef.current = requestAnimationFrame(() => {
-      disclosureSettleSecondFrameRef.current = requestAnimationFrame(() => {
+      disclosureSettleFrameRef.current = requestAnimationFrame(() => {
+        disclosureSettleFrameRef.current = null;
+        const target = disclosureScrollTargetRef.current;
+        disclosureScrollTargetRef.current = null;
         const motion = disclosureMotionRef.current;
         if (motion && !motion.playing) {
           const playing = { ...motion, playing: true };
@@ -4767,72 +4780,79 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             DISCLOSURE_DETAIL_DELAY_MS + DISCLOSURE_DETAIL_FADE_MS + 16,
           );
         }
-        disclosureSettleFrameRef.current = null;
-        disclosureSettleSecondFrameRef.current = null;
+        if (target && target === listRef.current) {
+          void target.scrollToEnd({ animated: !reduceMotion });
+        }
       });
     });
   };
 
   const preserveDisclosurePosition = (
     anchorKey: string,
-    options?: { readonly animateSiblings?: boolean; readonly pauseLiveFollow?: boolean },
+    options: { readonly expanding: boolean } | { readonly animateSiblings: false },
   ) => {
     const list = listRef.current;
-    const working = props.activeWorkStartedAt !== null || props.runlessWorkActive === true;
-    if (list && (options?.pauseLiveFollow || !(working && list.getState().isFollowingEnd))) {
+    if (!list) return;
+    const state = list.getState();
+    const anchorIndex = state.indexByKey(anchorKey);
+    const mode =
+      "expanding" in options
+        ? resolveThreadFeedDisclosureMode({
+            state,
+            expanding: options.expanding,
+            anchorIndex,
+            latestRunId: props.latestRun?.runId,
+            rows: groupedFeed,
+          })
+        : (props.activeWorkStartedAt !== null || props.runlessWorkActive) && state.isFollowingEnd
+          ? "keep-end"
+          : "anchor-row";
+    if (mode === "anchor-row") {
       list.cancelScroll();
       list.anchorVisibleContent({ key: anchorKey });
     }
-    if (options?.animateSiblings === false) {
-      if (disclosureMotionTimer.current !== null) clearTimeout(disclosureMotionTimer.current);
-      if (disclosureSettleFrameRef.current !== null)
-        cancelAnimationFrame(disclosureSettleFrameRef.current);
-      if (disclosureSettleSecondFrameRef.current !== null)
-        cancelAnimationFrame(disclosureSettleSecondFrameRef.current);
-      disclosureMotionTimer.current = null;
-      disclosureSettleFrameRef.current = null;
-      disclosureSettleSecondFrameRef.current = null;
-      disclosureMotionRef.current = null;
-      setDisclosureLayout(null);
-      return;
-    }
-    if (list && !reduceMotion) {
-      const state = list.getState();
-      const anchorIndex = state.indexByKey(anchorKey);
-      if (anchorIndex !== undefined) {
-        const anchor = state.positionAtIndex(anchorIndex);
-        const anchorTop = state.elementAtIndex(anchorIndex)?.getBoundingClientRect().top;
-        const positions = new Map<string, number>();
-        for (let i = state.startBuffered; i <= state.endBuffered; i++) {
-          const item = groupedFeed[i];
-          if (!item) continue;
-          const displayed =
-            disclosureMotionRef.current &&
-            state.elementAtIndex(i)?.firstElementChild?.getBoundingClientRect().top;
-          positions.set(
-            item.id,
-            displayed != null && anchorTop !== undefined
-              ? displayed - anchorTop
-              : state.positionAtIndex(i) - anchor,
-          );
-        }
-        const motion = {
-          positions,
-          anchorIndex,
-          anchorToEnd: (feedContentEnd(state) ?? anchor) - anchor,
-          list,
-          playing: false,
-        };
-        if (disclosureMotionTimer.current !== null) clearTimeout(disclosureMotionTimer.current);
-        disclosureMotionRef.current = motion;
-        setDisclosureLayout(motion);
-        settleDisclosureAfterLayout();
+    if ("animateSiblings" in options || reduceMotion || anchorIndex === undefined) {
+      clearDisclosureMotion();
+    } else {
+      const anchor = state.positionAtIndex(anchorIndex);
+      const anchorTop = state.elementAtIndex(anchorIndex)?.getBoundingClientRect().top;
+      const positions = new Map<string, number>();
+      for (let index = state.startBuffered; index <= state.endBuffered; index++) {
+        const item = groupedFeed[index];
+        if (!item) continue;
+        const displayed =
+          disclosureMotionRef.current &&
+          state.elementAtIndex(index)?.firstElementChild?.getBoundingClientRect().top;
+        positions.set(
+          item.id,
+          displayed != null && anchorTop !== undefined
+            ? displayed - anchorTop
+            : state.positionAtIndex(index) - anchor,
+        );
       }
+      const motion: DisclosureLayout = {
+        mode,
+        positions,
+        anchorIndex,
+        anchorToEnd: (feedContentEnd(state) ?? anchor) - anchor,
+        list,
+        playing: false,
+      };
+      if (disclosureMotionTimer.current !== null) clearTimeout(disclosureMotionTimer.current);
+      disclosureMotionRef.current = motion;
+      setDisclosureLayout(motion);
     }
+    disclosureScrollTargetRef.current = mode === "scroll-to-end" ? list : null;
+    if (disclosureMotionRef.current || disclosureScrollTargetRef.current)
+      settleDisclosureAfterLayout();
   };
 
   const handleItemSizeChanged = (info: { readonly itemKey: string; readonly size: number }) => {
-    if (disclosureMotionRef.current && !disclosureMotionRef.current.playing) {
+    if (
+      disclosureMotionRef.current &&
+      !disclosureMotionRef.current.playing &&
+      !disclosureScrollTargetRef.current
+    ) {
       settleDisclosureAfterLayout();
     }
     const reflowAnchor = reflowAnchorRef.current;
@@ -4905,7 +4925,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   };
 
   const onToggleWorkGroup = (groupId: string, anchorKey: string) => {
-    preserveDisclosurePosition(anchorKey, { pauseLiveFollow: true });
+    preserveDisclosurePosition(anchorKey, { expanding: !expandedWorkGroups[groupId] });
     setInteractionState((current) => ({
       ...current,
       expandedWorkGroups: {
@@ -4930,7 +4950,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   };
 
   const onToggleToolRow = (rowId: string, anchorKey: string, groupId?: string) => {
-    preserveDisclosurePosition(anchorKey, { pauseLiveFollow: true });
+    preserveDisclosurePosition(anchorKey, { expanding: !expandedWorkRows[rowId] });
     toggleWorkRow(rowId, groupId);
   };
 
@@ -4950,7 +4970,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   };
 
   const onToggleTurnFold = (runId: RunId) => {
-    preserveDisclosurePosition(`run-fold:${runId}`);
+    preserveDisclosurePosition(`run-fold:${runId}`, { expanding: !expandedTurnIds.has(runId) });
     setInteractionState((current) => {
       const next = new Set(current.expandedTurnIds);
       if (next.has(runId)) {
@@ -5265,7 +5285,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
                 : `message:${entry.message.role}`;
             }}
             getFixedItemSize={getFixedItemSize}
-            drawDistance={500}
+            drawDistance={900}
             {...(retainedMediaRowId ? { alwaysRender: { keys: [retainedMediaRowId] } } : {})}
             keyboardShouldPersistTaps="always"
             keyboardDismissMode="none"
@@ -5306,6 +5326,8 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             onItemSizeChanged={handleItemSizeChanged}
             onScroll={handleScroll}
             onScrollBeginDrag={() => {
+              props.onUserScrollBeginDrag?.();
+              if (disclosureScrollTargetRef.current) clearDisclosureMotion();
               isDraggingRef.current = true;
               reflowAnchorRef.current = null;
               markReadAloudUserScroll();

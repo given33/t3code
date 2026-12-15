@@ -1,4 +1,43 @@
 import type { LegendListRef } from "@legendapp/list/react-native";
+import type { ThreadFeedRow } from "./pending-thread-feed";
+
+type ThreadFeedEndState = Pick<
+  ReturnType<LegendListRef["getState"]>,
+  "isAtEnd" | "isFollowingEnd" | "distanceFromEnd"
+>;
+
+export function shouldScrollThreadFeedOnInput(
+  state: ThreadFeedEndState,
+  reason: "keyboard-start" | "keyboard-end" | "edit",
+) {
+  const awayFromEnd = state.distanceFromEnd > 2;
+  if (reason === "keyboard-start") return !state.isAtEnd || awayFromEnd;
+  if (reason === "keyboard-end") return awayFromEnd;
+  return awayFromEnd && !state.isAtEnd && !state.isFollowingEnd;
+}
+
+export function resolveThreadFeedDisclosureMode(input: {
+  readonly state: Pick<ThreadFeedEndState, "isAtEnd" | "isFollowingEnd">;
+  readonly expanding: boolean;
+  readonly anchorIndex: number | undefined;
+  readonly latestRunId: string | undefined;
+  readonly rows: ReadonlyArray<
+    | { readonly type: "message"; readonly message: { readonly role: string } }
+    | { readonly type: Exclude<ThreadFeedRow["type"], "message">; readonly runId?: string | null }
+  >;
+}) {
+  if (input.state.isAtEnd || input.state.isFollowingEnd) return "keep-end";
+  const { anchorIndex, rows } = input;
+  if (!input.expanding || anchorIndex === undefined) return "anchor-row";
+  const row = rows[anchorIndex];
+  if (!row || row.type === "message") return "anchor-row";
+  if (row.runId != null && row.runId === input.latestRunId) return "scroll-to-end";
+  const lastTurn = rows.findLastIndex(
+    (entry) =>
+      entry.type === "run-fold" || (entry.type === "message" && entry.message.role === "user"),
+  );
+  return lastTurn >= 0 && anchorIndex >= lastTurn ? "scroll-to-end" : "anchor-row";
+}
 
 export interface ThreadWorkGroupScrollPosition {
   readonly rowId: string;

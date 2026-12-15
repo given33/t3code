@@ -127,6 +127,7 @@ import {
 import {
   KeyboardController,
   KeyboardStickyView,
+  useKeyboardHandler,
   useKeyboardState,
   useReanimatedKeyboardAnimation,
 } from "react-native-keyboard-controller";
@@ -135,6 +136,7 @@ import Animated, {
   FadeInDown,
   FadeOut,
   ReduceMotion,
+  runOnJS,
   useAnimatedReaction,
   useAnimatedStyle,
   useDerivedValue,
@@ -247,7 +249,10 @@ import { ThreadGuestShareBar } from "./ThreadGuestShareBar";
 import { ThreadSideChatsRow } from "./ThreadSideChatsRow";
 import { ReadAloudBar } from "../read-aloud/ReadAloudBar";
 import type { ThreadContentPresentation } from "./threadContentPresentation";
-import { resolveThreadFeedSubmissionAnchor } from "./thread-feed-scroll-position";
+import {
+  resolveThreadFeedSubmissionAnchor,
+  shouldScrollThreadFeedOnInput,
+} from "./thread-feed-scroll-position";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { useGlobalVoiceInput } from "../voice-input/VoiceInputProvider";
 import type { OrchestrationV2ProviderSession } from "@t3tools/contracts";
@@ -559,15 +564,6 @@ function ThreadDetailBody(
     }
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Any keyboard visibility or height report clears the suspect flag set when the app resumed.
   }, [isKeyboardVisible, liveKeyboardHeight]);
-  const handleOwnedInputFocusChange = (focused: boolean) => {
-    ownedInputFocusedRef.current = focused;
-    setComposerFocused(focused);
-    if (focused) {
-      if (deviceType === "duo-folded" || deviceType === "duo-unfolded")
-        setComposerOwnsKeyboard(true);
-      setKeyboardStateSuspect(false);
-    }
-  };
   const windowHeight = useWindowDimensions().height;
   const embed = useMagpieEmbed();
   const canvas = useMagpieCanvasColor();
@@ -1326,6 +1322,86 @@ function ThreadDetailBody(
   const composerPopoverHeight = useSharedValue(0);
   const { freeze, scrollMessageToEnd } = useKeyboardScrollToEnd({ listRef });
   const reduceMotion = useReducedMotion();
+  const canReturnToEndOnInput =
+    !props.draftMode &&
+    contentPresentationKind === "ready" &&
+    !externalOverlayOpen &&
+    !isProviderSubagent &&
+    !sidebarSearchActive;
+  const returnToEndOnInputRef = useRef(false);
+  const inputScrollFrameRef = useRef<number | null>(null);
+  const cancelInputScroll = useCallback(() => {
+    returnToEndOnInputRef.current = false;
+    if (inputScrollFrameRef.current !== null) {
+      cancelAnimationFrame(inputScrollFrameRef.current);
+      inputScrollFrameRef.current = null;
+    }
+  }, []);
+  useFocusEffect(
+    useCallback(() => {
+      if (canReturnToEndOnInput) return cancelInputScroll;
+    }, [canReturnToEndOnInput, cancelInputScroll]),
+  );
+  const scrollForInput = useCallback(
+    (reason: "keyboard-start" | "keyboard-end" | "edit") => {
+      const list = listRef.current;
+      if (list && shouldScrollThreadFeedOnInput(list.getState(), reason)) {
+        void list.scrollToEnd({ animated: !reduceMotion });
+      }
+    },
+    [reduceMotion],
+  );
+  const handleOwnedInputFocusChange = (focused: boolean) => {
+    ownedInputFocusedRef.current = focused;
+    setComposerFocused(focused);
+    if (!focused) {
+      cancelInputScroll();
+      return;
+    }
+    if (deviceType === "duo-folded" || deviceType === "duo-unfolded") setComposerOwnsKeyboard(true);
+    setKeyboardStateSuspect(false);
+    if (!canReturnToEndOnInput) return;
+    returnToEndOnInputRef.current = true;
+    if (KeyboardController.isVisible()) scrollForInput("keyboard-start");
+  };
+  const handleInputKeyboard = useCallback(
+    (phase: "start" | "end") => {
+      if (!ownedInputFocusedRef.current || !returnToEndOnInputRef.current) return;
+      if (phase === "end") {
+        cancelInputScroll();
+        scrollForInput("keyboard-end");
+      } else if (inputScrollFrameRef.current === null) {
+        inputScrollFrameRef.current = requestAnimationFrame(() => {
+          inputScrollFrameRef.current = null;
+          if (returnToEndOnInputRef.current) scrollForInput("keyboard-start");
+        });
+      }
+    },
+    [cancelInputScroll, scrollForInput],
+  );
+  useKeyboardHandler(
+    {
+      onStart: (event) => {
+        "worklet";
+        if (event.height > 0) runOnJS(handleInputKeyboard)("start");
+      },
+      onEnd: (event) => {
+        "worklet";
+        if (event.height > 0) runOnJS(handleInputKeyboard)("end");
+      },
+    },
+    [handleInputKeyboard],
+  );
+  const handleChangeDraftMessage = (next: string) => {
+    if (
+      canReturnToEndOnInput &&
+      ownedInputFocusedRef.current &&
+      next !== getComposerDraftSnapshot(props.composerDraftKey ?? selectedThreadKey).text
+    ) {
+      scrollForInput("edit");
+    }
+    props.onChangeDraftMessage(next);
+  };
   const floatingCoverageTarget = showFloatingStatus ? FLOATING_WORKING_CONTROL_COVERAGE : 0;
   const floatingControlCoverage = useDerivedValue(
     () => withTiming(floatingCoverageTarget, { duration: 180, reduceMotion: ReduceMotion.System }),
@@ -1374,10 +1450,11 @@ function ThreadDetailBody(
     const scope = threadScope.current;
     return () => {
       scope.abort();
+      cancelInputScroll();
       if (composerHeightSettle.current !== null) clearTimeout(composerHeightSettle.current);
       finishThreadMessageJump(selectedThreadKey);
     };
-  }, [selectedThreadKey]);
+  }, [selectedThreadKey, cancelInputScroll]);
   const handleToggleUserInputCollapsed = () => {
     if (activeUserInputRequestId === null) {
       return;
@@ -1774,6 +1851,7 @@ function ThreadDetailBody(
                     activeWorkStartedAt={props.activeWorkStartedAt}
                     runlessWorkActive={props.runlessWorkActive ?? false}
                     listRef={listRef}
+                    onUserScrollBeginDrag={cancelInputScroll}
                     freeze={freeze}
                     anchorMessageId={anchorMessageId}
                     resumePosition={resumePosition}
@@ -2246,7 +2324,7 @@ function ThreadDetailBody(
                               }
                         }
                         bottomInset={composerBottomInset}
-                        onChangeDraftMessage={props.onChangeDraftMessage}
+                        onChangeDraftMessage={handleChangeDraftMessage}
                         onPickDraftMedia={props.onPickDraftMedia}
                         onPickDraftFiles={props.onPickDraftFiles}
                         onNativePasteImages={props.onNativePasteImages}

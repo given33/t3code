@@ -1,5 +1,5 @@
 import { useGT } from "gt-react-native";
-import { Pressable, ScrollView } from "react-native";
+import { Pressable, ScrollView, View } from "react-native";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { Chip } from "../../components/ui/Chip";
 import { ListFilterMenu } from "../layout/workspace/ListFilterMenu";
@@ -19,6 +19,8 @@ export function ThreadListFilters(props: {
   readonly onProjectChange: (projectKey: string | null) => void;
   readonly selectionActive?: boolean;
   readonly onToggleSelectionMode?: () => void;
+  readonly onPressSearch?: () => void;
+  readonly searchActive?: boolean;
   /** List padding the scroller bleeds through so pills start where row content does. */
   readonly gutter: number;
 }) {
@@ -30,12 +32,30 @@ export function ThreadListFilters(props: {
   const selectedProject = props.projects.find(
     (project) => project.key === props.selectedProjectKey,
   );
-  return (
+  const selection = props.onToggleSelectionMode ? (
+    <Chip
+      label={gt({ context: "verb, enters multi-select mode for threads" })`Select`}
+      accessibilityLabel={props.selectionActive ? gt`Cancel selection` : gt`Select threads`}
+      icon="checkmark.circle"
+      selected={props.selectionActive}
+      glass
+      colorScheme={themeAppearance}
+      onPress={props.onToggleSelectionMode}
+    />
+  ) : null;
+  const filters = (
     <ScrollView
       horizontal
       showsHorizontalScrollIndicator={false}
-      style={{ marginHorizontal: -props.gutter, overflow: "visible" }}
-      contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 2, paddingBottom: 10, gap: 8 }}
+      keyboardShouldPersistTaps={props.onPressSearch ? "handled" : undefined}
+      style={
+        props.onPressSearch ? { flex: 1 } : { marginHorizontal: -props.gutter, overflow: "visible" }
+      }
+      contentContainerStyle={
+        props.onPressSearch
+          ? { paddingLeft: 12, gap: 6 }
+          : { paddingHorizontal: 20, paddingTop: 2, paddingBottom: 10, gap: 8 }
+      }
     >
       <ListFilterMenu
         label={selectedEnvironment?.label ?? gt`All environments`}
@@ -107,17 +127,26 @@ export function ThreadListFilters(props: {
           <SymbolView name="xmark.circle.fill" size={18} tintColorClassName="accent-icon-muted" />
         </Pressable>
       ) : null}
-      {props.onToggleSelectionMode ? (
-        <Chip
-          label={gt({ context: "verb, enters multi-select mode for threads" })`Select`}
-          accessibilityLabel={props.selectionActive ? gt`Cancel selection` : gt`Select threads`}
-          icon="checkmark.circle"
-          selected={props.selectionActive}
-          glass
-          colorScheme={themeAppearance}
-          onPress={props.onToggleSelectionMode}
-        />
-      ) : null}
+      {props.onPressSearch ? null : selection}
     </ScrollView>
+  );
+  if (!props.onPressSearch) return filters;
+  return (
+    <View
+      className="flex-row items-center gap-1.5 pr-3 py-2.5"
+      style={{ marginHorizontal: -props.gutter }}
+    >
+      {filters}
+      {selection}
+      <Chip
+        label=""
+        accessibilityLabel={gt`Search`}
+        icon="magnifyingglass"
+        selected={props.searchActive}
+        glass
+        colorScheme={themeAppearance}
+        onPress={props.onPressSearch}
+      />
+    </View>
   );
 }

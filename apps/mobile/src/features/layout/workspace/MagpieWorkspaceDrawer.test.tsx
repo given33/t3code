@@ -1,4 +1,5 @@
 import { ThreadListV2Row } from "../../threads/thread-list-v2-items";
+import { ThreadListFilters } from "../../home/ThreadListFilters";
 import {
   getThreadListV2RowAppearance,
   threadListV2ProviderPlacement,
@@ -62,6 +63,20 @@ vi.mock("@react-navigation/native", async () => {
   };
 });
 vi.mock("react-native", () => ({
+  ScrollView: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  Pressable: ({
+    onPress,
+    accessibilityLabel,
+    children,
+  }: {
+    onPress: () => void;
+    accessibilityLabel: string;
+    children: ReactNode;
+  }) => (
+    <button aria-label={accessibilityLabel} onClick={onPress}>
+      {children}
+    </button>
+  ),
   View: ({ children, className }: { children?: ReactNode; className?: string }) => (
     <div className={className}>{children}</div>
   ),
@@ -167,14 +182,32 @@ vi.mock("expo", () => ({
     return <div data-testid="native-dock" />;
   },
 }));
-vi.mock("../../../components/ui/IconButton", () => ({
-  IconButton: ({
+vi.mock("./ListFilterMenu", () => ({ ListFilterMenu: () => null }));
+vi.mock("../../settings/appearance/AppearancePreferencesProvider", () => ({
+  useAppearancePreferences: () => ({ themeAppearance: "light" }),
+}));
+vi.mock("../../../components/ui/Chip", () => ({
+  Chip: ({
     onPress,
     accessibilityLabel,
+    selected,
+    icon,
+    glass,
   }: {
     onPress: () => void;
     accessibilityLabel: string;
-  }) => <button aria-label={accessibilityLabel} onClick={onPress} />,
+    selected?: boolean;
+    icon: string;
+    glass: boolean;
+  }) => (
+    <button
+      aria-label={accessibilityLabel}
+      aria-pressed={selected}
+      data-glass={glass}
+      data-icon={icon}
+      onClick={onPress}
+    />
+  ),
 }));
 vi.mock("../../../components/ui/GlassSurface", () => ({
   GlassSurface: ({ children }: { children?: ReactNode }) => children,
@@ -260,6 +293,8 @@ vi.mock("./WorkspaceTabsContext", async () => {
             state,
             dispatch: (action: Parameters<typeof workspaceTabsReducer>[1]) =>
               setState((previous) => workspaceTabsReducer(previous, action)),
+            cancelSearch: (tab: keyof typeof state.tabs) =>
+              setState((previous) => workspaceTabsReducer(previous, { type: "cancel", tab })),
             isTabActive: () => true,
             bottomClearance: 0,
             settingsOpen: false,
@@ -310,10 +345,30 @@ function Page(props: { readonly name: "threads" | "pullRequests" | "issues" | "s
   mocks.homeVisible(column?.presented);
   const workspace = useWorkspaceTabs()!;
   const adaptive = useAdaptiveWorkspaceLayout();
+  const searchActive = workspace.state.tabs.threads.searchMode !== "resting";
   return (
     <div>
+      {props.name === "threads" ? (
+        <ThreadListFilters
+          environments={[]}
+          projects={[]}
+          selectedEnvironmentId={null}
+          selectedProjectKey={null}
+          onEnvironmentChange={vi.fn()}
+          onProjectChange={vi.fn()}
+          gutter={0}
+          onToggleSelectionMode={vi.fn()}
+          searchActive={searchActive}
+          onPressSearch={() =>
+            workspace.dispatch({ type: searchActive ? "cancel" : "search", tab: "threads" })
+          }
+        />
+      ) : null}
       {props.name === "settings" ? (
-        <SettingsRow icon={undefined} label="Appearance" target="SettingsAppearance" />
+        <>
+          <SettingsRow icon={undefined} label="Appearance" target="SettingsAppearance" />
+          <SettingsRow icon={undefined} label="Environments" target="SettingsEnvironments" />
+        </>
       ) : null}
       <span>
         {props.name}:{workspace.state.tabs[props.name].query}
@@ -406,7 +461,8 @@ describe("official workspace drawer", () => {
   });
   it("mounts the official workspace and native dock without changing the covered thread header", () => {
     using screen = render();
-    expect(screen.container.textContent).toContain("T3 Code BETA");
+    expect(screen.container.textContent).not.toContain("T3 Code BETA");
+    expect(screen.container.querySelector('[aria-label="Environments"]')).toBeNull();
     expect(screen.container.textContent).toContain("threads:");
     expect(mocks.homeVisible).toHaveBeenCalledWith(true);
     expect(mocks.setOptions).not.toHaveBeenCalled();
@@ -421,6 +477,32 @@ describe("official workspace drawer", () => {
       showsCompose: true,
       tabs: ["threads", "pullRequests", "issues", "settings"],
     });
+  });
+  it("opens thread search beside Select and clears it from either search control", () => {
+    using screen = render();
+    const { container } = screen;
+    expect(container.querySelector("input")).toBeNull();
+    expect(container.querySelectorAll('[aria-label="Search"]')).toHaveLength(1);
+    const search = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Select threads"] + [aria-label="Search"]',
+    )!;
+    expect(search.dataset).toMatchObject({ glass: "true", icon: "magnifyingglass" });
+    act(() => search.click());
+    expect(search.getAttribute("aria-pressed")).toBe("true");
+    const input = container.querySelector("input")!;
+    act(() => {
+      input.value = "build";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(container.textContent).toContain("threads:build");
+    act(() => container.querySelector<HTMLButtonElement>('[aria-label="Cancel"]')!.click());
+    expect(container.querySelector("input")).toBeNull();
+    expect(search.getAttribute("aria-pressed")).toBe("false");
+    act(() => search.click());
+    expect(container.querySelector("input")?.value).toBe("");
+    act(() => search.click());
+    expect(container.querySelector("input")).toBeNull();
+    expect(screen.close).not.toHaveBeenCalled();
   });
   it("switches lists inside the open drawer, searches the selected list, and closes for a selected detail", () => {
     using screen = render();
@@ -459,12 +541,18 @@ describe("official workspace drawer", () => {
     );
     expect(screen.container.textContent).toContain("settings:");
     expect(screen.close).not.toHaveBeenCalled();
+    expect(screen.container.textContent).not.toContain("T3 Code BETA");
+    act(() => screen.container.querySelector<HTMLButtonElement>('[aria-label="Search"]')!.click());
+    expect(screen.container.querySelector("input")).not.toBeNull();
+    act(() => screen.container.querySelector<HTMLButtonElement>('[aria-label="Cancel"]')!.click());
+    expect(screen.container.querySelector("input")).toBeNull();
     act(() => mocks.nativeDock.mock.lastCall![0].onCompose());
     expect(mocks.compose).toHaveBeenCalledOnce();
     expect(screen.close).toHaveBeenCalledOnce();
-    act(() =>
-      screen.container.querySelector<HTMLButtonElement>('[aria-label="Environments"]')!.click(),
-    );
+    const environments = [...screen.container.querySelectorAll("button")].find(
+      (button) => button.textContent === "Environments",
+    )!;
+    act(() => environments.click());
     expect(mocks.navigate).toHaveBeenCalledWith("SettingsEnvironments");
     expect(screen.close).toHaveBeenCalledTimes(2);
   });

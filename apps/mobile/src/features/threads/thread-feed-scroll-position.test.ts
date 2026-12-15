@@ -1,8 +1,85 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  resolveThreadFeedDisclosureMode,
   resolveThreadFeedReflowAnchor,
   resolveThreadFeedSubmissionAnchor,
+  shouldScrollThreadFeedOnInput,
 } from "./thread-feed-scroll-position";
+
+describe("shouldScrollThreadFeedOnInput", () => {
+  const lifted = { isAtEnd: true, isFollowingEnd: true, distanceFromEnd: 2 };
+  const reading = { isAtEnd: false, isFollowingEnd: false, distanceFromEnd: 120 };
+
+  it("leaves a precise native lift alone and repairs an inset missed by the keyboard", () => {
+    const missed = { ...lifted, distanceFromEnd: 300 };
+    for (const reason of ["keyboard-start", "keyboard-end"] as const) {
+      expect(shouldScrollThreadFeedOnInput(lifted, reason)).toBe(false);
+      expect(shouldScrollThreadFeedOnInput(missed, reason)).toBe(true);
+      expect(shouldScrollThreadFeedOnInput(reading, reason)).toBe(true);
+    }
+    const nearEnd = { ...reading, distanceFromEnd: 1 };
+    expect(shouldScrollThreadFeedOnInput(nearEnd, "keyboard-start")).toBe(true);
+    expect(shouldScrollThreadFeedOnInput(nearEnd, "keyboard-end")).toBe(false);
+  });
+
+  it("returns from history on an edit without restarting an ongoing follow", () => {
+    expect(shouldScrollThreadFeedOnInput(reading, "edit")).toBe(true);
+    expect(shouldScrollThreadFeedOnInput({ ...reading, isFollowingEnd: true }, "edit")).toBe(false);
+    expect(shouldScrollThreadFeedOnInput({ ...reading, isAtEnd: true }, "edit")).toBe(false);
+    expect(shouldScrollThreadFeedOnInput({ ...reading, distanceFromEnd: 2 }, "edit")).toBe(false);
+  });
+});
+
+describe("resolveThreadFeedDisclosureMode", () => {
+  const reading = {
+    state: { isAtEnd: false, isFollowingEnd: false },
+    expanding: true,
+    latestRunId: "latest",
+    anchorIndex: 0,
+    rows: [
+      { type: "run-fold", runId: "old" },
+      { type: "work-toggle", runId: "old" },
+      { type: "activity-group", runId: "old" },
+      { type: "message", message: { role: "user" } },
+      { type: "run-fold", runId: "latest" },
+      { type: "work-toggle", runId: "latest" },
+      { type: "activity-group", runId: null },
+      { type: "message", message: { role: "assistant" } },
+    ],
+  } as const;
+
+  it("keeps the end through both expansion and collapse, including a completed turn", () => {
+    for (const expanding of [true, false]) {
+      for (const state of [
+        { isAtEnd: true, isFollowingEnd: false },
+        { isAtEnd: false, isFollowingEnd: true },
+      ]) {
+        expect(resolveThreadFeedDisclosureMode({ ...reading, expanding, state })).toBe("keep-end");
+      }
+    }
+  });
+
+  it("returns only for expansion of the latest fold, work group or runless detail", () => {
+    for (const anchorIndex of [4, 5, 6]) {
+      const input = { ...reading, anchorIndex };
+      expect(resolveThreadFeedDisclosureMode(input)).toBe("scroll-to-end");
+      expect(resolveThreadFeedDisclosureMode({ ...input, expanding: false })).toBe("anchor-row");
+    }
+    expect(
+      resolveThreadFeedDisclosureMode({ ...reading, anchorIndex: 4, latestRunId: undefined }),
+    ).toBe("scroll-to-end");
+  });
+
+  it("recognizes a live run across a steer and leaves older or missing rows in place", () => {
+    const rows = [...reading.rows, { type: "message", message: { role: "user" } }] as const;
+    expect(resolveThreadFeedDisclosureMode({ ...reading, rows, anchorIndex: 5 })).toBe(
+      "scroll-to-end",
+    );
+    for (const anchorIndex of [0, 1, 2, undefined]) {
+      expect(resolveThreadFeedDisclosureMode({ ...reading, anchorIndex })).toBe("anchor-row");
+    }
+  });
+});
 
 describe("resolveThreadFeedSubmissionAnchor", () => {
   it("anchors the first user message in a thread", () => {

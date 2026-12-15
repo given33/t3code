@@ -1,8 +1,7 @@
 import { useMagpieEmbed } from "../../threads/MagpieEmbedContext";
 import { MagpieWorkspaceDrawerContext } from "./MagpieWorkspaceDrawerScope";
-import { IconButton } from "../../../components/ui/IconButton";
+import { SymbolView } from "../../../components/ui/AppSymbol";
 import { GlassSurface } from "../../../components/ui/GlassSurface";
-import { TextInput } from "react-native";
 import { WorkspaceNoTabs } from "./WorkspaceNoTabs";
 import { isSharedSlotTab } from "./navigation-tab-order";
 import { SharedSlotTitle } from "./SharedSlotTitle";
@@ -14,7 +13,7 @@ import { Toolbar } from "../../../components/ui/Toolbar";
 import { useNavigation } from "@react-navigation/native";
 import { useGT, useMessages } from "gt-react-native";
 import { use } from "react";
-import { View, useWindowDimensions } from "react-native";
+import { Pressable, TextInput, View, useWindowDimensions } from "react-native";
 import { useKeyboardState } from "react-native-keyboard-controller";
 import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -66,9 +65,8 @@ function WorkspaceRootTitle(props: {
   const gt = useGT();
   const m = useMessages();
   const { state, settingsOpen } = useWorkspaceTabs()!;
-  const drawer = use(MagpieWorkspaceDrawerContext);
   const headerItemsWidth = use(HeaderItemsWidthContext);
-  const maxWidth = Math.max(0, props.columnWidth - (drawer ? 64 : (headerItemsWidth ?? 160)));
+  const maxWidth = Math.max(0, props.columnWidth - (headerItemsWidth ?? 160));
   const enabled = useEnabledNavigationTabs();
   const tabTitle = settingsOpen
     ? gt`Settings`
@@ -117,7 +115,7 @@ function WorkspaceRootContent() {
     (layout.usesSplitView ||
       deviceType === "pad" ||
       (nativeMetrics !== null && nativeMetrics.verticalBarEdge !== "none"));
-  const width = drawer ? Math.min(windowWidth * 0.86, 356) : (columnMetrics?.width ?? windowWidth);
+  const width = columnMetrics?.width ?? windowWidth;
   const insets = useSafeAreaInsets();
   const keyboardHeight = useKeyboardState((keyboard) => keyboard.height);
   const workspace = useWorkspaceTabs()!;
@@ -130,13 +128,18 @@ function WorkspaceRootContent() {
     <WorkspaceRootTitle
       columnWidth={width}
       onOpenEnvironments={() => {
-        if (drawer || embed.embeddedMode === "magpie-omni")
-          navigation.navigate("SettingsEnvironments");
+        if (embed.embeddedMode === "magpie-omni") navigation.navigate("SettingsEnvironments");
         else openSettings(navigation, "SettingsEnvironments");
       }}
     />
   );
-  const tab = state.tabs[settingsOpen ? "settings" : state.selectedTab];
+  const searchTab = settingsOpen ? "settings" : state.selectedTab;
+  const tab = state.tabs[searchTab];
+  const searchActive = tab.searchMode !== "resting";
+  const showDrawerSearch =
+    drawer &&
+    workspaceUsesColumns(state.selectedTab, settingsOpen) &&
+    (searchTab !== "threads" || searchActive);
   const bottomClearance = drawer
     ? workspaceDockBottomClearance({ bottomInset: 0, keyboardHeight })
     : layout.variant === "medium" && !workspaceUsesColumns(state.selectedTab)
@@ -202,39 +205,39 @@ function WorkspaceRootContent() {
             }}
           />
         ) : null}
-        {drawer ? (
-          <View className="px-3 pt-3 pb-2 gap-2">
-            <View className="flex-row items-center justify-between">
-              {renderHeaderTitle()}
-              <GlassSurface style={{ borderRadius: 24 }}>
-                <IconButton
-                  icon="magnifyingglass"
-                  accessibilityLabel={gt`Search`}
-                  onPress={() =>
-                    controls.dispatch({
-                      type: "search",
-                      tab: settingsOpen ? "settings" : state.selectedTab,
-                    })
-                  }
-                />
-              </GlassSurface>
-            </View>
-            {tab.searchMode !== "resting" ? (
+        {showDrawerSearch ? (
+          <View className="px-3 pt-2.5 pb-1 flex-row items-center justify-end gap-2">
+            {searchActive ? (
               <TextInput
+                key={searchTab}
                 autoFocus
                 accessibilityLabel={gt`Search`}
                 placeholder={gt`Search`}
                 value={tab.query}
                 onChangeText={(query) =>
-                  controls.dispatch({
-                    type: "query",
-                    tab: settingsOpen ? "settings" : state.selectedTab,
-                    query,
-                  })
+                  controls.dispatch({ type: "query", tab: searchTab, query })
                 }
-                className="rounded-xl bg-secondary px-3 py-2 text-foreground"
+                className="flex-1 rounded-xl bg-secondary px-3 py-2 text-foreground"
               />
             ) : null}
+            <GlassSurface style={{ borderRadius: 16 }}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={searchActive ? gt`Cancel` : gt`Search`}
+                hitSlop={6}
+                className="size-8 items-center justify-center"
+                onPress={() => {
+                  if (searchActive) controls.cancelSearch(searchTab);
+                  else controls.dispatch({ type: "search", tab: searchTab });
+                }}
+              >
+                <SymbolView
+                  name={searchActive ? "xmark" : "magnifyingglass"}
+                  size={16}
+                  tintColorClassName="accent-foreground"
+                />
+              </Pressable>
+            </GlassSurface>
           </View>
         ) : null}
         <SafeAreaInsetsContext
