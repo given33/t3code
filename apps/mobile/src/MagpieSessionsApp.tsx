@@ -2,8 +2,11 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { RegistryContext } from "@effect/atom-react";
 import { Atom, AsyncResult } from "effect/reactivity";
 import * as Option from "effect/Option";
-import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections";
-import { installThreadPrefetch, ThreadPrefetchContext } from "./features/threads/threadPrefetch";
+import {
+  installThreadPrefetch,
+  liveEnvironmentIdsKey,
+  ThreadPrefetchContext,
+} from "./features/threads/threadPrefetch";
 import {
   createPathConfigForStaticNavigation,
   createStaticNavigation,
@@ -187,9 +190,9 @@ function buildInitialMagpieState(
   );
 }
 const liveEnvironments = Atom.make((get) =>
-  enabledEnvironmentIds(get(environmentCatalog.catalogValueAtom))
-    .filter((id) => get(environmentShell.statusAtom(id)) === "live")
-    .join(","),
+  liveEnvironmentIdsKey(get(environmentCatalog.catalogValueAtom), (id) =>
+    get(environmentShell.statusAtom(id)),
+  ),
 );
 
 function installSessionPrefetch({ registry }: ReturnType<typeof makeSession>) {

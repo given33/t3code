@@ -1,7 +1,21 @@
-import { ProviderInstanceId, RunId, ThreadId } from "@t3tools/contracts";
-import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it } from "@effect/vitest";
+import { PrimaryConnectionTarget } from "@t3tools/client-runtime/connection";
+import type { EnvironmentCatalogState } from "@t3tools/client-runtime/state/connections";
+import type { EnvironmentShellStatus } from "@t3tools/client-runtime/state/shell";
+import { EnvironmentId, ProviderInstanceId, RunId, ThreadId } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
+import { afterEach, vi } from "vite-plus/test";
 import { makeThreadShellFixture } from "../../test-fixtures";
-import { installThreadPrefetch, prefetchBudget, selectThreadsToPrefetch } from "./threadPrefetch";
+import {
+  installThreadPrefetch,
+  liveEnvironmentIdsKey,
+  prefetchBudget,
+  selectThreadsToPrefetch,
+} from "./threadPrefetch";
 
 const now = Date.parse("2026-01-02T00:00:00Z");
 const recent = Array.from({ length: 10 }, (_, index) =>
@@ -26,6 +40,62 @@ describe("thread prefetch", () => {
   afterEach(() => {
     vi.useRealTimers();
   });
+
+  it.effect("keeps the catalog stream alive across shell activation and re-registration", () =>
+    Effect.gen(function* () {
+      const empty: EnvironmentCatalogState = { isReady: false, entries: new Map() };
+      const entries = yield* SubscriptionRef.make(empty.entries);
+      const catalogAtom = Atom.make(
+        SubscriptionRef.changes(entries).pipe(
+          Stream.map((entries) => ({ isReady: true, entries })),
+        ),
+        { initialValue: empty },
+      );
+      const catalogValueAtom = Atom.make((get) =>
+        AsyncResult.getOrElse(get(catalogAtom), () => empty),
+      );
+      const statusAtom = Atom.family((_id: EnvironmentId) =>
+        Atom.make<EnvironmentShellStatus>("empty"),
+      );
+      const liveEnvironments = Atom.make((get) =>
+        liveEnvironmentIdsKey(get(catalogValueAtom), (id) => get(statusAtom(id))),
+      );
+      const registry = AtomRegistry.make();
+      yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
+      const changes: string[] = [];
+      registry.subscribe(liveEnvironments, (key) => changes.push(key));
+      const environmentId = EnvironmentId.make("prefetch");
+      const target = new PrimaryConnectionTarget({
+        environmentId,
+        label: "Prefetch",
+        httpBaseUrl: "https://prefetch.invalid",
+        wsBaseUrl: "wss://prefetch.invalid",
+      });
+      const entry = { target, profile: Option.none(), enabled: true };
+      const registered = new Map([[environmentId, entry]]);
+      const setEntries = Effect.fnUntraced(function* (next: EnvironmentCatalogState["entries"]) {
+        yield* SubscriptionRef.set(entries, next);
+        yield* AtomRegistry.toStream(registry, catalogAtom).pipe(
+          Stream.filter(
+            (result) =>
+              AsyncResult.isFailure(result) ||
+              (AsyncResult.isSuccess(result) && result.value.entries === next),
+          ),
+          Stream.runHead,
+        );
+        expect(registry.get(catalogAtom)).toMatchObject({ _tag: "Success" });
+      });
+      yield* setEntries(registered);
+      expect(registry.get(catalogValueAtom).entries.has(environmentId)).toBe(true);
+      expect(changes).toEqual([]);
+      registry.set(statusAtom(environmentId), "live");
+      expect(changes).toEqual([environmentId]);
+      yield* setEntries(new Map());
+      expect(changes).toEqual([environmentId, ""]);
+      yield* setEntries(registered);
+      expect(changes).toEqual([environmentId, "", environmentId]);
+    }),
+  );
 
   it("prioritizes attention and running threads, excludes parked rows and bounds the warm set", () => {
     const threads = [

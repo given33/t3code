@@ -3,11 +3,16 @@ import {
   type EnvironmentId,
   type ThreadId,
 } from "@t3tools/contracts";
+import {
+  enabledEnvironmentIds,
+  type EnvironmentCatalogState,
+} from "@t3tools/client-runtime/state/connections";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import {
   threadRuntimeIsActive,
   type EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/models";
+import type { EnvironmentShellStatus } from "@t3tools/client-runtime/state/shell";
 import {
   effectiveSnoozed,
   hasUnseenRunFailure,
@@ -30,6 +35,15 @@ type Candidate = {
   readonly fingerprint: string;
 };
 type History = { readonly fingerprint: string; readonly time: number };
+
+export function liveEnvironmentIdsKey(
+  catalog: EnvironmentCatalogState,
+  status: (id: EnvironmentId) => EnvironmentShellStatus,
+) {
+  return Array.from(enabledEnvironmentIds(catalog))
+    .filter((id) => status(id) === "live")
+    .join(",");
+}
 
 export function prefetchBudget(network: Network) {
   if (network.isConnected === false || network.type === "NONE") return 0;
