@@ -1,7 +1,7 @@
 import {
   MagpieEmbedProvider,
   MagpieBottomInsetHandledContext,
-  MagpieTerminalOpenContext,
+  MagpieExternalKeyboardOverlayContext,
 } from "./MagpieEmbedContext";
 import { act, use, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
@@ -18,7 +18,7 @@ import {
 const screen = vi.hoisted(() => ({
   renders: 0,
   bottomHandled: false,
-  terminalOpen: false,
+  externalOverlayOpen: false,
   details: vi.fn(),
   foreground: true,
   props: null as null | Record<string, unknown>,
@@ -41,7 +41,7 @@ vi.mock("../../components/ui/ScreenContent", () => ({
 vi.mock("./ThreadDetailScreen", () => ({
   ThreadDetailScreen: (props: Record<string, unknown>) => {
     screen.bottomHandled = use(MagpieBottomInsetHandledContext);
-    screen.terminalOpen = use(MagpieTerminalOpenContext);
+    screen.externalOverlayOpen = use(MagpieExternalKeyboardOverlayContext);
     screen.renders += 1;
     screen.props = props;
     return null;
@@ -109,52 +109,55 @@ describe("ThreadScreenHost", () => {
     const container = document.createElement("div");
     const root = createRoot(container);
     using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
-    act(() =>
-      root.render(
-        <ThreadScreenHost>
-          <ThreadScreenBinding
-            {...({
-              selectedThread: { environmentId: "env", id: "a" },
-            } as unknown as ThreadDetailScreenProps)}
-            header={<header>Header</header>}
-            footer={<footer>Terminal</footer>}
-            overlay={<aside>Child</aside>}
-          />
-        </ThreadScreenHost>,
-      ),
-    );
-    expect(container.textContent).toBe("HeaderTerminalChild");
-    expect(screen.terminalOpen).toBe(true);
-    expect(screen.bottomHandled).toBe(false);
-    expect(screen.props).not.toHaveProperty("footer");
-    expect(screen.props).not.toHaveProperty("overlay");
-    act(() =>
-      root.render(
-        <ThreadScreenHost>
-          <ThreadScreenBinding
-            {...({
-              selectedThread: { environmentId: "env", id: "a" },
-            } as unknown as ThreadDetailScreenProps)}
-          />
-        </ThreadScreenHost>,
-      ),
-    );
-    expect(screen.bottomHandled).toBe(false);
-    expect(screen.terminalOpen).toBe(false);
-    act(() =>
-      root.render(
-        <MagpieBottomInsetHandledContext value={true}>
+    const render = (footer: ReactNode, child: ReactNode) =>
+      act(() =>
+        root.render(
           <ThreadScreenHost>
             <ThreadScreenBinding
               {...({
-                selectedThread: { environmentId: "env", id: "child" },
+                selectedThread: { environmentId: "env", id: "a" },
               } as unknown as ThreadDetailScreenProps)}
+              header={<header>Header</header>}
+              footer={footer}
+              overlay={<>{child}</>}
             />
-          </ThreadScreenHost>
+          </ThreadScreenHost>,
+        ),
+      );
+    const drawer = <footer>Terminal</footer>;
+    const pane = <aside>Child</aside>;
+    render(null, null);
+    expect(screen.externalOverlayOpen).toBe(false);
+    render(drawer, null);
+    expect(screen.externalOverlayOpen).toBe(true);
+    render(drawer, pane);
+    expect(container.textContent).toBe("HeaderTerminalChild");
+    expect(screen.externalOverlayOpen).toBe(true);
+    expect(screen.bottomHandled).toBe(false);
+    expect(screen.props).not.toHaveProperty("footer");
+    expect(screen.props).not.toHaveProperty("overlay");
+    render(null, pane);
+    expect(screen.externalOverlayOpen).toBe(true);
+    render(null, null);
+    expect(screen.bottomHandled).toBe(false);
+    expect(screen.externalOverlayOpen).toBe(false);
+    act(() =>
+      root.render(
+        <MagpieBottomInsetHandledContext value={true}>
+          <MagpieExternalKeyboardOverlayContext value={true}>
+            <ThreadScreenHost allowDetails={false}>
+              <ThreadScreenBinding
+                {...({
+                  selectedThread: { environmentId: "env", id: "child" },
+                } as unknown as ThreadDetailScreenProps)}
+              />
+            </ThreadScreenHost>
+          </MagpieExternalKeyboardOverlayContext>
         </MagpieBottomInsetHandledContext>,
       ),
     );
     expect(screen.bottomHandled).toBe(true);
+    expect(screen.externalOverlayOpen).toBe(true);
   });
   it("keeps a handler taken on one thread bound to that thread", () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -284,9 +287,12 @@ it("prewarms after the first frame, retains idle details and releases the backgr
   const initial = container.querySelector("aside");
   expect(initial).not.toBeNull();
   expect(screen.details).toHaveBeenLastCalledWith(details);
+  expect(screen.externalOverlayOpen).toBe(false);
   draw(true);
+  expect(screen.externalOverlayOpen).toBe(true);
   expect(container.querySelector("aside")).toBe(initial);
   draw(false);
+  expect(screen.externalOverlayOpen).toBe(false);
   expect(screen.details).toHaveBeenLastCalledWith(details);
   act(() => vi.advanceTimersByTime(29000));
   draw(true);

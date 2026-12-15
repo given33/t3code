@@ -30,7 +30,7 @@ export interface MagpieEmbedConfig {
 }
 
 export const MagpieBottomInsetHandledContext = createContext(false);
-export const MagpieTerminalOpenContext = createContext(false);
+export const MagpieExternalKeyboardOverlayContext = createContext(false);
 
 const standalone: MagpieEmbedConfig = { embeddedMode: "standalone", bottomTabInset: 0 };
 const MagpieEmbedContext = createContext<MagpieEmbedConfig>(standalone);

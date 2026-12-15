@@ -1,7 +1,7 @@
 import { useMagpieCanvasColor } from "./magpieTheme";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { MAGPIE_THREAD_HEADER_HEIGHT } from "../../lib/layoutMetrics";
-import { MagpieTerminalOpenContext, useMagpieEmbed } from "./MagpieEmbedContext";
+import { MagpieExternalKeyboardOverlayContext, useMagpieEmbed } from "./MagpieEmbedContext";
 import { composerKeyboardStickyEnabled } from "./ThreadComposer.logic";
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -663,7 +663,7 @@ function ThreadDetailBody(
   const hasSidebarTabBar = useSidebarWorkspaceTabs() === "picker";
   const composerBottomInset = useComposerBottomInset(isKeyboardVisible);
   const composerKeyboardOffset = composerBottomInset;
-  const terminalOpen = use(MagpieTerminalOpenContext);
+  const externalOverlayOpen = use(MagpieExternalKeyboardOverlayContext);
   const contentPresentationKind = props.contentPresentation.kind;
   const interruptThreadTurn = useAtomCommand(threadEnvironment.interruptTurn, {
     reportFailure: false,
@@ -1204,8 +1204,7 @@ function ThreadDetailBody(
   // Waiting for a visibility render misses the first keyboard frames.
   const keyboardStickyEnabled = composerKeyboardStickyEnabled({
     embedded: embed.embeddedMode === "magpie-omni",
-    terminalOpen,
-    composerFocused,
+    externalOverlayOpen,
     platformEnabled:
       Platform.OS === "ios"
         ? deviceType !== "duo-unfolded" || (composerOwnsKeyboard && !sidebarSearchActive)

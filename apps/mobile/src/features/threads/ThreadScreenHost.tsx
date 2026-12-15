@@ -1,6 +1,8 @@
 import { MagpieThreadDetailsWebView } from "./MagpieThreadDetailsWebView";
 import {
   createContext,
+  Fragment,
+  isValidElement,
   useContext,
   useLayoutEffect,
   useState,
@@ -11,7 +13,7 @@ import { View } from "react-native";
 
 import { useAppForeground } from "../../lib/appState";
 import { useWarmSurface } from "../layout/useWarmSurface";
-import { MagpieTerminalOpenContext, useMagpieEmbed } from "./MagpieEmbedContext";
+import { MagpieExternalKeyboardOverlayContext, useMagpieEmbed } from "./MagpieEmbedContext";
 import { useMagpieCanvasColor } from "./magpieTheme";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { ThreadDetailScreen, type ThreadDetailScreenProps } from "./ThreadDetailScreen";
@@ -67,6 +69,7 @@ function DetailsOutlet({ store }: { readonly store: ReturnType<typeof createDeta
 type ThreadScreenContent =
   | {
       readonly props: ThreadDetailScreenProps;
+      readonly detailsVisible: boolean;
       readonly header?: ReactNode;
       readonly footer?: ReactNode;
       readonly overlay?: ReactNode;
@@ -133,16 +136,15 @@ function createThreadScreenStore() {
         // Unchanged props keep their identity, so only the header re-renders when it alone changed.
         if (
           sameProps &&
+          shown.detailsVisible === content.detailsVisible &&
           shown.header === content.header &&
           shown.footer === content.footer &&
           shown.overlay === content.overlay
         )
           return;
         next = {
+          ...content,
           props: sameProps ? shown.props : props,
-          header: content.header,
-          footer: content.footer,
-          overlay: content.overlay,
         };
       }
       current = next;
@@ -187,18 +189,22 @@ const ThreadScreenContext = createContext<ReturnType<typeof createThreadScreenSt
 
 function ThreadScreenOutlet() {
   const store = useContext(ThreadScreenContext)!;
+  const inheritedOverlayOpen = useContext(MagpieExternalKeyboardOverlayContext);
   const content = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const screenProps = content && "props" in content ? content.props : null;
   if (content === null) return null;
   const fallback = "fallback" in content ? content.fallback : null;
+  const externalOverlayOpen =
+    inheritedOverlayOpen ||
+    Boolean(content.footer || content.overlay || ("props" in content && content.detailsVisible));
   return (
     <>
       {content.header}
-      <MagpieTerminalOpenContext value={Boolean(content.footer)}>
+      <MagpieExternalKeyboardOverlayContext value={externalOverlayOpen}>
         <ScreenContent surface="canvas">
           {screenProps === null ? fallback : <ThreadDetailScreen {...screenProps} />}
         </ScreenContent>
-      </MagpieTerminalOpenContext>
+      </MagpieExternalKeyboardOverlayContext>
       {content.footer}
       {content.overlay}
     </>
@@ -249,9 +255,15 @@ export function ThreadScreenBinding({
   useLayoutEffect(() => {
     store.publish({
       props: { ...props, hasFloatingHeader: Boolean(header) },
+      detailsVisible: Boolean(details?.visible),
       header,
       footer,
-      overlay,
+      overlay:
+        isValidElement<{ children?: ReactNode }>(overlay) &&
+        overlay.type === Fragment &&
+        !overlay.props.children
+          ? null
+          : overlay,
     });
   });
   return details ? <DetailsBinding {...details} /> : null;

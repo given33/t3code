@@ -4,13 +4,10 @@ import type { ComposerSendPresentation } from "./composerSendPresentation";
 
 export function composerKeyboardStickyEnabled(input: {
   readonly embedded: boolean;
-  readonly terminalOpen: boolean;
-  readonly composerFocused: boolean;
+  readonly externalOverlayOpen: boolean;
   readonly platformEnabled: boolean;
 }) {
-  return (
-    input.platformEnabled && (!input.embedded || (!input.terminalOpen && input.composerFocused))
-  );
+  return input.platformEnabled && (!input.embedded || !input.externalOverlayOpen);
 }
 
 export function composerDraftActions(props: {

@@ -20,6 +20,7 @@ import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { InspectorContentScope } from "./thread-inspector-preview";
 import { ThreadPreviewRoute } from "./thread-preview-route";
 import { ThreadInspectorNavigationContext } from "./thread-inspector-navigation";
+import { MagpieExternalKeyboardOverlayContext } from "./MagpieEmbedContext";
 import { useMagpieCanvasColor } from "./magpieTheme";
 import { MagpiePanelIcon } from "./MagpiePanelIcon";
 import { magpieSubagentGroups } from "./magpieSubagentNavigation";
@@ -237,14 +238,16 @@ export function MagpieSubagentSidePane(props: {
               }
             }}
           >
-            <InspectorContentScope>
-              <ThreadPreviewRoute
-                environmentId={props.environmentId}
-                threadId={props.childThreadId}
-              >
-                {(route) => props.renderThread(route, onTerminal)}
-              </ThreadPreviewRoute>
-            </InspectorContentScope>
+            <MagpieExternalKeyboardOverlayContext value={terminal.visible}>
+              <InspectorContentScope>
+                <ThreadPreviewRoute
+                  environmentId={props.environmentId}
+                  threadId={props.childThreadId}
+                >
+                  {(route) => props.renderThread(route, onTerminal)}
+                </ThreadPreviewRoute>
+              </InspectorContentScope>
+            </MagpieExternalKeyboardOverlayContext>
           </ThreadInspectorNavigationContext>
         </View>
         {switcher.presented ? (

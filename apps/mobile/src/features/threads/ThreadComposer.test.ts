@@ -22,18 +22,17 @@ const running = {
 } as const;
 
 describe("embedded running composer", () => {
-  it("keeps the chat at the bottom when a terminal or external input owns the keyboard", () => {
+  it("keeps chat sticky before focus and through blur unless an external overlay is open", () => {
     const input = {
       embedded: true,
-      terminalOpen: false,
-      composerFocused: true,
+      externalOverlayOpen: false,
       platformEnabled: true,
     };
     expect(composerKeyboardStickyEnabled(input)).toBe(true);
-    expect(composerKeyboardStickyEnabled({ ...input, terminalOpen: true })).toBe(false);
-    expect(composerKeyboardStickyEnabled({ ...input, composerFocused: false })).toBe(false);
+    expect(composerKeyboardStickyEnabled({ ...input, externalOverlayOpen: true })).toBe(false);
+    expect(composerKeyboardStickyEnabled({ ...input, platformEnabled: false })).toBe(false);
     expect(
-      composerKeyboardStickyEnabled({ ...input, embedded: false, composerFocused: false }),
+      composerKeyboardStickyEnabled({ ...input, embedded: false, externalOverlayOpen: true }),
     ).toBe(true);
   });
   it("keeps the idle offline send action separate from steering and queue menus", () => {

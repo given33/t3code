@@ -1,4 +1,4 @@
-import { act, use, useLayoutEffect, type ComponentProps, type ReactNode } from "react";
+import { act, use, useLayoutEffect, useState, type ComponentProps, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
 const motion = vi.hoisted(() => ({
@@ -90,7 +90,10 @@ vi.mock("./thread-preview-route", () => ({
     children: (route: unknown) => ReactNode;
   }) => children({ params: { threadId } }),
 }));
-import { MagpieBottomInsetHandledContext } from "./MagpieEmbedContext";
+import {
+  MagpieBottomInsetHandledContext,
+  MagpieExternalKeyboardOverlayContext,
+} from "./MagpieEmbedContext";
 function PreviewBody({ id }: { id: string }) {
   return <div data-inset-handled={String(use(MagpieBottomInsetHandledContext))}>{id}</div>;
 }
@@ -108,7 +111,7 @@ const agent = (id: string, title: string) => ({
   updatedAt: DateTime.makeUnsafe(0),
 });
 import { magpieSubagentGroups } from "./magpieSubagentNavigation";
-import { MagpieSubagentSidePane } from "./MagpieSubagentSidePane";
+import { MagpieSubagentSidePane, type MagpiePaneTerminal } from "./MagpieSubagentSidePane";
 describe("Magpie subagent side pane", () => {
   it("keeps the nested route in a visible flex body, reserves host tabs, switches and closes", () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -232,35 +235,56 @@ it("routes the terminal button to the selected child's existing terminal control
   const container = document.createElement("div"),
     root = createRoot(container),
     toggle = vi.fn();
-  const publish = (
-    threadId: string,
-    onTerminal: Parameters<ComponentProps<typeof MagpieSubagentSidePane>["renderThread"]>[1],
-  ) => {
-    function Child() {
-      useLayoutEffect(() => onTerminal({ threadId, enabled: true, visible: false, toggle }), []);
-      return <span>Native child</span>;
-    }
-    return <Child />;
-  };
+  function Child({
+    threadId,
+    onTerminal,
+  }: {
+    threadId: string;
+    onTerminal: (controls: MagpiePaneTerminal) => void;
+  }) {
+    const [visible, setVisible] = useState(false);
+    const overlayOpen = use(MagpieExternalKeyboardOverlayContext);
+    useLayoutEffect(() => {
+      onTerminal({
+        threadId,
+        enabled: true,
+        visible,
+        toggle: () => {
+          toggle();
+          setVisible(!visible);
+        },
+      });
+    }, [threadId, onTerminal, visible]);
+    return <span data-overlay-open={overlayOpen}>Native child</span>;
+  }
   try {
     act(() =>
       root.render(
-        <MagpieSubagentSidePane
-          environmentId="env"
-          childThreadId="child"
-          subagents={[agent("child", "Child")] as never}
-          parentThreadId="parent"
-          onSelect={vi.fn()}
-          onClose={vi.fn()}
-          onMaximize={vi.fn()}
-          renderThread={(route, onTerminal) => publish(route.params.threadId, onTerminal)}
-        />,
+        <MagpieExternalKeyboardOverlayContext value={true}>
+          <MagpieSubagentSidePane
+            environmentId="env"
+            childThreadId="child"
+            subagents={[agent("child", "Child")] as never}
+            parentThreadId="parent"
+            onSelect={vi.fn()}
+            onClose={vi.fn()}
+            onMaximize={vi.fn()}
+            renderThread={(route, onTerminal) => (
+              <Child threadId={route.params.threadId} onTerminal={onTerminal} />
+            )}
+          />
+        </MagpieExternalKeyboardOverlayContext>,
       ),
     );
     const terminal = container.querySelector<HTMLButtonElement>('[aria-label="Terminal"]')!;
+    const child = container.querySelector<HTMLElement>("[data-overlay-open]")!;
     expect(terminal.disabled).toBe(false);
+    expect(child.dataset.overlayOpen).toBe("false");
     act(() => terminal.click());
     expect(toggle).toHaveBeenCalledOnce();
+    expect(child.dataset.overlayOpen).toBe("true");
+    act(() => terminal.click());
+    expect(child.dataset.overlayOpen).toBe("false");
     expect(container.querySelector('[data-testid="magpie-subagent-context"]')).toBeNull();
     expect(container.querySelector('[aria-label="Open parent"]')).toBeNull();
     expect(container.textContent).not.toContain("Parent thread");
