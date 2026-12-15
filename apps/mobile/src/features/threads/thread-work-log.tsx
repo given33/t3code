@@ -1,6 +1,7 @@
 import { ProviderIcon } from "../../components/ProviderIcon";
 import { Button } from "../../components/ui/Button";
-import { ThreadSubagentGroup } from "./thread-subagent-group";
+import { ThreadSubagentGroup, ThreadSubagentNotificationRow } from "./thread-subagent-group";
+import { isSubagentNotificationSource } from "./subagent-notification-presentation";
 import { ProposedPlanCard } from "./ProposedPlanCard";
 import {
   WorkLogLabel,
@@ -471,12 +472,16 @@ function workLogRowsHeight(
 export function collapsedWorkLogHeight(
   activities: ReadonlyArray<ThreadFeedActivity>,
   continues = false,
-): number {
+): number | undefined {
   const bottomMargin = continues ? 0 : WORK_LOG_BOTTOM_MARGIN;
   if (activities.length === 0) {
     return 0;
   }
-  if (activities[0]?.projectedItem.item.type === "subagent") {
+  const item = activities[0]?.projectedItem.item;
+  if (item?.type === "notification" && isSubagentNotificationSource(item.source)) {
+    return undefined;
+  }
+  if (item?.type === "subagent") {
     return bottomMargin + WORK_ROW_HEIGHT;
   }
   const height = workLogRowsHeight(activities);
@@ -523,7 +528,7 @@ export function ThreadWorkLog(props: ThreadWorkLogProps) {
       },
     });
   };
-  const renderRow = (row: ThreadFeedActivity) => (
+  const renderLogRow = (row: ThreadFeedActivity) => (
     <ThreadWorkLogRow
       key={row.id}
       row={row}
@@ -540,6 +545,22 @@ export function ThreadWorkLog(props: ThreadWorkLogProps) {
       themeAppearance={props.themeAppearance}
     />
   );
+  const renderRow = (row: ThreadFeedActivity) => {
+    const item = row.projectedItem.item;
+    if (item.type !== "notification" || !isSubagentNotificationSource(item.source)) {
+      return renderLogRow(row);
+    }
+    return (
+      <ThreadSubagentNotificationRow
+        key={row.id}
+        environmentId={props.environmentId}
+        notification={item}
+        createdAt={row.createdAt}
+        onCopyRow={() => handleCopyRow({ row, fetchedItem: null, isRead: false })}
+        fallback={renderLogRow(row)}
+      />
+    );
+  };
 
   if (props.activities.length === 0) {
     return null;
@@ -1644,7 +1665,7 @@ export function ThreadWorkGroupToggle(props: {
   readonly rowSizing: ReturnType<typeof deriveThreadWorkLogSizing>;
   readonly expanded: boolean;
   readonly hiddenCount: number;
-  readonly iconSubtleColor: import("react-native").ColorValue;
+  readonly iconSubtleColor: ColorValue;
   readonly summary: string;
   readonly summaryKind: ToolGroupSummaryKind;
   readonly summaryToolIcon?: "browser" | "device" | "t3-code" | "pull-request" | "brain";
