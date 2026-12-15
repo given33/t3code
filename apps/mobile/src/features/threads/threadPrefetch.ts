@@ -42,6 +42,7 @@ export function liveEnvironmentIdsKey(
 ) {
   return Array.from(enabledEnvironmentIds(catalog))
     .filter((id) => status(id) === "live")
+    .sort()
     .join(",");
 }
 

@@ -601,69 +601,82 @@ export function UsageLimitsSection({
           ))}
         </View>
       ))}
-      {pools.map((pool) => {
-        const windows = displayLimitWindows(pool);
-        const single = pool.accounts.length === 1 ? pool.accounts[0] : undefined;
-        const provider = providerClients.get(pool.driver)?.label ?? pool.driver;
-        const account = single && accountName(single, m);
-        const count = single?.limits.resetCredits?.availableCount ?? 0;
-        const credits =
-          count > 0
-            ? gt`${plural({ count }, { one: part`${{ count }} reset credit banked`, other: part`${{ count }} reset credits banked` })}`
-            : undefined;
-        const accountLabel = [provider, account === provider ? null : account, credits]
-          .filter(Boolean)
-          .join(", ");
-        const heading = (
-          <View className="min-w-0 grow shrink flex-row items-center gap-2">
-            <ProviderIcon provider={pool.driver} size={20} />
-            <View className="min-w-0 flex-1">
-              <Text className="text-base font-t3-medium text-foreground">{provider}</Text>
-              {account && account !== provider ? (
-                <Text numberOfLines={1} className="text-sm text-foreground-muted">
-                  {account}
-                </Text>
+      <View className={wide ? "flex-row flex-wrap justify-between gap-y-3" : "gap-4"}>
+        {pools.map((pool) => {
+          const windows = displayLimitWindows(pool);
+          const single = pool.accounts.length === 1 ? pool.accounts[0] : undefined;
+          const provider = providerClients.get(pool.driver)?.label ?? pool.driver;
+          const account = single && accountName(single, m);
+          const count = single?.limits.resetCredits?.availableCount ?? 0;
+          const credits =
+            count > 0
+              ? gt`${plural({ count }, { one: part`${{ count }} reset credit banked`, other: part`${{ count }} reset credits banked` })}`
+              : undefined;
+          const accountLabel = [provider, account === provider ? null : account, credits]
+            .filter(Boolean)
+            .join(", ");
+          const heading = (
+            <View className="min-w-0 grow shrink flex-row items-center gap-2">
+              <ProviderIcon provider={pool.driver} size={20} />
+              <View className="min-w-0 flex-1">
+                <Text className="text-base font-t3-medium text-foreground">{provider}</Text>
+                {account && account !== provider ? (
+                  <Text numberOfLines={1} className="text-sm text-foreground-muted">
+                    {account}
+                  </Text>
+                ) : null}
+              </View>
+              {count > 0 ? (
+                <View
+                  className="flex-row items-center gap-1"
+                  accessible
+                  accessibilityLabel={credits}
+                >
+                  <SymbolView name="ticket" size={13} tintColorClassName="accent-icon" />
+                  <Text className="text-sm font-t3-medium tabular-nums text-foreground">
+                    {count}
+                  </Text>
+                </View>
               ) : null}
             </View>
-            {count > 0 ? (
-              <View className="flex-row items-center gap-1" accessible accessibilityLabel={credits}>
-                <SymbolView name="ticket" size={13} tintColorClassName="accent-icon" />
-                <Text className="text-sm font-t3-medium tabular-nums text-foreground">{count}</Text>
-              </View>
-            ) : null}
-          </View>
-        );
-        const rows = windows.map((window) => ({
-          window,
-          details:
-            pool.driver === "cursor" ? cursorUsageWindowDetails(window.id, pool, m) : undefined,
-        }));
-        const inlineHeading = rows.length === 1 && rows[0]?.details?.label === null;
-        return (
-          <View
-            key={pool.driver}
-            className="gap-4 rounded-[24px] border-continuous bg-grouped-card p-4"
-          >
-            {inlineHeading ? null : heading}
-            {rows.map(({ window, details }) => (
-              <PoolWindowRow
-                key={`${window.kind}:${window.id}`}
-                pool={window}
-                color={colors[usageProviderKind(pool.driver) ?? "codex"]}
-                now={now}
-                environmentIds={
-                  selectedEnvironmentIds === null ? null : [...selectedEnvironmentIds]
-                }
-                heading={inlineHeading ? heading : null}
-                accountLabel={accountLabel}
-                label={details?.label}
-                description={details?.description}
-                wide={wide}
-              />
-            ))}
-          </View>
-        );
-      })}
+          );
+          const rows = windows.map((window) => ({
+            window,
+            details:
+              pool.driver === "cursor" ? cursorUsageWindowDetails(window.id, pool, m) : undefined,
+          }));
+          const inlineHeading = rows.length === 1 && rows[0]?.details?.label === null;
+          return (
+            <View
+              key={pool.driver}
+              style={wide && pools.length > 1 ? { width: "49%" } : { width: "100%" }}
+              className={
+                wide
+                  ? "gap-3 rounded-[20px] border-continuous bg-grouped-card p-3"
+                  : "gap-4 rounded-[24px] border-continuous bg-grouped-card p-4"
+              }
+            >
+              {inlineHeading ? null : heading}
+              {rows.map(({ window, details }) => (
+                <PoolWindowRow
+                  key={`${window.kind}:${window.id}`}
+                  pool={window}
+                  color={colors[usageProviderKind(pool.driver) ?? "codex"]}
+                  now={now}
+                  environmentIds={
+                    selectedEnvironmentIds === null ? null : [...selectedEnvironmentIds]
+                  }
+                  heading={inlineHeading ? heading : null}
+                  accountLabel={accountLabel}
+                  label={details?.label}
+                  description={details?.description}
+                  wide={wide && pools.length === 1}
+                />
+              ))}
+            </View>
+          );
+        })}
+      </View>
       {externalLinks.map((link) => (
         <View
           key={`${link.driver}:${link.url}`}

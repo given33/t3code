@@ -1539,7 +1539,7 @@ describe("mobile composer drafts", () => {
           attachments: [image],
         });
         if (!loaded) {
-          await vi.advanceTimersByTimeAsync(200);
+          await vi.advanceTimersByTimeAsync(1_000);
           expect(composerDraftFileMocks.getWrites()).toHaveLength(0);
           composerDraftFileMocks.releaseRead();
         }
@@ -1629,7 +1629,7 @@ describe("mobile composer drafts", () => {
     composerDraftFileMocks.blockRead();
     try {
       schedulePersistComposerState();
-      await vi.advanceTimersByTimeAsync(200);
+      await vi.advanceTimersByTimeAsync(1_000);
       const flush = flushComposerDrafts();
       composerDraftFileMocks.releaseRead();
       composerDraftFileMocks.blockRead();
@@ -1675,7 +1675,7 @@ describe("mobile composer drafts", () => {
     setComposerDraftText("new-task:environment-1:project-1", "New prompt");
 
     const flush = flushComposerDrafts();
-    await vi.advanceTimersByTimeAsync(200);
+    await vi.advanceTimersByTimeAsync(1_000);
 
     expect(composerDraftFileMocks.getWrites()).toHaveLength(0);
 

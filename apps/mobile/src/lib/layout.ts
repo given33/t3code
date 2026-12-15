@@ -98,6 +98,7 @@ export interface FileInspectorPaneLayout {
 export function deriveLayout(input: {
   readonly width: number;
   readonly height: number;
+  readonly embedded?: boolean;
   readonly nativeMetrics?: NativeLayoutMetrics | null;
   readonly nativeWorkspace?: boolean;
 }): Layout {
@@ -132,9 +133,9 @@ export function deriveLayout(input: {
             ? "compact"
             : "medium";
 
-  if (variant === "compact") {
+  if (variant === "compact" || (input.embedded && usableWidth < 960)) {
     return {
-      variant,
+      variant: "compact",
       usesSplitView: false,
       listPaneWidth: null,
       shellPadding: 0,

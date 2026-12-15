@@ -780,3 +780,66 @@ export function markdownWithTextDirection(markdown: string): string {
   }
   return applyMarkdownEdits(markdown, edits);
 }
+
+export interface PreparedNativeMarkdown {
+  readonly markdown: string;
+  readonly fileHrefs: ReadonlySet<string>;
+}
+
+const EMPTY_FILE_HREFS: ReadonlySet<string> = new Set();
+const PREPARED_MARKDOWN_CACHE_LIMIT = 256;
+const preparedMarkdownCache = new Map<string, PreparedNativeMarkdown>();
+
+function readPreparedMarkdownCache(key: string): PreparedNativeMarkdown | undefined {
+  const cached = preparedMarkdownCache.get(key);
+  if (!cached) return undefined;
+  preparedMarkdownCache.delete(key);
+  preparedMarkdownCache.set(key, cached);
+  return cached;
+}
+
+function writePreparedMarkdownCache(key: string, value: PreparedNativeMarkdown): void {
+  if (preparedMarkdownCache.size >= PREPARED_MARKDOWN_CACHE_LIMIT) {
+    const oldest = preparedMarkdownCache.keys().next().value;
+    if (oldest !== undefined) preparedMarkdownCache.delete(oldest);
+  }
+  preparedMarkdownCache.set(key, value);
+}
+
+/**
+ * Prepares Markdown for native rendering with a bounded cross-message LRU cache so scrolling back
+ * through recycled feed cells avoids re-parsing completed messages on Hermes.
+ */
+export function prepareCachedNativeMarkdown(
+  rawMarkdown: string,
+  fileLink: RegExp,
+  fileEmbedLabel?: (href: string, standalone: boolean) => string | null,
+): PreparedNativeMarkdown {
+  const hasEmbeds =
+    fileEmbedLabel !== undefined && (rawMarkdown.includes("![") || /<img\b/i.test(rawMarkdown));
+  const cacheKey = hasEmbeds
+    ? null
+    : `${fileLink.source}\u0000${fileLink.flags}\u0000${rawMarkdown}`;
+  if (cacheKey !== null) {
+    const cached = readPreparedMarkdownCache(cacheKey);
+    if (cached) return cached;
+  }
+  const prepared: PreparedNativeMarkdown = hasEmbeds
+    ? (() => {
+        const content = markdownWithInlineFileLinks(
+          markdownForNativeParsing(rawMarkdown),
+          fileLink,
+        );
+        const files = markdownWithFileEmbeds(content, fileEmbedLabel);
+        return {
+          markdown: markdownWithTextDirection(markdownWithTableBreaks(files.markdown)),
+          fileHrefs: files.fileHrefs,
+        };
+      })()
+    : {
+        markdown: markdownWithTextDirection(markdownForNativeRendering(rawMarkdown, fileLink)),
+        fileHrefs: EMPTY_FILE_HREFS,
+      };
+  if (cacheKey !== null) writePreparedMarkdownCache(cacheKey, prepared);
+  return prepared;
+}

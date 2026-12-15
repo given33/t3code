@@ -281,20 +281,17 @@ export function AdaptiveWorkspaceLayout(props: {
   readonly workspaceRouteName: string | undefined;
 }) {
   const preferencesResult = useAtomValue(mobilePreferencesAtom);
-  if (!AsyncResult.isSuccess(preferencesResult)) {
-    return AsyncResult.isFailure(preferencesResult) ? (
-      <AdaptiveWorkspaceLayoutContent
-        {...props}
-        projectGroupingMode={DEFAULT_MOBILE_PROJECT_GROUPING_SETTINGS.sidebarProjectGroupingMode}
-      />
-    ) : null;
-  }
-  const groupingSettings = resolveMobileProjectGroupingSettings(preferencesResult.value);
+  const preferences = AsyncResult.isSuccess(preferencesResult)
+    ? preferencesResult.value
+    : undefined;
+  const groupingSettings = preferences
+    ? resolveMobileProjectGroupingSettings(preferences)
+    : DEFAULT_MOBILE_PROJECT_GROUPING_SETTINGS;
   return (
     <AdaptiveWorkspaceLayoutContent
       {...props}
       projectGroupingMode={groupingSettings.sidebarProjectGroupingMode}
-      savedThreadListFilters={preferencesResult.value.threadListFilters}
+      savedThreadListFilters={preferences?.threadListFilters}
     />
   );
 }
@@ -357,8 +354,8 @@ function AdaptiveWorkspaceLayoutContent(
   // re-renders on any layout state change, and the inspector registration then loops: each
   // re-register re-renders its screen, which hands over a new inspector renderer.
   const baseLayout = useMemo(
-    () => deriveLayout({ width: viewportWidth, height, nativeMetrics, nativeWorkspace }),
-    [height, viewportWidth, nativeMetrics, nativeWorkspace],
+    () => deriveLayout({ width: viewportWidth, height, nativeMetrics, nativeWorkspace, embedded }),
+    [height, viewportWidth, nativeMetrics, nativeWorkspace, embedded],
   );
   const compactMagpie = embedded && !baseLayout.usesSplitView;
   const drawerGeometry = magpieDrawerGeometry(viewportWidth, safeAreaInsets);

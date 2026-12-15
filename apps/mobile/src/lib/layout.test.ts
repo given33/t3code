@@ -5,6 +5,17 @@ import { deriveLayout, deriveWorkspacePaneLayout, nativeInspectorColumnWidth } f
 
 describe("native workspace sizing", () => {
   it.each([
+    [834, 1194, false],
+    [870, 834, false],
+    [1194, 834, true],
+  ] as const)("fits an embedded %s x %s workspace", (width, height, split) => {
+    const layout = deriveLayout({ width, height, embedded: true });
+    expect(layout.usesSplitView).toBe(split);
+    expect(width - (layout.listPaneWidth ?? 0)).toBeGreaterThanOrEqual(800);
+    expect(deriveLayout({ width, height }).usesSplitView).toBe(true);
+  });
+
+  it.each([
     { width: 669, height: 951, hasHinge: true, nativeWorkspace: true, overlay: true },
     { width: 669, height: 951, hasHinge: false, nativeWorkspace: true, overlay: false },
   ])(

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import { ENRICHED_INLINE_FILE_LINK_REGEX } from "./enrichedLinkPresentation";
-import { markdownForNativeRendering } from "./markdownDocument";
+import { markdownForNativeRendering, prepareCachedNativeMarkdown } from "./markdownDocument";
 const render = (markdown: string) =>
   markdownForNativeRendering(markdown, ENRICHED_INLINE_FILE_LINK_REGEX);
 
@@ -25,4 +25,23 @@ describe("bare URLs next to CJK text", () => {
       expect(render(markdown)).toBe(markdown);
     },
   );
+});
+
+describe("prepareCachedNativeMarkdown", () => {
+  it("reuses cached preparation across recycled message renders", () => {
+    const sample = "See `apps/mobile/src/App.tsx` and https://example.com";
+    const first = prepareCachedNativeMarkdown(sample, ENRICHED_INLINE_FILE_LINK_REGEX);
+    const second = prepareCachedNativeMarkdown(sample, ENRICHED_INLINE_FILE_LINK_REGEX);
+    expect(second).toBe(first);
+    expect(first.fileHrefs.size).toBe(0);
+  });
+
+  it("bypasses the static cache when dynamic image embeds are present", () => {
+    const sample = "![report](file:///tmp/report.pdf)";
+    const a = prepareCachedNativeMarkdown(sample, ENRICHED_INLINE_FILE_LINK_REGEX, () => "Doc A");
+    const b = prepareCachedNativeMarkdown(sample, ENRICHED_INLINE_FILE_LINK_REGEX, () => "Doc B");
+    expect(a.markdown).toContain("Doc A");
+    expect(b.markdown).toContain("Doc B");
+    expect(a.fileHrefs.has("file:///tmp/report.pdf")).toBe(true);
+  });
 });

@@ -1396,9 +1396,11 @@ function ThreadDetailBody(
   const contentMaxWidth =
     Platform.OS === "android"
       ? ANDROID_READING_MAX_WIDTH
-      : isSplitLayout
-        ? CHAT_CONTENT_MAX_WIDTH
-        : undefined;
+      : embed.embeddedMode === "magpie-omni"
+        ? 800
+        : isSplitLayout
+          ? CHAT_CONTENT_MAX_WIDTH
+          : undefined;
   const providerSubagentProvider = props.serverConfig?.providers.find(
     (provider) => provider.instanceId === props.selectedThread.modelSelection.instanceId,
   );
