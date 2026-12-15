@@ -1,3 +1,4 @@
+import * as NodeFS from "node:fs";
 import { EnvironmentId } from "@t3tools/contracts";
 import { PrimaryConnectionTarget, Wakeups } from "@t3tools/client-runtime/connection";
 import {
@@ -6,11 +7,19 @@ import {
   setConnectionEnabledInCatalog,
 } from "@t3tools/client-runtime/platform";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import { expect, it } from "@effect/vitest";
+import type { NetworkState } from "expo-network";
+import { NetworkStateType } from "expo-network/build/Network.types";
+import { vi } from "vite-plus/test";
 import { migrateLegacyConnectionCatalog } from "./migration";
-import { magpieConnectionTargets, magpieWakeupStream } from "./platform.magpie";
+import {
+  magpieConnectionTargets,
+  type MagpieDeviceWakeupAdapter,
+  magpieWakeupStream,
+} from "./platform.magpie";
 
 it.effect("resets retry backoff on a native wakeup and releases the listener", () =>
   Effect.gen(function* () {
@@ -30,6 +39,96 @@ it.effect("resets retry backoff on a native wakeup and releases the listener", (
     expect(subscribed).toBe(false);
   }),
 );
+
+const quietHost = { subscribeWakeups: () => () => {} };
+
+it.effect("wakes for short and long backgrounds even when the network listener fails", () =>
+  Effect.gen(function* () {
+    using now = vi.spyOn(Date, "now").mockReturnValue(0);
+    const remove = vi.fn();
+    const changes = magpieWakeupStream(quietHost, {
+      currentAppState: () => "background",
+      addAppStateListener(listener) {
+        now.mockReturnValue(9_999);
+        listener("active");
+        listener("inactive");
+        listener("active");
+        listener("background");
+        now.mockReturnValue(19_999);
+        listener("background");
+        listener("active");
+        return { remove };
+      },
+      addNetworkStateListener() {
+        throw new Error("Network monitor unavailable");
+      },
+      getNetworkState: async () => ({}),
+    });
+    const reasons = yield* changes.pipe(Stream.take(2), Stream.runCollect);
+    expect(reasons).toEqual(["application-active-probe", "application-active-long"]);
+    expect(remove).toHaveBeenCalledOnce();
+  }),
+);
+
+it.effect("resets backoff for connectivity and path changes and ignores late network results", () =>
+  Effect.gen(function* () {
+    const wifi = { isConnected: true, type: NetworkStateType.WIFI };
+    for (const { next, delayedRead } of [
+      { next: { ...wifi, isConnected: false }, delayedRead: false },
+      { next: { ...wifi, type: NetworkStateType.CELLULAR }, delayedRead: true },
+    ]) {
+      const initial = Promise.withResolvers<NetworkState>();
+      const ready = Promise.withResolvers<(state: NetworkState) => void>();
+      const remove = vi.fn();
+      const device: MagpieDeviceWakeupAdapter = {
+        currentAppState: () => "active",
+        addAppStateListener() {
+          throw new Error("AppState unavailable");
+        },
+        addNetworkStateListener(listener) {
+          ready.resolve(listener);
+          return { remove };
+        },
+        getNetworkState: () => initial.promise,
+      };
+      const fiber = yield* magpieWakeupStream(quietHost, device).pipe(
+        Stream.take(1),
+        Stream.runCollect,
+        Effect.forkChild,
+      );
+      const notify = yield* Effect.promise(() => ready.promise);
+      if (delayedRead) {
+        notify(wifi);
+      } else {
+        initial.resolve(wifi);
+        yield* Effect.promise(() => initial.promise);
+      }
+      notify(next);
+      const reasons = yield* Fiber.join(fiber);
+      expect(reasons).toEqual(["network-changed"]);
+      expect(reasons.every(Wakeups.resetsRetryBackoff)).toBe(true);
+      expect(remove).toHaveBeenCalledOnce();
+      if (delayedRead) {
+        initial.resolve(wifi);
+        yield* Effect.promise(() => initial.promise);
+      }
+      const readConnected = vi.fn(() => true);
+      notify({
+        get isConnected() {
+          return readConnected();
+        },
+      });
+      expect(readConnected).not.toHaveBeenCalled();
+    }
+  }),
+);
+
+it("keeps Metro from enumerating native module getters through dynamic imports", () => {
+  for (const file of ["platform.magpie.ts", "device-wakeups.magpie.ts"]) {
+    const source = NodeFS.readFileSync(new URL(file, import.meta.url), "utf8");
+    expect(source).not.toMatch(/\bimport\s*\(\s*["'`](?:react-native|expo-network)["'`]/);
+  }
+});
 
 it.effect(
   "restores official bearer targets and disabled flags without replacing or erasing the pinned host",
