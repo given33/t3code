@@ -34,35 +34,78 @@ private final class WorkspaceTabBar: UITabBar {
 }
 
 private final class WorkspaceCapsule: UIView {
-  private let glass: UIVisualEffectView
+  private let glass = UIVisualEffectView(effect: nil)
+  private var tintView: UIView?
+  private lazy var highlight = CAGradientLayer()
+  private var lastAppearance: (dark: Bool, reduced: Bool)?
 
   override init(frame: CGRect) {
-    if #available(iOS 26.0, *) {
-      glass = UIVisualEffectView(effect: UIGlassEffect(style: .regular))
-    } else {
-      glass = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
-    }
     super.init(frame: frame)
     glass.isUserInteractionEnabled = false
     glass.clipsToBounds = true
     addSubview(glass)
-    if #unavailable(iOS 26.0) {
-      glass.layer.borderWidth = 0.5
-      layer.shadowColor = UIColor.black.cgColor
-      layer.shadowOpacity = 0.14
-      layer.shadowOffset = CGSize(width: 0, height: 3)
-      layer.shadowRadius = 8
+    registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: WorkspaceCapsule, _: UITraitCollection) in
+      view.refreshAppearance()
     }
+    #if compiler(>=6.2)
+    if #available(iOS 26.0, *) {
+      glass.effect = UIGlassEffect(style: .regular)
+      return
+    }
+    #endif
+    glass.effect = UIBlurEffect(style: .systemUltraThinMaterial)
+    let tintView = UIView()
+    tintView.isUserInteractionEnabled = false
+    glass.contentView.addSubview(tintView)
+    self.tintView = tintView
+    highlight.actions = ["bounds": NSNull(), "position": NSNull(), "colors": NSNull()]
+    tintView.layer.addSublayer(highlight)
+    layer.shadowColor = UIColor.black.cgColor
+    layer.shadowOffset = CGSize(width: 0, height: 4)
+    layer.shadowRadius = 12
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(reduceTransparencyDidChange(_:)),
+      name: UIAccessibility.reduceTransparencyStatusDidChangeNotification, object: nil
+    )
   }
 
   required init?(coder: NSCoder) { nil }
+
+  @objc private func reduceTransparencyDidChange(_ notification: Notification) {
+    refreshAppearance()
+  }
+
+  func refreshAppearance() {
+    let dark = traitCollection.userInterfaceStyle == .dark
+    let reduced = UIAccessibility.isReduceTransparencyEnabled
+    if let lastAppearance, lastAppearance == (dark, reduced) { return }
+    lastAppearance = (dark, reduced)
+    let outline = dark ? UIColor.white : UIColor.black
+    guard let tintView else {
+      glass.layer.borderColor = outline.withAlphaComponent(dark ? 0.16 : 0.10).cgColor
+      return
+    }
+    tintView.backgroundColor = dark
+      ? UIColor(white: 0.14, alpha: reduced ? 1.0 : 0.70)
+      : (reduced ? UIColor.white : UIColor.white.withAlphaComponent(0.62))
+    highlight.colors = [
+      UIColor.white.withAlphaComponent(dark ? 0.16 : 0.90).cgColor,
+      UIColor.white.withAlphaComponent(0).cgColor,
+    ]
+    glass.layer.borderColor = outline.withAlphaComponent(dark ? 0.18 : 0.11).cgColor
+    layer.shadowOpacity = dark ? 0.34 : 0.12
+  }
 
   override func layoutSubviews() {
     super.layoutSubviews()
     glass.frame = bounds
     glass.layer.cornerRadius = bounds.height / 2
-    if #unavailable(iOS 26.0) {
-      glass.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
+    glass.layer.borderWidth = 0.75
+    refreshAppearance()
+    guard let tintView else { return }
+    tintView.frame = glass.bounds
+    highlight.frame = CGRect(x: 0, y: 0, width: bounds.width, height: 3)
+    if layer.shadowPath?.boundingBoxOfPath != bounds {
       layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: bounds.height / 2).cgPath
     }
   }
@@ -110,7 +153,10 @@ final class T3SidebarTabBarView: ExpoView, UITabBarDelegate {
     didSet { composeButton.accessibilityLabel = composeLabel }
   }
   var appearance = "light" {
-    didSet { overrideUserInterfaceStyle = appearance == "dark" ? .dark : .light }
+    didSet {
+      overrideUserInterfaceStyle = appearance == "dark" ? .dark : .light
+      refreshAppearance()
+    }
   }
 
   required init(appContext: AppContext? = nil) {
@@ -141,6 +187,9 @@ final class T3SidebarTabBarView: ExpoView, UITabBarDelegate {
     composeButton.addAction(UIAction { [weak self] _ in self?.onCompose() }, for: .touchUpInside)
     composeButton.isHidden = true
     addSubview(composeButton)
+    registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: T3SidebarTabBarView, _: UITraitCollection) in
+      view.updateSelection()
+    }
     configureCompose()
     prepareItems()
     updateItems()
@@ -151,10 +200,11 @@ final class T3SidebarTabBarView: ExpoView, UITabBarDelegate {
     if compact {
       configuration = .plain()
       configuration.contentInsets = .zero
-    } else if #available(iOS 26.0, *) {
-      configuration = .glass()
     } else {
       configuration = .gray()
+      #if compiler(>=6.2)
+      if #available(iOS 26.0, *) { configuration = .glass() }
+      #endif
     }
     configuration.cornerStyle = .capsule
     configuration.baseForegroundColor = .label
@@ -203,6 +253,7 @@ final class T3SidebarTabBarView: ExpoView, UITabBarDelegate {
         }, for: .touchUpInside)
         compactItems.addArrangedSubview(button)
       }
+      setNeedsLayout()
     }
     updateSelection()
   }
@@ -216,6 +267,8 @@ final class T3SidebarTabBarView: ExpoView, UITabBarDelegate {
     compactItems.frame = compactBar.bounds.insetBy(dx: 4, dy: 4)
     compactCompose.frame = CGRect(x: bounds.maxX - size, y: top, width: size, height: size)
     composeButton.frame = compactCompose.frame
+    compactItems.layoutIfNeeded()
+    refreshAppearance()
   }
 
   private func layoutCompose(alongside frame: CGRect) {
@@ -235,6 +288,12 @@ final class T3SidebarTabBarView: ExpoView, UITabBarDelegate {
 
   override func didMoveToWindow() {
     super.didMoveToWindow()
+    refreshAppearance()
+  }
+
+  private func refreshAppearance() {
+    compactBar.refreshAppearance()
+    compactCompose.refreshAppearance()
     updateSelection()
   }
 
@@ -250,13 +309,34 @@ final class T3SidebarTabBarView: ExpoView, UITabBarDelegate {
   }
 
   private func updateSelection() {
+    let dark = traitCollection.userInterfaceStyle == .dark
     for case let button as UIButton in compactItems.arrangedSubviews {
       guard tabs.indices.contains(button.tag), let item = itemsByTab[tabs[button.tag]] else { continue }
       let active = tabs[button.tag] == selectedTab
       button.accessibilityTraits = active ? [.button, .selected] : [.button]
       button.tintColor = active ? selectedColor : .label
-      button.backgroundColor = active ? selectedColor.withAlphaComponent(0.12) : .clear
       button.layer.cornerRadius = 23
+      if active {
+        button.backgroundColor = UIColor.white.withAlphaComponent(dark ? 0.16 : 0.96)
+        button.layer.borderWidth = 0.5
+        button.layer.borderColor = dark
+          ? UIColor.white.withAlphaComponent(0.14).cgColor
+          : UIColor.black.withAlphaComponent(0.06).cgColor
+        button.layer.masksToBounds = false
+        button.layer.shadowColor = UIColor.black.cgColor
+        button.layer.shadowOpacity = dark ? 0 : 0.08
+        button.layer.shadowOffset = CGSize(width: 0, height: 2)
+        button.layer.shadowRadius = 5
+        if !button.bounds.isEmpty, button.layer.shadowPath?.boundingBoxOfPath != button.bounds {
+          button.layer.shadowPath = UIBezierPath(roundedRect: button.bounds, cornerRadius: button.layer.cornerRadius).cgPath
+        }
+      } else {
+        button.backgroundColor = .clear
+        button.layer.borderWidth = 0
+        button.layer.borderColor = nil
+        button.layer.shadowOpacity = 0
+        button.layer.shadowPath = nil
+      }
       button.setImage(active ? (item.selectedImage ?? item.image) : item.image, for: .normal)
     }
     guard let item = itemsByTab[selectedTab], tabBar.items?.contains(item) == true else { return }
