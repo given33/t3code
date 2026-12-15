@@ -317,6 +317,7 @@ it("keeps a focused inspector registered across renders and updates its content"
   } = {};
   const load = (name: string) => {
     if (name === "react" || name.startsWith("react/")) return requireMobile(name);
+    if (name === "react-native-reanimated") return { ReduceMotion: { System: "system" } };
     if (name === "./adaptive-workspace-context")
       return {
         useAdaptiveWorkspaceLayout: () => ({ registerWorkspaceInspector }),
@@ -386,15 +387,21 @@ it("keeps a focused inspector registered across renders and updates its content"
 });
 
 it.each([false, true])(
-  "embedded phones preserve the parent route when opening an agent (sheet=%s)",
+  "embedded main threads leave agent navigation to the full-screen stack (sheet=%s)",
   (fromAgents) => {
     using screen = setup(fromAgents, false, false, true);
     const target = { type: "thread", ...screen.source, threadId: "child" } as const;
-    expect(screen.open(target)).toBe(true);
-    expect(screen.state.routes.map((route) => route.name)).toEqual(["Home", "Thread"]);
-    expect(screen.state.routes.at(-1)).toMatchObject({
-      key: screen.parentKey,
-      params: { ...screen.source, inspector: target },
-    });
+    const before = screen.state;
+    expect(screen.open(target)).toBe(false);
+    expect(screen.state).toBe(before);
+    expect(
+      screen.state.routes.find((route) => route.key === screen.parentKey)?.params,
+    ).toMatchObject(screen.source);
+    if (!fromAgents) {
+      screen.openLinked("child");
+      expect(screen.state.routes.at(-1)?.params).toMatchObject({ threadId: "child" });
+      screen.dispatch(StackActions.pop());
+      expect(screen.state.routes.at(-1)?.key).toBe(screen.parentKey);
+    }
   },
 );

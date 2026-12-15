@@ -1,7 +1,8 @@
 import { useMagpieCanvasColor } from "./magpieTheme";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { MAGPIE_THREAD_HEADER_HEIGHT } from "../../lib/layoutMetrics";
-import { MagpiePaneBottomInsetContext, useMagpieEmbed } from "./MagpieEmbedContext";
+import { MagpieTerminalOpenContext, useMagpieEmbed } from "./MagpieEmbedContext";
+import { composerKeyboardStickyEnabled } from "./ThreadComposer.logic";
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { useOpenThreadInspector } from "./thread-inspector-navigation";
@@ -310,6 +311,7 @@ export interface ThreadDetailScreenProps {
   readonly historyControls?: ThreadFeedHistoryControls;
   readonly activeThreadBusy: boolean;
   readonly canStopThread: boolean;
+  readonly stoppingThread?: boolean;
   readonly queuedRunEdit: QueuedRunEdit | null;
   readonly composerDraftKey: string | null;
   readonly followUpBehavior: FollowUpBehavior;
@@ -660,7 +662,8 @@ function ThreadDetailBody(
   if (sendingWithKeyboard && !isKeyboardVisible) setSendingWithKeyboard(false);
   const hasSidebarTabBar = useSidebarWorkspaceTabs() === "picker";
   const composerBottomInset = useComposerBottomInset(isKeyboardVisible);
-  const composerKeyboardOffset = composerBottomInset + use(MagpiePaneBottomInsetContext);
+  const composerKeyboardOffset = composerBottomInset;
+  const terminalOpen = use(MagpieTerminalOpenContext);
   const contentPresentationKind = props.contentPresentation.kind;
   const interruptThreadTurn = useAtomCommand(threadEnvironment.interruptTurn, {
     reportFailure: false,
@@ -969,8 +972,8 @@ function ThreadDetailBody(
       return connectionStatus;
     }
     // Before the request check: an agent stuck on an approval may also ignore Stop.
-    if (runStop !== null && contentPresentationKind === "ready") {
-      const unresponsive = runStop.state === "unresponsive";
+    if ((runStop !== null || props.stoppingThread) && contentPresentationKind === "ready") {
+      const unresponsive = runStop?.state === "unresponsive";
       return {
         kind: "stop",
         unresponsive,
@@ -1199,10 +1202,15 @@ function ThreadDetailBody(
   const reservedKeyboardHeight =
     lastKnownKeyboardHeight > 0 ? lastKnownKeyboardHeight : ESTIMATED_KEYBOARD_HEIGHT;
   // Waiting for a visibility render misses the first keyboard frames.
-  const keyboardStickyEnabled =
-    Platform.OS === "ios"
-      ? deviceType !== "duo-unfolded" || (composerOwnsKeyboard && !sidebarSearchActive)
-      : !keyboardStateSuspect;
+  const keyboardStickyEnabled = composerKeyboardStickyEnabled({
+    embedded: embed.embeddedMode === "magpie-omni",
+    terminalOpen,
+    composerFocused,
+    platformEnabled:
+      Platform.OS === "ios"
+        ? deviceType !== "duo-unfolded" || (composerOwnsKeyboard && !sidebarSearchActive)
+        : !keyboardStateSuspect,
+  });
   const estimatedOverlayHeight = composerOverlapHeight;
   const contentInsetEndAdjustment = useSharedValue(estimatedOverlayHeight);
   const reportedOverlayHeight = useRef(estimatedOverlayHeight);
@@ -2203,6 +2211,9 @@ function ThreadDetailBody(
                           props.activePendingUserInput === null
                         }
                         canStopThread={props.canStopThread}
+                        stoppingThread={
+                          props.stoppingThread === true || runStop?.state === "stopping"
+                        }
                         environmentId={props.environmentId}
                         projectCwd={props.threadCwd ?? props.projectWorkspaceRoot}
                         // Keep follow-ups in the draft until server creation succeeds, or rejection strands them in the outbox.

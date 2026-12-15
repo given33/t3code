@@ -16,10 +16,10 @@ export type MagpieVoiceHudProps = {
 
 export const SILENCE: readonly number[] = Array.from({ length: 13 }, () => 0);
 
-export function voiceStageGeometry(width: number, height: number, bottom: number) {
+export function voiceStageGeometry(width: number, height: number, bottom: number, tabInset = 0) {
   const stageWidth = Math.min(width, 520);
   const stageHeight = Math.min(stageWidth * 0.76336, 350, height * 0.55);
-  const inset = Math.max(0, bottom - 34);
+  const inset = Math.max(0, bottom - 34, tabInset);
   const left = (width - stageWidth) / 2;
   const top = height - inset - stageHeight;
   const wing = (start: number, end: number) => ({
@@ -67,6 +67,7 @@ export function useVoiceHud(
     readonly width: number;
     readonly height: number;
     readonly bottom: number;
+    readonly hidesTabBar?: boolean;
     readonly reduced: boolean;
     readonly sample: (levels: readonly number[]) => void;
     readonly select: () => void;
@@ -74,7 +75,7 @@ export function useVoiceHud(
     readonly dismissKeyboard?: () => void;
   },
 ) {
-  const { dictationAdapter: adapter } = useMagpieEmbed();
+  const { dictationAdapter: adapter, bottomTabInset } = useMagpieEmbed();
   const gt = useGT();
   const [state, setState] = useState<MagpieVoiceState>({
     phase: "idle",
@@ -137,6 +138,7 @@ export function useVoiceHud(
       );
     if (next.phase === "starting" || next.phase === "recording") setStage(next);
     else if (input.reduced) setStage(null);
+    else if (next.phase === "finishing") setStage(next);
     setState(next);
   });
   const session = useRef<MagpieVoiceSession | null>(null);
@@ -175,7 +177,12 @@ export function useVoiceHud(
     timer = setTimeout(tick, 50_000);
     return () => clearTimeout(timer);
   }, [recording]);
-  const geometry = voiceStageGeometry(input.width, input.height, input.bottom);
+  const geometry = voiceStageGeometry(
+    input.width,
+    input.height,
+    input.bottom,
+    input.hidesTabBar ? 0 : bottomTabInset,
+  );
   const origin = useRef({ x: 0, y: 0 });
   const shouldStart = useEffectEvent(() => !props.disabled);
   const press = useEffectEvent(() => {

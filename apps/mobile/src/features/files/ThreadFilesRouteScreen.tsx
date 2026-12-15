@@ -86,6 +86,7 @@ import {
   basename,
   fileHeaderSubtitle,
   fileRoutePathSegments,
+  normalizeFileRoutePath,
   isAbsolutePath,
   resolveWorkspaceFilePath,
   resolveWorkspaceRelativeFilePath,
@@ -206,14 +207,6 @@ type FileViewMode = "preview" | "source";
 function firstRouteParam(value: string | string[] | undefined): string | null {
   const first = Array.isArray(value) ? value[0] : value;
   return first === undefined || first.trim().length === 0 ? null : first;
-}
-
-function normalizeRoutePath(value: string | string[] | undefined): string | null {
-  const path = Array.isArray(value) ? value.join("/") : value;
-  if (path === undefined || path.trim().length === 0) {
-    return null;
-  }
-  return path;
 }
 
 function normalizeRouteLine(value: string | null): number | null {
@@ -423,7 +416,7 @@ function useThreadFilesWorkspace(params: {
     cwd: routeCwd ?? selectedThreadCwd ?? project?.workspaceRoot ?? null,
     environmentId,
     projectName: routeProjectName ?? project?.title ?? "Files",
-    relativePath: normalizeRoutePath(params.path),
+    relativePath: normalizeFileRoutePath(params.path),
     selectedThread,
     threadId,
   };
@@ -668,7 +661,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
   } = useThreadFilesWorkspace(props.route.params);
   const cwd =
     workspaceCwd ??
-    (threadId && relativePath && isAbsolutePath(relativePath)
+    (relativePath && isAbsolutePath(relativePath)
       ? relativePath.slice(
           0,
           Math.max(relativePath.lastIndexOf("/"), relativePath.lastIndexOf("\\")) + 1,
@@ -781,15 +774,15 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
       metadataKind: metadata.data?.kind,
       activeMode: resolvedActiveMode,
     });
+  const readPath =
+    relativePath && isAbsolutePath(relativePath)
+      ? (resolveWorkspaceRelativeFilePath(cwd, relativePath) ?? relativePath)
+      : relativePath;
   const fileQuery = useEnvironmentQuery(
-    canReadFiles &&
-      environmentId !== null &&
-      cwd !== null &&
-      relativePath !== null &&
-      needsFileContents
+    canReadFiles && environmentId !== null && cwd !== null && readPath !== null && needsFileContents
       ? projectEnvironment.readFile({
           environmentId,
-          input: { cwd, relativePath },
+          input: { cwd, relativePath: readPath },
         })
       : null,
   );
@@ -1272,7 +1265,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
             mediaSource={mediaSource}
             resolveVideoUri={assetPreview.refresh}
             fileContents={fileContents}
-            fileError={decodedTextPending ? null : fileQuery.error}
+            fileError={decodedTextPending ? null : (fileQuery.error ?? metadata.error)}
             initialLine={targetLine}
             relativePath={relativePath}
             threadId={threadId}

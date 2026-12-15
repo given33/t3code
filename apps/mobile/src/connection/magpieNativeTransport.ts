@@ -395,12 +395,21 @@ export function createMagpieNativeTransport(
       },
     );
   };
+  const getCachedMedia = async (cacheKey: string) => {
+    const session = handle();
+    if (!current(session)) throw cancelled();
+    if (directOnly || !bridge.getCachedMedia) return null;
+    const media = await bridge.getCachedMedia({ ...session, cacheKey }).catch(() => null);
+    if (!current(session)) throw cancelled();
+    return media?.fileUri.startsWith("file://") && media.byteLength > 0 ? media : null;
+  };
   const download = (
     url: string,
     options?: {
       signal?: AbortSignal;
       headers?: HeadersInit;
       suggestedFilename?: string;
+      cacheKey?: string;
       onProgress?: (progress: FileTransferProgress) => void;
     },
   ): Promise<MagpieBridgeDownloadResponse> => {
@@ -412,6 +421,7 @@ export function createMagpieNativeTransport(
           requestId,
           ...session,
           url: safeUrl,
+          ...(options?.cacheKey ? { cacheKey: options.cacheKey } : {}),
           ...(headers ? { headers } : {}),
           ...(options?.suggestedFilename === undefined
             ? {}
@@ -685,6 +695,7 @@ export function createMagpieNativeTransport(
     fetchAsset,
     httpLayer: layerRemoteHttpClient(fetchEnvironment),
     createSocket,
+    getCachedMedia,
     download,
     upload,
     updateHost,

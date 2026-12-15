@@ -60,6 +60,7 @@ const adapter = {
   },
 };
 const insert = vi.fn();
+const focus = vi.fn();
 async function render(threadKey = "thread", generation = 1, disabled = false) {
   await act(async () =>
     root.render(
@@ -71,7 +72,7 @@ async function render(threadKey = "thread", generation = 1, disabled = false) {
           generation,
         }}
       >
-        <Harness threadKey={threadKey} onInsert={insert} disabled={disabled} />
+        <Harness threadKey={threadKey} onInsert={insert} onFocus={focus} disabled={disabled} />
       </MagpieEmbedProvider>,
     ),
   );
@@ -114,6 +115,7 @@ it("keeps one responder through level and partial updates and inserts without su
   await act(async () => mocks.gesture.onPanResponderRelease());
   await event("final", "spoken draft");
   expect(insert).toHaveBeenCalledWith("spoken draft", false);
+  expect(focus).not.toHaveBeenCalled();
 });
 it("only taps once per changed target and cancels without inserting", async () => {
   await hold();
@@ -153,6 +155,7 @@ it("retains the locked stage until the exit worklet finishes", async () => {
   await tap();
   expect(element.querySelector('[data-locked="true"]')).toBeNull();
   expect(element.querySelector('[data-converting="true"]')).not.toBeNull();
+  expect(mocks.render.mock.lastCall![0].stage.phase).toBe("finishing");
   await event("final", "done");
   expect(element.querySelector('[data-stage="true"]')).not.toBeNull();
   await act(async () => mocks.render.mock.lastCall![0].exited());
@@ -175,6 +178,7 @@ it("fills and focuses the composer for right-wing editing", async () => {
   await act(async () => mocks.gesture.onPanResponderRelease());
   await event("final", "edit this");
   expect(insert).toHaveBeenCalledWith("edit this", true);
+  expect(focus).toHaveBeenCalledOnce();
 });
 it("cancels recording on a thread or generation change and dismisses pending edits", async () => {
   await hold();
@@ -233,6 +237,8 @@ it.each([
   [1194, 834],
 ])("keeps the wings and morphing bubble aligned in %s x %s", (width, height) => {
   const geometry = voiceStageGeometry(width, height, 34);
+  expect(geometry.inset).toBe(0);
+  expect(voiceStageGeometry(width, height, 34, 87).inset).toBe(87);
   const frame = (cancel: number, edit: number) =>
     voiceBubbleFrame(geometry.stageWidth, geometry.editWidth, cancel, edit);
   expect(geometry.left + geometry.stageWidth / 2).toBe(width / 2);

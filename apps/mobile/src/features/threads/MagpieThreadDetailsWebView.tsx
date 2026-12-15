@@ -4,6 +4,7 @@ import { Animated, Pressable, View, type GestureResponderEvent } from "react-nat
 import { WebView } from "react-native-webview";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useGT, useLocale } from "gt-react-native";
+import type { OrchestrationV2Subagent } from "@t3tools/contracts";
 import { AppText as Text } from "../../components/ui/AppText";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -25,7 +26,9 @@ type DetailsProps = {
   readonly visible: boolean;
   readonly environmentId: string;
   readonly threadId: string;
+  readonly subagents?: readonly OrchestrationV2Subagent[] | undefined;
   readonly onClose: () => void;
+  readonly onOpenSubagent?: ((threadId: string) => void) | undefined;
   readonly onOpenExternal?: ((url: string) => void) | undefined;
 };
 
@@ -101,6 +104,9 @@ function ThreadDetailsSurface(props: DetailsProps & { readonly onRetry: () => vo
   const [mode, setMode] = useState<DetailsViewMode>("details");
   const { environmentId, threadId, visible } = props;
   const routePath = threadDetailsPath(environmentId, threadId);
+  const childIds = JSON.stringify(
+    props.subagents?.flatMap((agent) => (agent.childThreadId ? [agent.childThreadId] : [])) ?? [],
+  );
   if (readyRoute && readyRoute !== routePath) setReadyRoute(null);
   const loading = readyRoute !== routePath;
   const hidden = !motion.presented;
@@ -109,12 +115,12 @@ function ThreadDetailsSurface(props: DetailsProps & { readonly onRetry: () => vo
     if (ready.current !== routePath) ready.current = null;
     if (visible) {
       web.current?.injectJavaScript(
-        `window.__MAGPIE_WEB_DETAILS__?.refreshVisible(${JSON.stringify(routePath)});true;`,
+        `window.__MAGPIE_WEB_DETAILS__?.refreshVisible(${JSON.stringify(routePath)},${childIds});true;`,
       );
     } else if (hidden) {
       web.current?.injectJavaScript("window.__MAGPIE_WEB_DETAILS__?.pause();true;");
     }
-  }, [routePath, hidden, visible]);
+  }, [routePath, childIds, hidden, visible]);
   const startLoadingTimer = useCallback(() => {
     clearLoadingTimer();
     if (visible && ready.current !== routePath && !error) {
@@ -176,10 +182,11 @@ function ThreadDetailsSurface(props: DetailsProps & { readonly onRetry: () => vo
         top: loading || mode === "details" ? insets.top + MAGPIE_THREAD_HEADER_HEIGHT : 0,
         left: 0,
         right: 0,
-        bottom: Math.max(insets.bottom, embed.bottomTabInset),
+        bottom: 0,
+        paddingBottom: Math.max(insets.bottom, embed.bottomTabInset),
         zIndex: motion.presented ? 25 : -1,
         paddingTop: fullPage ? insets.top : 0,
-        backgroundColor: fullPage ? canvas : "transparent",
+        backgroundColor: "transparent",
       }}
     >
       {!loading && mode === "feature" ? (
@@ -205,7 +212,10 @@ function ThreadDetailsSurface(props: DetailsProps & { readonly onRetry: () => vo
           </Pressable>
         </View>
       ) : null}
-      <View className="flex-1" style={{ minHeight: 0, backgroundColor: "transparent" }}>
+      <View
+        className="flex-1"
+        style={{ minHeight: 0, backgroundColor: fullPage ? canvas : "transparent" }}
+      >
         {url && !error ? (
           <WebView<object>
             ref={web}
@@ -232,6 +242,18 @@ function ThreadDetailsSurface(props: DetailsProps & { readonly onRetry: () => vo
             onMessage={(event) => {
               const state = parseDetailsViewState(event.nativeEvent.data);
               if (state && "type" in state) {
+                if (state.type === "openSubagent") {
+                  if (
+                    visible &&
+                    !loading &&
+                    state.environmentId === environmentId &&
+                    state.threadId !== threadId &&
+                    (!state.route || state.route === routePath)
+                  ) {
+                    props.onOpenSubagent?.(state.threadId);
+                  }
+                  return;
+                }
                 if (
                   !visible ||
                   loading ||

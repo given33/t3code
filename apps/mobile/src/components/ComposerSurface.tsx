@@ -31,6 +31,7 @@ import { useUniwindTheme } from "../lib/useUniwindTheme";
 import { GlassSurface } from "./ui/GlassSurface";
 
 const COLLAPSED_EDITOR_DEFAULT_INSET = 6;
+const MAGPIE_COMPOSER_TAB_GAP = 10;
 // iOS puts line-height slack above glyphs. DM Sans's lowercase midline is
 // descender (0.31em) + half x-height (0.504em) above the line bottom.
 const LOWERCASE_MIDLINE_EM = 0.562;
@@ -293,7 +294,7 @@ export function useComposerBottomInset(keyboardVisible = false) {
   const bottomSafeArea =
     Platform.OS === "ios" ? (windowMetrics?.safeArea.bottom ?? insets.bottom) : insets.bottom;
   // Host measurement already includes its home indicator; take the maximum, never sum them.
-  const measuredInset = Math.max(0, embed.bottomTabInset, bottomSafeArea);
+  const measuredInset = Math.max(0, embed.bottomTabInset, bottomSafeArea) + MAGPIE_COMPOSER_TAB_GAP;
   const [closedInset, setClosedInset] = useState(measuredInset);
   if (embed.embeddedMode === "magpie-omni") {
     if (!keyboardVisible && closedInset !== measuredInset) setClosedInset(measuredInset);

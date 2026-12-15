@@ -90,21 +90,21 @@ afterEach(async () => {
   element.remove();
 });
 it("uses the host measurement once instead of adding the home indicator or stale pushed safe area", async () => {
-  expect(actual.bottom).toBe(80);
+  expect(actual.bottom).toBe(90);
   mocks.host = 0;
   await render();
-  expect(actual.bottom).toBe(34);
+  expect(actual.bottom).toBe(44);
 });
 it("keeps the same sticky view and list offset through transient UIKit bar measurements", async () => {
   for (const inset of [0, 36, 300, 74]) {
     mocks.host = inset;
     await render(false, true, true);
-    expect(actual.bottom).toBe(80);
+    expect(actual.bottom).toBe(90);
   }
   await render(true, true, true);
   expect(actual.bottom).toBe(2);
   await render();
-  expect(actual.bottom).toBe(74);
+  expect(actual.bottom).toBe(84);
 });
 it("keeps the two-row editor expanded with the same glass shape even on iPad", () => {
   expect(actual.chrome).toMatchObject({
@@ -137,11 +137,11 @@ it("keeps the full-width input above the bottom toolbar after content measuremen
   expect(actual.editor.editorProps.scrollEnabled).toBe(false);
 });
 
-it("uses only the compact gutter while a terminal or subagent parent handles the bottom edge, and restores the host inset on close", async () => {
+it("uses only the compact gutter when an ancestor already handles the bottom edge", async () => {
   await render(true);
   expect(actual.bottom).toBe(2);
   await render(false);
-  expect(actual.bottom).toBe(80);
+  expect(actual.bottom).toBe(90);
   await render(true, false);
   expect(actual.bottom).not.toBe(2);
 });

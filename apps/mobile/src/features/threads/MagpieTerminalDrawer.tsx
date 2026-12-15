@@ -18,6 +18,9 @@ import {
 } from "react-native";
 import { useGT, useMessages } from "gt-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useReanimatedKeyboardAnimation } from "react-native-keyboard-controller";
+import Reanimated, { useAnimatedStyle } from "react-native-reanimated";
+import { MAGPIE_THREAD_HEADER_HEIGHT } from "../../lib/layoutMetrics";
 import * as Clipboard from "expo-clipboard";
 import { AsyncResult } from "effect/reactivity";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -82,6 +85,22 @@ export function MagpieTerminalDrawer(props: DrawerProps) {
   const theme = getMobileTerminalTheme(preferences.themeId, preferences.themeAppearance);
   const [height, setHeight] = useState(window.height * 0.44);
   const [expanded, setExpanded] = useState(false);
+  const keyboard = useReanimatedKeyboardAnimation();
+  const tabInset = Math.max(insets.bottom, embed.bottomTabInset);
+  const availableHeight = window.height - insets.top - MAGPIE_THREAD_HEADER_HEIGHT;
+  const drawerHeight = expanded ? window.height * 0.75 : Math.min(height, window.height * 0.75);
+  const drawerStyle = useAnimatedStyle(() => {
+    const bottom = Math.max(0, -keyboard.height.value);
+    return {
+      position: "absolute",
+      left: 0,
+      right: 0,
+      bottom,
+      height: Math.max(0, Math.min(drawerHeight, availableHeight - bottom)),
+      paddingBottom: Math.max(0, tabInset * (1 - keyboard.progress.value)),
+      backgroundColor: theme.background,
+    };
+  });
   const [split, setSplit] = useState<"horizontal" | "vertical">("horizontal");
   const [panes, setPanes] = useState([props.terminalId]);
   const [selected, setSelected] = useState(props.terminalId);
@@ -207,124 +226,126 @@ export function MagpieTerminalDrawer(props: DrawerProps) {
     </Pressable>
   );
   return (
-    <Animated.View
-      testID="magpie-terminal-drawer"
-      className="border-t border-border"
-      style={{
-        transform: [{ translateY: motion.offset }],
-        opacity: motion.opacity,
-        height: expanded ? window.height * 0.75 : Math.min(height, window.height * 0.75),
-        backgroundColor: theme.background,
-        paddingBottom: Math.max(insets.bottom, embed.bottomTabInset),
-        overflow: "hidden",
-      }}
-    >
-      <View
-        {...gesture.panHandlers}
-        accessibilityLabel={gt`Resize terminal drawer`}
-        style={{ height: 15, alignItems: "center", justifyContent: "center" }}
+    <Reanimated.View style={drawerStyle} testID="magpie-terminal-drawer">
+      <Animated.View
+        className="border-t border-border"
+        style={{
+          transform: [{ translateY: motion.offset }],
+          opacity: motion.opacity,
+          flex: 1,
+          backgroundColor: theme.background,
+          overflow: "hidden",
+        }}
       >
-        <View className="bg-border" style={{ width: 32, height: 3, borderRadius: 2 }} />
-      </View>
-      <View className="flex-row items-center justify-between px-2 pb-1">
-        <Text className="text-xs text-foreground-muted">{gt`Terminal`}</Text>
-        <View className="flex-row items-center gap-1">
-          <View className="flex-row rounded-lg border border-border">
-            {action(
-              { ios: "rectangle.split.1x2", android: "terminal" },
-              gt`Split terminal horizontally`,
-              () => create("horizontal"),
-              !canOperate || panes.length >= MAX_TERMINALS_PER_GROUP,
-            )}
-            {action(
-              "square.split.2x1",
-              gt`Split terminal vertically`,
-              () => create("vertical"),
-              !canOperate || panes.length >= MAX_TERMINALS_PER_GROUP,
-            )}
-            {action("plus", gt`Open new terminal`, () => create(), !canOperate)}
-            {action("trash", gt`Close terminal`, closeActive, !canOperate || !activeId)}
-          </View>
-          {action(
-            expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-            gt`Toggle terminal fullscreen`,
-            () => setExpanded(!expanded),
-          )}
-          {action("chevron.down", gt`Close terminal drawer`, () => motion.close(props.onClose))}
-        </View>
-      </View>
-      {sessions.length > 1 ? (
-        <ScrollView
-          horizontal
-          className="max-h-9"
-          contentContainerStyle={{ gap: 12, paddingHorizontal: 12 }}
+        <View
+          {...gesture.panHandlers}
+          accessibilityLabel={gt`Resize terminal drawer`}
+          style={{ height: 15, alignItems: "center", justifyContent: "center" }}
         >
-          {sessions.map((session) => (
-            <Pressable
-              key={session.terminalId}
-              onPress={() => select(session.terminalId)}
-              className="py-2"
-            >
-              <Text
-                className={
-                  session.terminalId === activeId
-                    ? "text-xs text-foreground"
-                    : "text-xs text-foreground-muted"
-                }
+          <View className="bg-border" style={{ width: 32, height: 3, borderRadius: 2 }} />
+        </View>
+        <View className="flex-row items-center justify-between px-2 pb-1">
+          <Text className="text-xs text-foreground-muted">{gt`Terminal`}</Text>
+          <View className="flex-row items-center gap-1">
+            <View className="flex-row rounded-lg border border-border">
+              {action(
+                { ios: "rectangle.split.1x2", android: "terminal" },
+                gt`Split terminal horizontally`,
+                () => create("horizontal"),
+                !canOperate || panes.length >= MAX_TERMINALS_PER_GROUP,
+              )}
+              {action(
+                "square.split.2x1",
+                gt`Split terminal vertically`,
+                () => create("vertical"),
+                !canOperate || panes.length >= MAX_TERMINALS_PER_GROUP,
+              )}
+              {action("plus", gt`Open new terminal`, () => create(), !canOperate)}
+              {action("trash", gt`Close terminal`, closeActive, !canOperate || !activeId)}
+            </View>
+            {action(
+              expanded
+                ? "arrow.down.right.and.arrow.up.left"
+                : "arrow.up.left.and.arrow.down.right",
+              gt`Toggle terminal fullscreen`,
+              () => setExpanded(!expanded),
+            )}
+            {action("chevron.down", gt`Close terminal drawer`, () => motion.close(props.onClose))}
+          </View>
+        </View>
+        {sessions.length > 1 ? (
+          <ScrollView
+            horizontal
+            className="max-h-9"
+            contentContainerStyle={{ gap: 12, paddingHorizontal: 12 }}
+          >
+            {sessions.map((session) => (
+              <Pressable
+                key={session.terminalId}
+                onPress={() => select(session.terminalId)}
+                className="py-2"
               >
-                {session.displayLabel}
-              </Text>
-            </Pressable>
-          ))}
-        </ScrollView>
-      ) : null}
-      {known.error !== null ? (
-        <Text accessibilityRole="alert" className="px-3 text-xs text-danger">
-          {gt`Could not load terminals`}
-        </Text>
-      ) : null}
-      {panes.length === 0 ? (
-        <View className="flex-1 items-center justify-center gap-3">
-          <Text className="text-sm text-foreground-muted">
-            {gt`No terminal sessions for this thread yet.`}
+                <Text
+                  className={
+                    session.terminalId === activeId
+                      ? "text-xs text-foreground"
+                      : "text-xs text-foreground-muted"
+                  }
+                >
+                  {session.displayLabel}
+                </Text>
+              </Pressable>
+            ))}
+          </ScrollView>
+        ) : null}
+        {known.error !== null ? (
+          <Text accessibilityRole="alert" className="px-3 text-xs text-danger">
+            {gt`Could not load terminals`}
           </Text>
-          <Pressable disabled={!canOperate} onPress={() => create()}>
-            <Text>{gt`New Terminal`}</Text>
-          </Pressable>
-        </View>
-      ) : canRead || canOperate ? (
-        <View style={{ flex: 1, flexDirection: split === "horizontal" ? "column" : "row" }}>
-          {panes.map((id) => {
-            const summary = known.sessions?.find((session) => session.target.terminalId === id)
-              ?.state.summary;
-            return (
-              <View
-                key={id}
-                className="border-border"
-                style={{
-                  flex: 1,
-                  minWidth: 0,
-                  minHeight: 0,
-                  borderWidth: panes.length > 1 ? 0.5 : 0,
-                }}
-                onTouchStart={() => props.onSelect(id)}
-              >
-                <AttachedTerminal
-                  key={`${id}:${canOperate}`}
-                  {...props}
-                  terminalId={id}
-                  canOperate={canOperate}
-                  cwd={summary?.cwd ?? props.cwd}
-                  worktreePath={summary ? summary.worktreePath : props.worktreePath}
-                />
-              </View>
-            );
-          })}
-        </View>
-      ) : (
-        <Text>{gt`Terminal access is not available`}</Text>
-      )}
-    </Animated.View>
+        ) : null}
+        {panes.length === 0 ? (
+          <View className="flex-1 items-center justify-center gap-3">
+            <Text className="text-sm text-foreground-muted">
+              {gt`No terminal sessions for this thread yet.`}
+            </Text>
+            <Pressable disabled={!canOperate} onPress={() => create()}>
+              <Text>{gt`New Terminal`}</Text>
+            </Pressable>
+          </View>
+        ) : canRead || canOperate ? (
+          <View style={{ flex: 1, flexDirection: split === "horizontal" ? "column" : "row" }}>
+            {panes.map((id) => {
+              const summary = known.sessions?.find((session) => session.target.terminalId === id)
+                ?.state.summary;
+              return (
+                <View
+                  key={id}
+                  className="border-border"
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    minHeight: 0,
+                    borderWidth: panes.length > 1 ? 0.5 : 0,
+                  }}
+                  onTouchStart={() => props.onSelect(id)}
+                >
+                  <AttachedTerminal
+                    key={`${id}:${canOperate}`}
+                    {...props}
+                    terminalId={id}
+                    canOperate={canOperate}
+                    cwd={summary?.cwd ?? props.cwd}
+                    worktreePath={summary ? summary.worktreePath : props.worktreePath}
+                  />
+                </View>
+              );
+            })}
+          </View>
+        ) : (
+          <Text>{gt`Terminal access is not available`}</Text>
+        )}
+      </Animated.View>
+    </Reanimated.View>
   );
 }
 

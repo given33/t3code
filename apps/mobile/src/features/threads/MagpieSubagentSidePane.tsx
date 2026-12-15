@@ -17,11 +17,6 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useGT, useMessages } from "gt-react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
-import {
-  MagpieBottomInsetHandledContext,
-  MagpiePaneBottomInsetContext,
-  useMagpieEmbed,
-} from "./MagpieEmbedContext";
 import { InspectorContentScope } from "./thread-inspector-preview";
 import { ThreadPreviewRoute } from "./thread-preview-route";
 import { ThreadInspectorNavigationContext } from "./thread-inspector-navigation";
@@ -53,9 +48,7 @@ export function MagpieSubagentSidePane(props: {
   const gt = useGT();
   const messages = useMessages();
   const canvas = useMagpieCanvasColor();
-  const embed = useMagpieEmbed();
   const insets = useSafeAreaInsets();
-  const paneBottomInset = Math.max(insets.bottom, embed?.bottomTabInset ?? 0);
   const width = useWindowDimensions().width * 0.88;
   const [menu, setMenu] = useState(false);
   const [terminal, setTerminal] = useState({ threadId: "", enabled: false, visible: false });
@@ -141,7 +134,7 @@ export function MagpieSubagentSidePane(props: {
         top: 0,
         right: 0,
         left: 0,
-        bottom: paneBottomInset,
+        bottom: 0,
         zIndex: 30,
       }}
     >
@@ -236,27 +229,23 @@ export function MagpieSubagentSidePane(props: {
           className="flex-1"
           style={{ flex: 1, minHeight: 0, backgroundColor: canvas }}
         >
-          <MagpieBottomInsetHandledContext value={true}>
-            <MagpiePaneBottomInsetContext value={paneBottomInset}>
-              <ThreadInspectorNavigationContext
-                value={(target) => {
-                  if (target.type === "thread" && target.environmentId === props.environmentId) {
-                    if (target.threadId === props.parentThreadId) close();
-                    else select(target.threadId);
-                  }
-                }}
+          <ThreadInspectorNavigationContext
+            value={(target) => {
+              if (target.type === "thread" && target.environmentId === props.environmentId) {
+                if (target.threadId === props.parentThreadId) close();
+                else select(target.threadId);
+              }
+            }}
+          >
+            <InspectorContentScope>
+              <ThreadPreviewRoute
+                environmentId={props.environmentId}
+                threadId={props.childThreadId}
               >
-                <InspectorContentScope>
-                  <ThreadPreviewRoute
-                    environmentId={props.environmentId}
-                    threadId={props.childThreadId}
-                  >
-                    {(route) => props.renderThread(route, onTerminal)}
-                  </ThreadPreviewRoute>
-                </InspectorContentScope>
-              </ThreadInspectorNavigationContext>
-            </MagpiePaneBottomInsetContext>
-          </MagpieBottomInsetHandledContext>
+                {(route) => props.renderThread(route, onTerminal)}
+              </ThreadPreviewRoute>
+            </InspectorContentScope>
+          </ThreadInspectorNavigationContext>
         </View>
         {switcher.presented ? (
           <Animated.View

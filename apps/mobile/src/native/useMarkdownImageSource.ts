@@ -1,4 +1,5 @@
-import { localizeMagpieAssetUrl } from "../connection/magpieSession";
+import { getCachedMedia, localizeMagpieAssetUrl } from "../connection/magpieSession";
+import { assetImageCacheKey } from "../lib/assetImageSource";
 import { resolveFilesystemReadAccess } from "@t3tools/client-runtime/state/filesystem";
 import { useEnvironmentPresentation } from "../state/presentation";
 import { useEnvironmentQuery } from "../state/query";
@@ -11,7 +12,7 @@ import { useCallback } from "react";
 import * as Option from "effect/Option";
 
 import { m } from "../i18n/messages";
-import { assetEnvironment } from "../state/assets";
+import { assetEnvironment, immutableMediaKey } from "../state/assets";
 import { environmentSession, usePreparedConnection } from "../state/session";
 import { useAtomQueryRunner } from "../state/use-atom-query-runner";
 
@@ -45,11 +46,15 @@ export function useMarkdownImageSource(props: {
         imageEmbed: true,
       });
       if (media?.access === "direct") return { uri: normalizeNativeMarkdownUrl(media.uri) };
+      if (captured || media === null || media.access === "unavailable")
+        throw new Error("Markdown image is unavailable");
+      const cacheKey = immutableMediaKey(environmentId, media.resource);
+      if (cacheKey) {
+        const uri = await getCachedMedia(cacheKey);
+        if (uri) return { uri };
+      }
       if (
-        captured ||
         !fileAccess.canReadFiles ||
-        media === null ||
-        media.access === "unavailable" ||
         httpBaseUrl === null ||
         connectionPhase === "offline" ||
         connectionPhase === "error" ||
@@ -61,7 +66,15 @@ export function useMarkdownImageSource(props: {
       if (result._tag !== "Success") throw new Error("Could not authorize Markdown image");
       const uri = resolveAssetUrl(httpBaseUrl, result.value.relativeUrl);
       if (uri === null) throw new Error("Markdown image URL is invalid");
-      return { uri: await localizeMagpieAssetUrl(uri) };
+      return {
+        uri: await localizeMagpieAssetUrl(
+          uri,
+          undefined,
+          undefined,
+          undefined,
+          assetImageCacheKey(environmentId, media.resource, result.value.fileRevision),
+        ),
+      };
     },
     [
       captured,

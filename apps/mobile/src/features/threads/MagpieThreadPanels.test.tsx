@@ -37,6 +37,7 @@ const mocks = vi.hoisted(() => ({
   surface: vi.fn(),
   route: vi.fn(),
   insetHandled: vi.fn(),
+  keyboard: { height: { value: 0 }, progress: { value: 0 } },
   session: {
     status: "running",
     version: 1,
@@ -169,10 +170,24 @@ vi.mock("react-native", () => ({
     </button>
   ),
 }));
+vi.mock("react-native-keyboard-controller", () => ({
+  useReanimatedKeyboardAnimation: () => mocks.keyboard,
+}));
 vi.mock("react-native-reanimated", () => ({
+  useAnimatedStyle: (style: () => object) => style(),
   default: {
-    View: ({ children, style }: { children?: ReactNode; style?: object }) => (
-      <div style={style}>{children}</div>
+    View: ({
+      children,
+      style,
+      testID,
+    }: {
+      children?: ReactNode;
+      style?: object;
+      testID?: string;
+    }) => (
+      <div style={style} data-testid={testID}>
+        {children}
+      </div>
     ),
   },
   SlideInRight: { duration: () => ({ reduceMotion: () => ({}) }) },
@@ -343,6 +358,8 @@ function reset() {
   vi.clearAllMocks();
   mocks.insets = { top: 0, right: 0, bottom: 0, left: 0 };
   mocks.embed.bottomTabInset = 0;
+  mocks.keyboard.height.value = 0;
+  mocks.keyboard.progress.value = 0;
   mocks.uuidSequence = 0;
   mocks.canvas = "#FFFFFF";
   mocks.canOperate = true;
@@ -407,9 +424,7 @@ describe("Magpie thread panels", () => {
       const header = pane.firstElementChild as HTMLElement;
       expect(overlay.style.position).toBe("absolute");
       expect(overlay.style.top).toBe("0px");
-      expect(overlay.style.bottom).toBe(
-        `${Math.max(mocks.insets.bottom, mocks.embed.bottomTabInset)}px`,
-      );
+      expect(overlay.style.bottom).toBe("0px");
       expect(backdrop.style.inset).toBe("0px");
       expect(pane.style.top).toBe("0px");
       expect(pane.style.bottom).toBe("0px");
@@ -420,13 +435,16 @@ describe("Magpie thread panels", () => {
     },
   );
   it.each([
-    { bottom: 0, bottomTabInset: 0 },
-    { bottom: 34, bottomTabInset: 96 },
-    { bottom: 34, bottomTabInset: 20 },
+    { bottom: 0, bottomTabInset: 0, keyboard: 0 },
+    { bottom: 34, bottomTabInset: 96, keyboard: 0 },
+    { bottom: 34, bottomTabInset: 20, keyboard: 0 },
+    { bottom: 34, bottomTabInset: 96, keyboard: 460 },
   ])(
-    "pads the terminal above bottom=$bottom and host=$bottomTabInset without adding them",
-    ({ bottom, bottomTabInset }) => {
+    "anchors the terminal above bottom=$bottom, host=$bottomTabInset and keyboard=$keyboard",
+    ({ bottom, bottomTabInset, keyboard }) => {
       reset();
+      mocks.keyboard.height.value = -keyboard;
+      mocks.keyboard.progress.value = keyboard ? 1 : 0;
       mocks.insets.bottom = bottom;
       mocks.embed.bottomTabInset = bottomTabInset;
       using screen = setup(
@@ -443,7 +461,12 @@ describe("Magpie thread panels", () => {
       const drawer = screen.container.querySelector<HTMLElement>(
         '[data-testid="magpie-terminal-drawer"]',
       )!;
-      expect(drawer.style.paddingBottom).toBe(`${Math.max(bottom, bottomTabInset)}px`);
+      expect(drawer.style.position).toBe("absolute");
+      expect(drawer.style.bottom).toBe(`${keyboard}px`);
+      expect(drawer.style.height).toBe(`${Math.min(352, 800 - 44 - keyboard)}px`);
+      expect(drawer.style.paddingBottom).toBe(
+        `${keyboard ? 0 : Math.max(bottom, bottomTabInset)}px`,
+      );
       expect(drawer.style.backgroundColor).toBe("white");
       expect(screen.container.textContent).toContain("real terminal output");
     },
@@ -467,7 +490,7 @@ describe("Magpie thread panels", () => {
       ),
     };
     using screen = setup(<MagpieSubagentSidePane {...props} />);
-    expect(mocks.insetHandled).toHaveBeenLastCalledWith(true);
+    expect(mocks.insetHandled).toHaveBeenLastCalledWith(false);
     expect(mocks.route.mock.lastCall![0]).toMatchObject({
       hideInspectorHeader: true,
       route: { params: { environmentId: "env", threadId: "child-a" } },

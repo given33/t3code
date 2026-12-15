@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import { composerDraftActions, composerSendMenu } from "./ThreadComposer.logic";
+import {
+  composerDraftActions,
+  composerKeyboardStickyEnabled,
+  composerSendMenu,
+} from "./ThreadComposer.logic";
 import { resolveComposerSendPresentation } from "./composerSendPresentation";
 
 const draft = {
@@ -18,6 +22,20 @@ const running = {
 } as const;
 
 describe("embedded running composer", () => {
+  it("keeps the chat at the bottom when a terminal or external input owns the keyboard", () => {
+    const input = {
+      embedded: true,
+      terminalOpen: false,
+      composerFocused: true,
+      platformEnabled: true,
+    };
+    expect(composerKeyboardStickyEnabled(input)).toBe(true);
+    expect(composerKeyboardStickyEnabled({ ...input, terminalOpen: true })).toBe(false);
+    expect(composerKeyboardStickyEnabled({ ...input, composerFocused: false })).toBe(false);
+    expect(
+      composerKeyboardStickyEnabled({ ...input, embedded: false, composerFocused: false }),
+    ).toBe(true);
+  });
   it("keeps the idle offline send action separate from steering and queue menus", () => {
     const idle = resolveComposerSendPresentation({
       ...running,

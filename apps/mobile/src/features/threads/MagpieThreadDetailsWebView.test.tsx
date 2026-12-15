@@ -262,7 +262,7 @@ describe("Magpie thread details WebView", () => {
   it("injects the initial theme, updates it, tracks feature mode, returns and closes", async () => {
     using screen = await render();
     expect(web().injectedJavaScriptBeforeContentLoaded).toContain('theme-appearance-mode","light"');
-    expect((screen.container.firstElementChild as HTMLElement).style.bottom).toBe("96px");
+    expect((screen.container.firstElementChild as HTMLElement).style.bottom).toBe("0px");
     mocks.scheme = "dark";
     screen.rerender();
     expect(mocks.inject).toHaveBeenLastCalledWith(detailsThemeScript("dark"));
@@ -345,7 +345,7 @@ describe("Magpie thread details WebView", () => {
     expect(web().source).toEqual(initialSource);
     expect(mocks.prepare).toHaveBeenCalledOnce();
     expect(mocks.inject).toHaveBeenLastCalledWith(
-      'window.__MAGPIE_WEB_DETAILS__?.refreshVisible("/env/second%3Achild");true;',
+      'window.__MAGPIE_WEB_DETAILS__?.refreshVisible("/env/second%3Achild",[]);true;',
     );
     mocks.state = { ...mocks.state, generation: 5 };
     await act(async () => screen.rerender());
@@ -746,7 +746,7 @@ describe("Magpie thread details WebView", () => {
     expect(script).toContain("MutationObserver");
     expect(script).toContain("backToDetails");
     expect(script).not.toContain("pushState");
-    expect(script).not.toContain("openSubagent");
+    expect(script).toContain("openSubagent");
   });
 });
 
@@ -775,8 +775,9 @@ it("keeps details and dialogs transparent and expands only a feature toolbar", a
   expect(mocks.surface?.style).toMatchObject({
     top: 0,
     paddingTop: 59,
-    bottom: 96,
-    backgroundColor: "#FFFFFF",
+    bottom: 0,
+    paddingBottom: 96,
+    backgroundColor: "transparent",
   });
   expect(screen.container.querySelector("button")).toBeNull();
   act(() => web().onMessage?.({ nativeEvent: { data: '{"type":"dismiss"}' } } as never));
@@ -840,14 +841,49 @@ it("dismisses blank space once and lets an open submenu close without dismissing
   document.body.removeEventListener("click", underlay);
 });
 
-it("leaves delegate clicks and router jumps to Web and wakes the retained route on reopen", async () => {
+it("intercepts a known local subagent row before web opens its sheet, leaving actions and remote rows alone", async () => {
+  using page = coordinator();
+  await page.flush();
+  await page.flush();
+  page.run('window.__MAGPIE_WEB_DETAILS__.refreshVisible("/env/thread",["child"])');
+  const row = document.createElement("div");
+  const trigger = document.createElement("button");
+  const label = document.createElement("span");
+  trigger.appendChild(label);
+  row.appendChild(trigger);
+  document.querySelector("[data-thread-details-card]")!.appendChild(row);
+  const openWeb = vi.fn();
+  trigger.addEventListener("click", openWeb);
+  row.dataset.subagentPanelRow = "remote";
+  label.click();
+  row.dataset.subagentPanelRow = "child";
+  trigger.dataset.subagentAction = "";
+  label.click();
+  expect(openWeb).toHaveBeenCalledTimes(2);
+  delete trigger.dataset.subagentAction;
+  label.click();
+  expect(openWeb).toHaveBeenCalledTimes(2);
+  expect(page.messages.at(-1)).toMatchObject({
+    type: "openSubagent",
+    environmentId: "env",
+    threadId: "child",
+  });
+});
+
+it("hands off only same-environment thread links and restores the retained route on reopen", async () => {
   const { pushState, replaceState } = history;
   using page = coordinator();
   await page.flush();
   await page.flush();
   expect(history.pushState).toBe(pushState);
   expect(history.replaceState).toBe(replaceState);
-  for (const value of ["thread:delegated-task:task-a", "/threads/child-b", "/env/child-c"]) {
+  for (const value of [
+    "/threads/child-b",
+    "/other/child",
+    "/env/thread/files",
+    "/env/child-c",
+    "thread:delegated-task:task-a",
+  ]) {
     const link = document.createElement("a");
     link.setAttribute("href", value);
     document.querySelector("[data-thread-details-card]")!.appendChild(link);
@@ -857,16 +893,30 @@ it("leaves delegate clicks and router jumps to Web and wakes the retained route 
     });
     link.addEventListener("click", follow);
     link.click();
-    expect(follow).toHaveBeenCalledOnce();
-    expect(page.messages.at(-1)).toMatchObject({ type: "viewState", mode: "details" });
+    if (value === "/env/child-c" || value.startsWith("thread:")) {
+      expect(follow).not.toHaveBeenCalled();
+      expect(page.messages.at(-1)).toMatchObject({
+        type: "openSubagent",
+        environmentId: "env",
+        threadId: value === "/env/child-c" ? "child-c" : "delegated-task:task-a",
+      });
+      page.run('window.__MAGPIE_WEB_DETAILS__.refreshVisible("/env/thread")');
+      await page.flush();
+    } else {
+      expect(follow).toHaveBeenCalledOnce();
+      expect(page.messages.at(-1)).toMatchObject({ type: "viewState", mode: "details" });
+    }
     expect(location.pathname).toBe("/env/thread");
     link.remove();
   }
   history.pushState(null, "", "/env/thread%3Adelegated-task%3Aworkflow");
   window.dispatchEvent(new PopStateEvent("popstate"));
   await page.flush();
-  expect(page.messages.at(-1)).toMatchObject({ type: "viewState", mode: "feature" });
-  expect(location.pathname).toBe("/env/thread%3Adelegated-task%3Aworkflow");
+  expect(page.messages.at(-1)).toMatchObject({
+    type: "openSubagent",
+    threadId: "thread:delegated-task:workflow",
+  });
+  expect(location.pathname).toBe("/env/thread");
   const wake = vi.fn();
   window.addEventListener("focus", wake, { once: true });
   window.addEventListener("online", wake, { once: true });
@@ -876,8 +926,41 @@ it("leaves delegate clicks and router jumps to Web and wakes the retained route 
   expect(location.pathname).toBe("/env/thread");
   expect(page.messages.at(-1)).toMatchObject({ mode: "details", ready: true });
 });
-it("keeps the official WebView open on obsolete child messages", async () => {
-  using screen = await render();
+it("closes the Web child sheet and hands off its scoped active surface once", async () => {
+  using page = coordinator();
+  await page.flush();
+  await page.flush();
+  const key = "t3code:right-panel-state:v2";
+  localStorage.setItem(
+    key,
+    JSON.stringify({
+      state: {
+        byThreadKey: { "env:thread": { activeSurfaceId: "thread:delegate:child", isOpen: true } },
+      },
+    }),
+  );
+  try {
+    const panel = document.createElement("div");
+    panel.setAttribute("data-right-panel-sheet", "");
+    panel.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") panel.remove();
+    });
+    document.body.appendChild(panel);
+    await page.flush();
+    expect(panel.isConnected).toBe(false);
+    expect(page.messages.at(-1)).toMatchObject({
+      type: "openSubagent",
+      environmentId: "env",
+      threadId: "delegate:child",
+      route: "/env/thread",
+    });
+  } finally {
+    localStorage.removeItem(key);
+  }
+});
+it("forwards a visible scoped child and rejects obsolete or hidden messages", async () => {
+  const onOpenSubagent = vi.fn();
+  using screen = await render(true, { onOpenSubagent });
   expect(screen.container.textContent).toBe("Loading");
   act(() =>
     web().onMessage?.({
@@ -894,13 +977,29 @@ it("keeps the official WebView open on obsolete child messages", async () => {
   expect(screen.close).not.toHaveBeenCalled();
   expect(screen.container.querySelector('[data-testid="magpie-subagent-context"]')).toBeNull();
   expect(screen.container.textContent).not.toContain("Parent thread");
+  for (const [environmentId, threadId, route] of [
+    ["other", "child", "/env/thread"],
+    ["env", "child", "/env/old"],
+    ["env", "thread", "/env/thread"],
+    ["env", "child", "/env/thread"],
+  ]) {
+    act(() =>
+      web().onMessage?.({
+        nativeEvent: {
+          data: JSON.stringify({ type: "openSubagent", environmentId, threadId, route }),
+        },
+      } as never),
+    );
+  }
+  expect(onOpenSubagent).toHaveBeenCalledExactlyOnceWith("child");
   screen.rerender({ visible: false });
   act(() =>
     web().onMessage?.({
-      nativeEvent: { data: '{"type":"openSubagent","threadId":"stale"}' },
+      nativeEvent: { data: '{"type":"openSubagent","environmentId":"env","threadId":"stale"}' },
     } as never),
   );
   expect(screen.close).not.toHaveBeenCalled();
+  expect(onOpenSubagent).toHaveBeenCalledTimes(1);
 });
 
 it("keeps old web content covered until the new route is ready", async () => {

@@ -2,6 +2,17 @@ import type { ActiveTurnComposerAction } from "@t3tools/client-runtime/state/com
 import type { MagpieEmbedConfig } from "./MagpieEmbedContext";
 import type { ComposerSendPresentation } from "./composerSendPresentation";
 
+export function composerKeyboardStickyEnabled(input: {
+  readonly embedded: boolean;
+  readonly terminalOpen: boolean;
+  readonly composerFocused: boolean;
+  readonly platformEnabled: boolean;
+}) {
+  return (
+    input.platformEnabled && (!input.embedded || (!input.terminalOpen && input.composerFocused))
+  );
+}
+
 export function composerDraftActions(props: {
   readonly text: string;
   readonly attachmentCount: number;

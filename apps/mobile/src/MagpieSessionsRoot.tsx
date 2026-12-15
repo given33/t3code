@@ -13,7 +13,7 @@ import {
 } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
-import { KeyboardProvider, useKeyboardState } from "react-native-keyboard-controller";
+import { KeyboardProvider } from "react-native-keyboard-controller";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { NativeLayoutMetricsProvider } from "./native/native-layout-metrics";
 import { CloudAuthProvider } from "./features/cloud/CloudAuthProvider.magpie";
@@ -217,19 +217,12 @@ function MagpieSessionsApp(props: MagpieHostInitialProps) {
       current = null;
     };
   }, []);
-  const measuredBottomInset =
+  const bottomTabInset =
     typeof props.bottomTabInset === "number" &&
     Number.isFinite(props.bottomTabInset) &&
     (props.bottomTabInset > 0 || (props.bottomTabInset === 0 && active?.host.bottomTabInset === 0))
       ? props.bottomTabInset
       : (active?.host.bottomTabInset ?? 0);
-  const keyboardVisible = useKeyboardState((state) => state.isVisible);
-  const [layout, setLayout] = useState({ session: active?.session, inset: measuredBottomInset });
-  const freezeInset = keyboardVisible && layout.session === active?.session;
-  const bottomTabInset = freezeInset ? layout.inset : measuredBottomInset;
-  if (layout.session !== active?.session || layout.inset !== bottomTabInset) {
-    setLayout({ session: active?.session, inset: bottomTabInset });
-  }
   const propColorScheme =
     props.colorScheme === "light" || props.colorScheme === "dark" ? props.colorScheme : undefined;
   const effectiveHost = useMemo(() => {

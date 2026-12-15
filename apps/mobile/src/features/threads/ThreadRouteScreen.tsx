@@ -45,7 +45,6 @@ import {
   EnvironmentId,
   isProviderNativeSubagentThread,
   MessageId,
-  type RunId,
   ThreadId,
   type ProjectScript,
 } from "@t3tools/contracts";
@@ -916,6 +915,10 @@ function ThreadRouteContent(
   };
   const [terminalLaunch, setTerminalLaunch] = useState(0);
   const [childThreadId, setChildThreadId] = useState<string | null>(null);
+  const openDetailsSubagent = useCallback((id: string) => {
+    setDetailsVisible(false);
+    setChildThreadId(id);
+  }, []);
   const panelThreadKey =
     selectedThread === null
       ? null
@@ -1312,32 +1315,6 @@ function ThreadRouteContent(
   const handleOpenConnectionEditor = () => {
     void navigation.navigate("Connections");
   };
-  const confirmedStopTargetsRef = useRef(new Set<string>());
-  const handleStopThread = useStableCallback((threadKey: string, confirmedRunId: RunId | null) => {
-    if (
-      !selectedThread ||
-      scopedThreadKey(selectedThread.environmentId, selectedThread.id) !== threadKey ||
-      !readEnvironmentScope(selectedThread.environmentId, AuthOrchestrationOperateScope) ||
-      composer.interruptibleRunId === null ||
-      (confirmedRunId !== null && confirmedRunId !== composer.interruptibleRunId)
-    ) {
-      return;
-    }
-    confirmedStopTargetsRef.current.add(
-      JSON.stringify([
-        selectedThread.environmentId,
-        selectedThread.id,
-        composer.interruptibleRunId,
-      ]),
-    );
-    return interruptThreadTurn({
-      environmentId: selectedThread.environmentId,
-      input: {
-        threadId: selectedThread.id,
-        runId: composer.interruptibleRunId,
-      },
-    });
-  });
 
   const handleResumeQueue = async () => {
     if (!selectedThread || missingWorkspace) return;
@@ -1583,31 +1560,52 @@ function ThreadRouteContent(
           composer.interruptibleRunId ?? worktreeSetup?.startedAt,
         ])
       : null;
-  const stopConfirmedRun = useStableCallback(async (target: string) => {
-    if (!selectedThread || target !== stopTarget) return;
-    confirmedStopTargetsRef.current.add(target);
-    if (awaitingBootstrapTurn) {
-      const result = await handleCancelWorktreeSetup();
-      if (result?._tag !== "Success" || result.value.cancelled) return;
-    }
-    void handleStopThread(
-      scopedThreadKey(selectedThread.environmentId, selectedThread.id),
-      composer.interruptibleRunId,
-    );
-  });
-  const handleRequestStopThread = () => {
-    if (!selectedThread || stopTarget === null) return;
-    if (confirmedStopTargetsRef.current.has(stopTarget)) {
-      void stopConfirmedRun(stopTarget);
+  const pendingStops = useRef(new Set<string>());
+  const [stoppingTarget, setStoppingTarget] = useState<string | null>(null);
+  const interruptCurrentRun = useStableCallback((target: string) => {
+    if (
+      !selectedThread ||
+      target !== stopTarget ||
+      composer.interruptibleRunId === null ||
+      !readEnvironmentScope(selectedThread.environmentId, AuthOrchestrationOperateScope)
+    )
       return;
-    }
-    Dialog.confirm({
-      title: gt`Stop agent?`,
-      message: gt`Stop ${{ label: selectedThread.title }}?`,
-      confirmText: gt({ context: "verb, confirm button" })`Stop`,
-      destructive: true,
-      onConfirm: () => void stopConfirmedRun(stopTarget),
+    return interruptThreadTurn({
+      environmentId: selectedThread.environmentId,
+      input: {
+        threadId: selectedThread.id,
+        ...(routeEnvironmentRuntime?.serverConfig?.environment.capabilities.threadStop === true
+          ? {}
+          : { runId: composer.interruptibleRunId }),
+      },
     });
+  });
+  const handleRequestStopThread = async () => {
+    if (
+      !selectedThread ||
+      !stopTarget ||
+      pendingStops.current.has(stopTarget) ||
+      !readEnvironmentScope(selectedThread.environmentId, AuthOrchestrationOperateScope)
+    )
+      return;
+    pendingStops.current.add(stopTarget);
+    setStoppingTarget(stopTarget);
+    try {
+      if (awaitingBootstrapTurn) {
+        const result = await handleCancelWorktreeSetup();
+        if (result?._tag !== "Success" || result.value.cancelled) return;
+      }
+      const result = await interruptCurrentRun(stopTarget);
+      if (result?._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+        Dialog.alert(
+          gt`Could not update thread`,
+          errorDisplayMessage(squashAtomCommandFailure(result), m) ?? gt`Try again.`,
+        );
+      }
+    } finally {
+      pendingStops.current.delete(stopTarget);
+      setStoppingTarget((current) => (current === stopTarget ? null : current));
+    }
   };
   const startLocalThread = useAtomCommand(threadEnvironment.startTurn, "work locally");
   const localResendBusy = useRef(false);
@@ -1816,7 +1814,9 @@ function ThreadRouteContent(
                 environmentId: String(selectedThread.environmentId),
                 threadId: String(selectedThread.id),
                 visible: detailsVisible,
+                subagents: detailsVisible ? selectedThreadDetail?.subagents : undefined,
                 onOpenExternal: openDetailsLink,
+                onOpenSubagent: openDetailsSubagent,
                 onClose: closeDetails,
               }
             : undefined
@@ -1931,6 +1931,7 @@ function ThreadRouteContent(
         historyControls={historyControls}
         activeThreadBusy={composer.activeThreadBusy}
         canStopThread={stopTarget !== null}
+        stoppingThread={stopTarget !== null && stoppingTarget === stopTarget}
         queuedRunEdit={composer.queuedRunEdit}
         composerDraftKey={composer.composerDraftKey}
         followUpBehavior={composer.followUpBehavior}

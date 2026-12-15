@@ -44,13 +44,8 @@ export function useOpenThreadInspector() {
       target.type === "thread" &&
       target.environmentId === source.environmentId
     ) {
-      if (openInInspector) openInInspector(target);
-      else {
-        if (!isNearestThreadRoute(navigation.getState(), source)) return false;
-        navigation.dispatch(
-          StackActions.popTo("Thread", { ...source, inspector: target }, { merge: true }),
-        );
-      }
+      if (!openInInspector) return false;
+      openInInspector(target);
       return true;
     }
     const presentation = resolveMobileSideThreadPresentation({

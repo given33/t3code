@@ -1,4 +1,8 @@
-import { MagpieEmbedProvider, MagpieBottomInsetHandledContext } from "./MagpieEmbedContext";
+import {
+  MagpieEmbedProvider,
+  MagpieBottomInsetHandledContext,
+  MagpieTerminalOpenContext,
+} from "./MagpieEmbedContext";
 import { act, use, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -14,6 +18,7 @@ import {
 const screen = vi.hoisted(() => ({
   renders: 0,
   bottomHandled: false,
+  terminalOpen: false,
   details: vi.fn(),
   foreground: true,
   props: null as null | Record<string, unknown>,
@@ -36,6 +41,7 @@ vi.mock("../../components/ui/ScreenContent", () => ({
 vi.mock("./ThreadDetailScreen", () => ({
   ThreadDetailScreen: (props: Record<string, unknown>) => {
     screen.bottomHandled = use(MagpieBottomInsetHandledContext);
+    screen.terminalOpen = use(MagpieTerminalOpenContext);
     screen.renders += 1;
     screen.props = props;
     return null;
@@ -118,7 +124,8 @@ describe("ThreadScreenHost", () => {
       ),
     );
     expect(container.textContent).toBe("HeaderTerminalChild");
-    expect(screen.bottomHandled).toBe(true);
+    expect(screen.terminalOpen).toBe(true);
+    expect(screen.bottomHandled).toBe(false);
     expect(screen.props).not.toHaveProperty("footer");
     expect(screen.props).not.toHaveProperty("overlay");
     act(() =>
@@ -133,6 +140,7 @@ describe("ThreadScreenHost", () => {
       ),
     );
     expect(screen.bottomHandled).toBe(false);
+    expect(screen.terminalOpen).toBe(false);
     act(() =>
       root.render(
         <MagpieBottomInsetHandledContext value={true}>

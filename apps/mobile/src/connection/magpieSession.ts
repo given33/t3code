@@ -25,11 +25,19 @@ export function requireMagpieSessionTransport(): MagpieNativeTransport {
   if (!current?.isActive()) throw new Error("Magpie host is unavailable.");
   return current;
 }
+export async function getCachedMedia(cacheKey: string): Promise<string | null> {
+  const transport = current;
+  if (!transport) return null;
+  const media = await transport.getCachedMedia(cacheKey);
+  if (current !== transport || !transport.isActive()) throw new Error("Magpie host changed.");
+  return media?.fileUri ?? null;
+}
 export async function localizeMagpieAssetUrl(
   url: string,
   signal?: AbortSignal,
   suggestedFilename?: string,
   onProgress?: (progress: FileTransferProgress) => void,
+  cacheKey?: string,
 ): Promise<string> {
   const transport = current;
   if (/^(file|content|data):/.test(url)) return url;
@@ -40,8 +48,9 @@ export async function localizeMagpieAssetUrl(
   if (!transport.usesNativeAssetTransport(url)) return url;
   const result = await transport.download(
     url,
-    signal || suggestedFilename || onProgress
+    signal || suggestedFilename || onProgress || cacheKey
       ? {
+          ...(cacheKey ? { cacheKey } : {}),
           ...(signal ? { signal } : {}),
           ...(suggestedFilename ? { suggestedFilename } : {}),
           ...(onProgress ? { onProgress } : {}),

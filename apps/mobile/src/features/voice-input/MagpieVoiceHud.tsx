@@ -1,7 +1,8 @@
 import * as Haptics from "expo-haptics";
-import { useGT } from "gt-react-native";
-import { memo, useCallback, useRef, useState, type ComponentRef } from "react";
+import { useGT, useLocale } from "gt-react-native";
+import { memo, useEffect, useRef, useState, type ComponentRef } from "react";
 import {
+  AppState,
   Keyboard,
   PanResponder,
   Pressable,
@@ -18,7 +19,7 @@ import Animated, {
   useAnimatedStyle,
   useReducedMotion,
   useSharedValue,
-  withDelay,
+  useDerivedValue,
   withRepeat,
   withTiming,
 } from "react-native-reanimated";
@@ -33,6 +34,7 @@ import {
   type VoiceTarget,
 } from "../threads/MagpieVoiceSession";
 import { useNativeLayoutMetrics } from "../../native/native-layout-metrics";
+import { getMagpieOmniBridge } from "../../native/magpieBridge";
 import {
   SILENCE,
   useVoiceHud,
@@ -49,22 +51,28 @@ type Hud = ReturnType<typeof useVoiceHud>;
 
 const WaveformBar = memo(function WaveformBar({
   levels,
+  pulse,
   index,
   reduced,
 }: {
   readonly levels: SharedValue<readonly number[]>;
+  readonly pulse: Motion;
   readonly index: number;
   readonly reduced: boolean;
 }) {
   const distance = Math.abs(index - 12);
   const response = Math.exp(-(distance ** 2) / 36) * (distance % 2 ? 0.78 : 1);
-  const style = useAnimatedStyle(() => {
+  const amplitude = useDerivedValue(() => {
     const samples = levels.value;
     const level =
       Math.max(samples[distance] ?? 0, (samples[0] ?? 0) * response) * (1 - (0.55 * distance) / 12);
-    const scale = 0.14 + level * 0.86;
+    return reduced ? level : withTiming(level, { duration: 90, easing: ease });
+  });
+  const style = useAnimatedStyle(() => {
+    const ripple = reduced ? 0 : (1 + Math.sin(pulse.value - distance * 0.82)) * 0.045;
+    const base = 0.13 + ripple * (0.45 + response);
     return {
-      transform: [{ scaleY: reduced ? scale : withTiming(scale, { duration: 90, easing: ease }) }],
+      transform: [{ scaleY: base + amplitude.value * (1 - base) }],
     };
   });
   return <Animated.View style={[styles.bar, style]} />;
@@ -173,6 +181,7 @@ function VoiceStage({
 }) {
   const gt = useGT();
   const { geometry, recording, session, origin } = hud;
+  const locale = useLocale();
   const { stageWidth, stageHeight, editWidth, bubbleBottom, inset } = geometry;
   const container = useRef<ComponentRef<typeof View>>(null);
   const opening = useSharedValue(reduced ? 1 : 0);
@@ -181,11 +190,13 @@ function VoiceStage({
   const edit = useSharedValue(0);
   const ready = useSharedValue(0);
   const spin = useSharedValue(0);
+  const pulse = useSharedValue(0);
   const blink = useSharedValue(1);
   const locked = stage.inline && recording;
   const complete = (target: VoiceTarget) => session.current?.complete(target);
   const finishExit = hud.exited;
-  const start = useCallback(() => {
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drive Reanimated UI-thread entrance and exit values for this recording lifecycle
+  useEffect(() => {
     if (recording) {
       exit.set(0);
       opening.set(
@@ -204,7 +215,8 @@ function VoiceStage({
     };
   }, [exit, opening, recording, reduced, finishExit]);
   const target = stage.target;
-  const move = useCallback(() => {
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- animate the UI-thread wing and cursor values when the gesture target changes
+  useEffect(() => {
     const animate = (value: number) =>
       reduced
         ? value
@@ -216,25 +228,20 @@ function VoiceStage({
     else blink.set(1);
     return () => cancelAnimation(blink);
   }, [blink, cancel, edit, reduced, target]);
-  const audioReady = stage.phase === "recording";
-  const startAudio = useCallback(() => {
-    if (!reduced)
+  const audioReady = stage.phase === "recording" || stage.phase === "finishing";
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- switch Reanimated UI-thread values from startup spinner to live waveform on native audio readiness
+  useEffect(() => {
+    ready.set(Number(audioReady));
+    if (audioReady && !reduced) {
+      pulse.set(withRepeat(withTiming(2 * Math.PI, { duration: 1100, easing: Easing.linear }), 56));
+    } else if (!reduced) {
       spin.set(withRepeat(withTiming(360, { duration: 700, easing: Easing.linear }), 5));
-    ready.set(
-      reduced
-        ? Number(audioReady)
-        : audioReady
-          ? withDelay(
-              115,
-              withTiming(1, { duration: 75 }, () => cancelAnimation(spin)),
-            )
-          : 0,
-    );
+    }
     return () => {
       cancelAnimation(spin);
-      cancelAnimation(ready);
+      cancelAnimation(pulse);
     };
-  }, [audioReady, ready, reduced, spin]);
+  }, [audioReady, pulse, ready, reduced, spin]);
   const mask = useAnimatedStyle(() => ({ opacity: opening.value * (1 - exit.value) }));
   const dome = useAnimatedStyle(() => ({
     opacity: opening.value * (1 - exit.value),
@@ -298,9 +305,11 @@ function VoiceStage({
   const domeLabel =
     target !== "insert"
       ? gt({ context: "voice input mode" })`Voice`
-      : locked
-        ? gt`Tap to send`
-        : gt`Release to send`;
+      : locale.startsWith("zh")
+        ? locked
+          ? "轻点转文字"
+          : "松开转文字"
+        : gt`Convert to text`;
   return (
     <View
       ref={container}
@@ -314,10 +323,10 @@ function VoiceStage({
       onAccessibilityEscape={() => complete("cancel")}
       style={styles.stage}
     >
-      <Animated.View ref={start} style={[styles.mask, mask]} />
-      <Animated.View ref={move} style={[styles.bubble, { bottom: bubbleBottom }, bubble]}>
+      <Animated.View style={[styles.mask, mask]} />
+      <Animated.View style={[styles.bubble, { bottom: bubbleBottom }, bubble]}>
         <Animated.View style={[styles.tail, tail]} />
-        <Animated.View ref={startAudio} style={[styles.spinner, spinner]} />
+        <Animated.View style={[styles.spinner, spinner]} />
         <Animated.View style={[styles.transcript, { width: editWidth - 36 }, transcript]}>
           <Text numberOfLines={2} ellipsizeMode="head" style={styles.text}>
             {target === "edit" ? stage.text : null}
@@ -326,7 +335,13 @@ function VoiceStage({
         </Animated.View>
         <Animated.View accessibilityElementsHidden style={[styles.wave, wave]}>
           {Array.from({ length: 25 }, (_, index) => (
-            <WaveformBar key={index} levels={levels} index={index} reduced={reduced} />
+            <WaveformBar
+              key={index}
+              levels={levels}
+              pulse={pulse}
+              index={index}
+              reduced={reduced}
+            />
           ))}
         </Animated.View>
         {hud.remaining && <Text style={styles.countdown}>{hud.remaining}</Text>}
@@ -410,16 +425,40 @@ function VoiceHudSession(props: MagpieVoiceHudProps) {
   const micScale = useSharedValue(1);
   const micStyle = useAnimatedStyle(() => ({ transform: [{ scale: micScale.value }] }));
   const levels = useSharedValue(SILENCE);
+  const [bridge] = useState(getMagpieOmniBridge);
   const hud = useVoiceHud(props, {
     width: metrics?.width ?? window.width,
     height: metrics?.height ?? window.height,
     bottom: insets.bottom,
+    hidesTabBar: typeof bridge?.setVoiceOverlayVisible === "function",
     reduced,
     sample: (samples) => levels.set(samples),
     dismissKeyboard: Keyboard.dismiss,
     select: () => void Haptics.selectionAsync().catch(() => undefined),
     scale: (value) => micScale.set(withTiming(value, { duration: 85 })),
   });
+  const { stageVisible, session } = hud;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- synchronize native tab visibility and release dictation when the app loses foreground focus
+  useEffect(() => {
+    if (!stageVisible) return;
+    const restore = () => void bridge?.setVoiceOverlayVisible?.(false).catch(() => undefined);
+    const leave = () => {
+      restore();
+      void session.current?.cancel();
+    };
+    if (AppState.currentState && AppState.currentState !== "active") {
+      leave();
+      return;
+    }
+    void bridge?.setVoiceOverlayVisible?.(true).catch(leave);
+    const subscription = AppState.addEventListener("change", (state) => {
+      if (state !== "active") leave();
+    });
+    return () => {
+      subscription.remove();
+      restore();
+    };
+  }, [bridge, session, stageVisible]);
   const [gesture] = useState(() => PanResponder.create(hud.handlers));
   return (
     <>

@@ -114,12 +114,8 @@ it.each(["ordinary", "workflow"])(
       act(() => container.querySelector<HTMLButtonElement>("button")!.click());
       const child = kind === "workflow" ? "workflow-child" : "ordinary-child";
       expect(mocks.dispatch).toHaveBeenCalledExactlyOnceWith({
-        type: "POP_TO",
-        args: [
-          "Thread",
-          { ...target, inspector: { type: "thread", environmentId: "env", threadId: child } },
-          { merge: true },
-        ],
+        type: "REPLACE",
+        args: ["Thread", { environmentId: "env", threadId: child }],
       });
       expect(mocks.openInspector).toHaveBeenCalledWith(target, {
         type: "thread",

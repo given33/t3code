@@ -52,7 +52,6 @@ import { ScreenContent } from "../../components/ui/ScreenContent";
 import { useLinkedThreadReach } from "../../state/linkedThread";
 
 import { NATIVE_GLASS_SHEET_BG_CLASS } from "../../native/sheet-surface";
-import { useMagpieEmbed } from "./MagpieEmbedContext";
 import { useOpenThreadInspector } from "./thread-inspector-navigation";
 import { useOpenLinkedThreadRead } from "./useOpenLinkedThread";
 
@@ -153,7 +152,6 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
   const target = props.route.params;
   const isInspector = props.presentation === "inspector";
   const navigation = useNavigation();
-  const embed = useMagpieEmbed();
   const openInspector = useOpenThreadInspector();
   const openLinkedRead = useOpenLinkedThreadRead();
   const closeInspectorSheet = use(InspectorSheetContext);
@@ -209,24 +207,6 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
         fromAgents: true,
       })
     ) {
-      return;
-    }
-    if (embed.embeddedMode === "magpie-omni" && child.environmentId === target.environmentId) {
-      // The parent route consumes this target into its RN pane after the sheet closes.
-      navigation.dispatch(
-        StackActions.popTo(
-          "Thread",
-          {
-            ...target,
-            inspector: {
-              type: "thread",
-              environmentId: child.environmentId,
-              threadId: child.threadId,
-            },
-          },
-          { merge: true },
-        ),
-      );
       return;
     }
     if (closeInspectorSheet !== null) {

@@ -109,11 +109,52 @@ export function detailsCoordinatorScript(routePath: string) {
       return e.style.display!=="none"&&e.style.visibility!=="hidden"&&css.display!=="none"&&css.visibility!=="hidden"&&Number.parseFloat(css.opacity)!==0&&[...e.getClientRects()].some(rect=>rect.width>0&&rect.height>0);
     };
     const resetRetries=()=>{window.clearTimeout(retryTimer);retryTimer=0;attempts=0;};
+    const pathParts=path=>{try{return path.split("/").slice(1).map(decodeURIComponent);}catch{return [];}};
+    const routeChild=path=>{
+      const [environmentId,parent]=pathParts(route),parts=pathParts(path);
+      return parts.length===2&&parts[0]===environmentId&&parts[1]!==parent?parts[1]:null;
+    };
+    let handedOff=false,childIds=new Set();
+    const openChild=threadId=>{
+      const [environmentId,parent]=pathParts(route);
+      if(!threadId||threadId===parent||!environmentId||!window.ReactNativeWebView||handedOff)return false;
+      handedOff=true;last="";
+      window.ReactNativeWebView.postMessage(JSON.stringify({type:"openSubagent",environmentId,threadId,route}));
+      return true;
+    };
+    const panelChild=sheet=>{
+      const pane=sheet.querySelector("[data-side-chat-pane]");
+      if(pane&&visible(pane))return pane.getAttribute("data-side-chat-pane");
+      if(!sheet.matches("[data-right-panel-sheet]")&&!sheet.querySelector("[data-right-panel-surface-content]"))return null;
+      try{
+        const panel=JSON.parse(localStorage.getItem("t3code:right-panel-state:v2"))?.state?.byThreadKey?.[pathParts(route).join(":")];
+        return panel?.isOpen!==false&&panel?.activeSurfaceId?.startsWith("thread:")?panel.activeSurfaceId.slice(7):null;
+      }catch{return null;}
+    };
+    const click=event=>{
+      if(disposed||paused||!shown||!matchesRoute()||event.target.closest?.("[data-subagent-action]"))return;
+      const button=event.target.closest?.("[data-subagent-panel-row] > button:not(:disabled)");
+      const rowId=button?.parentElement?.getAttribute("data-subagent-panel-row");
+      if(childIds.has(rowId)&&openChild(rowId)){event.preventDefault();event.stopImmediatePropagation();return;}
+      const link=event.target.closest?.("[data-thread-details-card] a[href],[data-subagent-panel-row] a[href]");
+      if(!link)return;
+      const href=link.getAttribute("href");
+      let child=null;
+      try{
+        const url=new URL(href,location.href);
+        if(url.origin===location.origin)child=routeChild(url.pathname);
+        else if(href.startsWith("thread:"))child=decodeURIComponent(href.slice(7));
+      }catch{return;}
+      if(openChild(child)){event.preventDefault();event.stopImmediatePropagation();}
+    };
     function update(){
       frame=0;
       if(disposed||paused)return;
       mountDismissLayer();
       const onRoute=matchesRoute();
+      if(shown&&!onRoute&&openChild(routeChild(location.pathname))){
+        history.replaceState(null,"",route);window.dispatchEvent(new PopStateEvent("popstate"));return;
+      }
       setClass("magpie-thread-route",onRoute);
       const focusKey="details:"+route.slice(1).split("/").map(decodeURIComponent).join(":");
       const candidate=document.querySelector("[data-thread-details-card]");
@@ -122,6 +163,12 @@ export function detailsCoordinatorScript(routePath: string) {
       for(const e of document.querySelectorAll(".magpie-details-ancestor"))if(!card||!e.contains(card))e.classList.remove("magpie-details-ancestor");
       if(card)for(let e=card.parentElement;e&&e!==document.body;e=e.parentElement)if(!e.classList.contains("magpie-details-ancestor"))e.classList.add("magpie-details-ancestor");
       const sheets=[...document.querySelectorAll(sheetsSelector)].filter(visible);
+      if(shown&&onRoute)for(const sheet of sheets){
+        if(!openChild(panelChild(sheet)))continue;
+        sheet.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",code:"Escape",bubbles:true}));
+        if(visible(sheet))sheet.querySelector('[data-slot="sheet-close"]')?.click();
+        return;
+      }
       const dialogs=[...document.querySelectorAll(dialogsSelector)].filter(e=>visible(e)&&!e.contains(card)&&!e.closest(sheetsSelector+","+floatingSelector));
       if(card)shown=true;
       const mode=!shown?"details":sheets.length?"sheet":!onRoute?"feature":dialogs.length?"dialog":"details";
@@ -147,7 +194,7 @@ export function detailsCoordinatorScript(routePath: string) {
     window.__MAGPIE_WEB_DETAILS__={setRoute(nextRoute){
       if(typeof nextRoute!=="string"||!nextRoute.startsWith("/")||nextRoute.startsWith("//"))return;
       if(nextRoute===route&&matchesRoute())return;
-      tap=null;this.backToDetails();route=nextRoute;last="";shown=false;resetRetries();setClass("magpie-booting",true);
+      tap=null;this.backToDetails();route=nextRoute;last="";shown=false;handedOff=false;resetRetries();setClass("magpie-booting",true);
       history.replaceState(null,"",route);window.dispatchEvent(new PopStateEvent("popstate"));schedule();
     },pause(){
       if(disposed||paused)return;
@@ -157,8 +204,10 @@ export function detailsCoordinatorScript(routePath: string) {
       if(disposed)return;
       if(paused){paused=false;last="";observe();}
       this.setRoute(nextRoute);schedule();
-    },refreshVisible(nextRoute){
+    },refreshVisible(nextRoute,children=[]){
       if(disposed)return;
+      childIds=new Set(children);
+      handedOff=false;
       this.resume(nextRoute);
       window.dispatchEvent(new Event("focus"));
       window.dispatchEvent(new Event("online"));
@@ -193,11 +242,11 @@ export function detailsCoordinatorScript(routePath: string) {
       if(dismiss)window.ReactNativeWebView?.postMessage(JSON.stringify({type:"dismiss",route}));
     };
     dismissLayer.addEventListener("click",outside);
-    const handlers={pointerdown,pointermove,pointerup,pointercancel};
+    const handlers={pointerdown,pointermove,pointerup,pointercancel,click};
     for(const [name,handler] of Object.entries(handlers))document.addEventListener(name,handler,true);
     window.addEventListener("popstate",schedule);
     window.navigation?.addEventListener("currententrychange",schedule);
-    const watched=panelsSelector+',[data-thread-details-card],[data-thread-panel-toggle]';
+    const watched=panelsSelector+',[data-thread-details-card],[data-thread-panel-toggle],[data-side-chat-pane],[data-right-panel-surface-content]';
     const affectsPanel=node=>node.nodeType===1&&(node.matches(watched)||node.querySelector(watched));
     const observer=new MutationObserver(records=>{
       if(frame||paused)return;
@@ -223,6 +272,7 @@ export function parseDetailsViewState(
 ):
   | { mode: DetailsViewMode; ready: boolean; route?: string }
   | { type: "dismiss"; route?: string }
+  | { type: "openSubagent"; environmentId: string; threadId: string; route?: string }
   | null {
   let state: unknown;
   try {
@@ -239,6 +289,26 @@ export function parseDetailsViewState(
       : {};
   if (typeof state === "object" && state !== null && "type" in state && state.type === "dismiss")
     return { type: "dismiss", ...route };
+  if (
+    typeof state === "object" &&
+    state !== null &&
+    "type" in state &&
+    state.type === "openSubagent" &&
+    "environmentId" in state &&
+    typeof state.environmentId === "string" &&
+    state.environmentId.trim() &&
+    "threadId" in state &&
+    typeof state.threadId === "string" &&
+    state.threadId.trim() &&
+    !/[\x00-\x1f/\\]/.test(state.threadId)
+  ) {
+    return {
+      type: "openSubagent",
+      environmentId: state.environmentId,
+      threadId: state.threadId,
+      ...route,
+    };
+  }
   if (
     typeof state !== "object" ||
     state === null ||

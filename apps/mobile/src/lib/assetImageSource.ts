@@ -19,6 +19,8 @@ export function assetImageCacheKey(
   switch (resource._tag) {
     case "attachment":
       return `t3-attachment:${JSON.stringify([environmentId, resource.attachmentId])}`;
+    case "tool-output-image":
+      return `t3-tool-output:${JSON.stringify([environmentId, resource.threadId, resource.itemId, resource.index])}`;
     case SOURCE_CONTROL_MEDIA_ASSET: {
       const media = sourceControlClients.mediaUrl(resource.url);
       return media?.immutable
@@ -36,7 +38,6 @@ export function assetImageCacheKey(
             resource.path,
             fileRevision,
           ])}`;
-    // A tool can replace the image at its index, and nothing cheap identifies its bytes.
     default:
       return undefined;
   }

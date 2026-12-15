@@ -73,7 +73,6 @@ import {
 } from "./worktree-setup-card";
 import * as Haptics from "expo-haptics";
 import { KeyboardAwareLegendList } from "@legendapp/list/keyboard";
-import { KeyboardController } from "react-native-keyboard-controller";
 import { useViewabilityAmount, type LegendListRef } from "@legendapp/list/react-native";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { HandoffEndpoints } from "@t3tools/client-runtime/handoff";
@@ -424,10 +423,6 @@ import { useMessageTimeFormatter } from "./useMessageTimeFormatter";
 import { useAssistantMessageText } from "../../state/use-thread-detail";
 import { feedHistoryTransition } from "./ThreadFeed.logic";
 import { perfProbe, type PerfProbe } from "../development/perf-probe-hooks";
-
-// iOS interactive dismissal starts only once the finger reaches the keyboard, below the floating
-// composer, so a drag toward older messages dismisses it explicitly.
-const KEYBOARD_DISMISS_DRAG_DISTANCE = 16;
 
 const linkedThreadEnvironmentIds = (markdown: string, environmentId: EnvironmentId) =>
   hasThreadLinks(markdown)
@@ -3747,23 +3742,6 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     const basenameLookup = needsWorkspaceBasenameLookup(relativePath);
     const originalPath = resolveWorkspaceFilePath(workspaceRoot, relativePath);
     const queryOptions = { signal, reportFailure: false, reportDefect: false };
-    const searchRoot = (root: string) =>
-      executeAtomQuery(
-        appAtomRegistry,
-        projectEnvironment.searchEntries({
-          environmentId: props.environmentId,
-          input: {
-            cwd: root,
-            query: workspaceLinkLookupQuery(relativePath, root) ?? relativePath,
-            kind: "file",
-            limit: WORKSPACE_BASENAME_LOOKUP_LIMIT,
-          },
-        }),
-        queryOptions,
-      ).then((result) => ({
-        root,
-        entries: result._tag === "Success" ? result.value.entries : [],
-      }));
     const metadataOf = (target: string) =>
       executeAtomQuery(
         appAtomRegistry,
@@ -3773,6 +3751,30 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
         }),
         queryOptions,
       );
+    const searchRoot = async (root: string) => {
+      const query = workspaceLinkLookupQuery(relativePath, root) ?? relativePath;
+      const result = await executeAtomQuery(
+        appAtomRegistry,
+        projectEnvironment.searchEntries({
+          environmentId: props.environmentId,
+          input: { cwd: root, query, kind: "file", limit: WORKSPACE_BASENAME_LOOKUP_LIMIT },
+        }),
+        queryOptions,
+      );
+      const entries = result._tag === "Success" ? result.value.entries : [];
+      if (
+        !basenameLookup &&
+        !signal.aborted &&
+        !isNetworkPath(root) &&
+        !pickWorkspaceLinkMatch(relativePath, root, entries)
+      ) {
+        const literal = await metadataOf(resolveWorkspaceFilePath(root, query));
+        if (literal._tag === "Success" && literal.value?.kind === "file") {
+          return { root, entries: [{ path: query, kind: "file" as const }] };
+        }
+      }
+      return { root, entries };
+    };
     const lookup = async () => {
       const own = await searchRoot(workspaceRoot);
       let match = pickWorkspaceLinkMatch(relativePath, workspaceRoot, own.entries);
@@ -3876,6 +3878,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       workspaceRoot: props.workspaceRoot,
       imageEmbed,
     });
+    const presentation = resolveMarkdownLinkPresentation(href);
     if (
       media &&
       "resource" in media.source &&
@@ -3884,7 +3887,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     ) {
       const path = media.source.resource.path;
       if (isNetworkPath(path)) return;
-      if (/^file:/i.test(href) || isAbsolutePath(href)) {
+      if (media.kind !== "file" || presentation.kind !== "file") {
         void Haptics.selectionAsync();
         navigation.navigate("ThreadFile", {
           environmentId: String(props.environmentId),
@@ -3933,7 +3936,6 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       return;
     }
 
-    const presentation = resolveMarkdownLinkPresentation(href);
     if (presentation.kind === "file") {
       if (isNetworkPath(presentation.path)) return;
       const path = resolveFileLinkPath(props.workspaceRoot, presentation.path);
@@ -3945,6 +3947,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
           environmentId: String(props.environmentId),
           threadId: String(props.threadId),
           path: fileRoutePathSegments(target),
+          ...(props.workspaceRoot ? { cwd: props.workspaceRoot } : {}),
           ...(presentation.line ? { line: String(presentation.line) } : {}),
         });
       });
@@ -4312,7 +4315,6 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const autoLoadSettleFrameRef = useRef<number | null>(null);
   const isDraggingRef = useRef(false);
   const pendingLoadEarlierRef = useRef(false);
-  const keyboardDismissDragOriginRef = useRef<number | null>(null);
   const reflowScrollPendingRef = useRef(false);
   const reflowSettleFrameRef = useRef<number | null>(null);
   const headerSizeRef = useRef(usesNativeAutomaticInsets ? 0 : topContentInset);
@@ -4589,14 +4591,6 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     );
     if (settling) handleMetricsChange();
     readAloudFeedScrolled();
-    const dragOrigin = keyboardDismissDragOriginRef.current;
-    if (
-      dragOrigin !== null &&
-      dragOrigin - nativeEvent.contentOffset.y > KEYBOARD_DISMISS_DRAG_DISTANCE
-    ) {
-      keyboardDismissDragOriginRef.current = null;
-      void KeyboardController.dismiss();
-    }
     if (props.historyControls !== undefined || historyAutoLoadRef.current.phase !== "idle") {
       const normalizedOffset = nativeEvent.contentOffset.y + contentTopInsetOffset;
       dispatchHistoryAutoLoad(
@@ -4607,7 +4601,6 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   };
   const finishDrag = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
     isDraggingRef.current = false;
-    keyboardDismissDragOriginRef.current = null;
     if (!pendingLoadEarlierRef.current || autoLoadThreadKeyRef.current !== feedThreadKey) return;
     pendingLoadEarlierRef.current = false;
     dispatchHistoryAutoLoad(
@@ -5275,7 +5268,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             drawDistance={500}
             {...(retainedMediaRowId ? { alwaysRender: { keys: [retainedMediaRowId] } } : {})}
             keyboardShouldPersistTaps="always"
-            keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "none"}
+            keyboardDismissMode="none"
             // Android scrolls a tapped selectable message into view when it takes focus, which reads
             // as a user scroll and drops end following before the keyboard closes.
             scrollsChildToFocus={false}
@@ -5312,12 +5305,8 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             }}
             onItemSizeChanged={handleItemSizeChanged}
             onScroll={handleScroll}
-            onScrollBeginDrag={(event) => {
+            onScrollBeginDrag={() => {
               isDraggingRef.current = true;
-              keyboardDismissDragOriginRef.current =
-                Platform.OS === "ios" && KeyboardController.isVisible()
-                  ? event.nativeEvent.contentOffset.y
-                  : null;
               reflowAnchorRef.current = null;
               markReadAloudUserScroll();
               reflowScrollPendingRef.current = false;

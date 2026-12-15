@@ -11,7 +11,7 @@ import { View } from "react-native";
 
 import { useAppForeground } from "../../lib/appState";
 import { useWarmSurface } from "../layout/useWarmSurface";
-import { MagpieBottomInsetHandledContext, useMagpieEmbed } from "./MagpieEmbedContext";
+import { MagpieTerminalOpenContext, useMagpieEmbed } from "./MagpieEmbedContext";
 import { useMagpieCanvasColor } from "./magpieTheme";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { ThreadDetailScreen, type ThreadDetailScreenProps } from "./ThreadDetailScreen";
@@ -188,20 +188,17 @@ const ThreadScreenContext = createContext<ReturnType<typeof createThreadScreenSt
 function ThreadScreenOutlet() {
   const store = useContext(ThreadScreenContext)!;
   const content = useSyncExternalStore(store.subscribe, store.getSnapshot);
-  const inheritedBottomInsetHandled = useContext(MagpieBottomInsetHandledContext);
   const screenProps = content && "props" in content ? content.props : null;
   if (content === null) return null;
   const fallback = "fallback" in content ? content.fallback : null;
   return (
     <>
       {content.header}
-      <MagpieBottomInsetHandledContext
-        value={inheritedBottomInsetHandled || Boolean(content.footer)}
-      >
+      <MagpieTerminalOpenContext value={Boolean(content.footer)}>
         <ScreenContent surface="canvas">
           {screenProps === null ? fallback : <ThreadDetailScreen {...screenProps} />}
         </ScreenContent>
-      </MagpieBottomInsetHandledContext>
+      </MagpieTerminalOpenContext>
       {content.footer}
       {content.overlay}
     </>
@@ -263,7 +260,8 @@ export function ThreadScreenBinding({
 function DetailsBinding(details: RetainedDetails) {
   const store = useContext(ThreadScreenContext)!;
   const sharedDetails = useContext(DetailsContext);
-  const { environmentId, threadId, visible, onClose, onOpenExternal } = details;
+  const { environmentId, threadId, visible, subagents, onClose, onOpenExternal, onOpenSubagent } =
+    details;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keep the shared WebView bound only to the focused route and release ownership on blur.
   useLayoutEffect(() => {
     if (!sharedDetails) return;
@@ -271,11 +269,23 @@ function DetailsBinding(details: RetainedDetails) {
       environmentId,
       threadId,
       visible,
+      subagents,
       onClose,
       onOpenExternal,
+      onOpenSubagent,
     });
     return () => sharedDetails.hide(store);
-  }, [store, sharedDetails, environmentId, threadId, visible, onClose, onOpenExternal]);
+  }, [
+    store,
+    sharedDetails,
+    environmentId,
+    threadId,
+    visible,
+    subagents,
+    onClose,
+    onOpenExternal,
+    onOpenSubagent,
+  ]);
   return null;
 }
 

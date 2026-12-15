@@ -1,5 +1,7 @@
 import type { FilesystemEntryMetadata } from "@t3tools/contracts";
 import { filePreviewDelimiter } from "@t3tools/shared/delimitedPreview";
+import { stripSlashPrefixedWindowsDrive } from "@t3tools/shared/path";
+import { markdownDestinationHostPath } from "@t3tools/shared/markdownLinks";
 import {
   joinPath,
   resolveMarkdownLinkPath,
@@ -18,9 +20,17 @@ export function isAbsolutePath(value: string): boolean {
   return value.startsWith("/") || isWindowsAbsolutePath(value);
 }
 
+export function normalizeFileRoutePath(value: string | string[] | undefined): string | null {
+  const raw = Array.isArray(value) ? value.join("/") : value;
+  if (!raw?.trim()) return null;
+  const path = /^file:/i.test(raw) ? markdownDestinationHostPath(raw) : raw;
+  if (!path) return null;
+  const normalized = stripSlashPrefixedWindowsDrive(path);
+  return normalized.startsWith("/") ? normalized : normalized.replaceAll("\\", "/");
+}
+
 export function fileRoutePathSegments(path: string): string[] {
-  const segments = path.split("/").filter((segment) => segment.length > 0);
-  return path.startsWith("/") ? ["", ...segments] : segments;
+  return normalizeFileRoutePath(path)?.split("/") ?? [];
 }
 
 function isWindowsPathStyle(value: string): boolean {

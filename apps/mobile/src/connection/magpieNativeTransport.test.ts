@@ -101,6 +101,21 @@ const settle = async () => {
 };
 
 describe("Magpie native transport", () => {
+  it("passes stable media keys and discards lookups after a host change", async () => {
+    const { transport, bridge } = harness();
+    const cacheKey = "t3-attachment:fixture";
+    expect(await transport.getCachedMedia(cacheKey)).toBeNull();
+    const media = { fileUri: "file:///cache/image", byteLength: 12 };
+    const lookup = vi.fn(async () => media);
+    Object.assign(bridge, { getCachedMedia: lookup });
+    expect(await transport.getCachedMedia(cacheKey)).toEqual(media);
+    expect(lookup).toHaveBeenCalledWith({ hostId: initial.hostId, generation: 1, cacheKey });
+    await transport.download(`${initial.httpBaseUrl}api/assets/image`, { cacheKey });
+    expect(bridge.downloadToTempFile).toHaveBeenCalledWith(expect.objectContaining({ cacheKey }));
+    const pending = transport.getCachedMedia(cacheKey);
+    transport.activateHost({ ...initial, generation: 2 });
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+  });
   it("only wakes the live surface for a matching host and generation", () => {
     const { transport, emit, listeners } = harness();
     const wake = vi.fn();
