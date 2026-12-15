@@ -1,5 +1,5 @@
 import { EnvironmentId } from "@t3tools/contracts";
-import { PrimaryConnectionTarget } from "@t3tools/client-runtime/connection";
+import { PrimaryConnectionTarget, Wakeups } from "@t3tools/client-runtime/connection";
 import {
   Persistence,
   PlatformConnectionSource,
@@ -10,7 +10,26 @@ import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import { expect, it } from "@effect/vitest";
 import { migrateLegacyConnectionCatalog } from "./migration";
-import { magpieConnectionTargets } from "./platform.magpie";
+import { magpieConnectionTargets, magpieWakeupStream } from "./platform.magpie";
+
+it.effect("resets retry backoff on a native wakeup and releases the listener", () =>
+  Effect.gen(function* () {
+    let subscribed = false;
+    const changes = magpieWakeupStream({
+      subscribeWakeups(listener) {
+        subscribed = true;
+        listener();
+        return () => {
+          subscribed = false;
+        };
+      },
+    });
+    const reasons = yield* changes.pipe(Stream.take(1), Stream.runCollect);
+    expect(reasons).toEqual(["network-changed"]);
+    expect(reasons.every(Wakeups.resetsRetryBackoff)).toBe(true);
+    expect(subscribed).toBe(false);
+  }),
+);
 
 it.effect(
   "restores official bearer targets and disabled flags without replacing or erasing the pinned host",

@@ -12,8 +12,12 @@ import {
 } from "@t3tools/client-runtime/connection";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
-import { requireMagpieSessionTransport } from "./magpieSession";
+import type { NetworkState } from "expo-network";
+import { mobileApplicationActiveWakeup } from "./app-state-wakeups";
+import { type MagpieNativeTransport, requireMagpieSessionTransport } from "./magpieSession";
+import type { RemovableSubscription } from "./network-state";
 
 const blocked = () =>
   Effect.fail(
@@ -49,6 +53,69 @@ export function magpieConnectionTargets(primary: PrimaryConnectionTarget, direct
   );
 }
 
+function deviceWakeups(
+  subscribe: (emit: (reason: Wakeups.ConnectionWakeup) => void) => Promise<RemovableSubscription>,
+) {
+  return Stream.callback<Wakeups.ConnectionWakeup, void>((queue) =>
+    Effect.acquireRelease(
+      Effect.tryPromise({
+        try: () => subscribe((reason) => Queue.offerUnsafe(queue, reason)),
+        catch: () => undefined,
+      }),
+      (subscription) => Effect.sync(() => subscription.remove()),
+    ).pipe(Effect.asVoid),
+  ).pipe(Stream.catch(() => Stream.empty));
+}
+
+export function magpieWakeupStream(transport: Pick<MagpieNativeTransport, "subscribeWakeups">) {
+  return Stream.mergeAll(
+    [
+      Stream.callback<"network-changed">((queue) =>
+        Effect.acquireRelease(
+          Effect.sync(() =>
+            transport.subscribeWakeups(() => Queue.offerUnsafe(queue, "network-changed")),
+          ),
+          (unsubscribe) => Effect.sync(unsubscribe),
+        ).pipe(Effect.asVoid),
+      ),
+      deviceWakeups(async (emit) => {
+        const { AppState } = await import("react-native");
+        let backgroundedAtMs = AppState.currentState === "background" ? Date.now() : null;
+        return AppState.addEventListener("change", (state) => {
+          if (state === "background") {
+            backgroundedAtMs ??= Date.now();
+          } else if (state === "active") {
+            const reason = mobileApplicationActiveWakeup(backgroundedAtMs, Date.now());
+            backgroundedAtMs = null;
+            if (reason !== null) emit(reason);
+          }
+        });
+      }),
+      deviceWakeups(async (emit) => {
+        const network = await import("expo-network");
+        let previous: NetworkState | undefined;
+        const subscription = network.addNetworkStateListener((state) => {
+          if (
+            previous &&
+            (previous.isConnected !== state.isConnected || previous.type !== state.type)
+          ) {
+            emit("network-changed");
+          }
+          previous = state;
+        });
+        void network
+          .getNetworkStateAsync()
+          .then((state) => {
+            previous ??= state;
+          })
+          .catch(() => undefined);
+        return subscription;
+      }),
+    ],
+    { concurrency: "unbounded" },
+  );
+}
+
 export const layer = Layer.unwrap(
   Effect.promise(async () => {
     const transport = requireMagpieSessionTransport();
@@ -72,7 +139,7 @@ export const layer = Layer.unwrap(
         disconnect: Effect.fn("magpie.ssh.disconnect")(() => Effect.void),
       }),
       Connectivity.layer({ status: Effect.succeed("online"), changes: Stream.empty }),
-      Wakeups.layer({ changes: Stream.empty }),
+      Wakeups.layer({ changes: magpieWakeupStream(transport) }),
     );
   }),
 );

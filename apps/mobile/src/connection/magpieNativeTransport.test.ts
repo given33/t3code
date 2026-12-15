@@ -85,7 +85,14 @@ function harness() {
   const emit = <K extends keyof MagpieBridgeEvents>(name: K, value: MagpieBridgeEvents[K]) => {
     for (const listener of listeners.get(name) ?? []) listener(value);
   };
-  return { bridge, calls, response, emit, transport: createMagpieNativeTransport(bridge, initial) };
+  return {
+    bridge,
+    calls,
+    response,
+    emit,
+    listeners,
+    transport: createMagpieNativeTransport(bridge, initial),
+  };
 }
 const settle = async () => {
   await Promise.resolve();
@@ -94,6 +101,32 @@ const settle = async () => {
 };
 
 describe("Magpie native transport", () => {
+  it("only wakes the live surface for a matching host and generation", () => {
+    const { transport, emit, listeners } = harness();
+    const wake = vi.fn();
+    const unsubscribe = transport.subscribeWakeups(wake);
+    emit("hostStateChanged", { ...initial, hostId: "other" });
+    expect(wake).not.toHaveBeenCalled();
+    emit("hostStateChanged", initial);
+    expect(wake).toHaveBeenCalledOnce();
+    unsubscribe();
+    emit("hostStateChanged", initial);
+    expect(wake).toHaveBeenCalledOnce();
+    expect(listeners.get("hostStateChanged")?.size).toBe(1);
+
+    const stop = transport.subscribeWakeups(wake);
+    emit("hostStateChanged", null);
+    emit("hostStateChanged", initial);
+    emit("hostStateChanged", { ...initial, generation: 2 });
+    emit("hostStateChanged", initial);
+    expect(wake).toHaveBeenCalledOnce();
+    transport.dispose();
+    expect(listeners.get("hostStateChanged")?.size).toBe(0);
+    stop();
+    emit("hostStateChanged", { ...initial, generation: 2 });
+    expect(wake).toHaveBeenCalledOnce();
+  });
+
   it("preserves explicit ranges and validators for the native file task", async () => {
     const { transport, bridge } = harness();
     await transport.download(`${initial.httpBaseUrl}api/assets/fixture`, {

@@ -159,7 +159,7 @@ export function createMagpieNativeTransport(
   const pending = new Map<string, () => void>();
   const sockets = new Map<string, { cancel(): void }>();
   const dictations = new Set<string>();
-  const subscriptions: { remove(): void }[] = [];
+  const subscriptions = new Set<{ remove(): void }>();
   const current = (handle: MagpieSessionHandle) =>
     !disposed &&
     !suspended &&
@@ -261,7 +261,7 @@ export function createMagpieNativeTransport(
     state = safe;
     suspended = false;
   };
-  subscriptions.push(bridge.addListener("hostStateChanged", updateHost));
+  subscriptions.add(bridge.addListener("hostStateChanged", updateHost));
 
   const operation = <A extends MagpieSessionHandle>(
     run: (requestId: string, session: MagpieSessionHandle) => Promise<A>,
@@ -632,6 +632,16 @@ export function createMagpieNativeTransport(
     download,
     upload,
     updateHost,
+    subscribeWakeups(listener: () => void): () => void {
+      if (disposed) return () => undefined;
+      const subscription = bridge.addListener("hostStateChanged", (host) => {
+        if (host && current(layerHandle) && current(host)) listener();
+      });
+      subscriptions.add(subscription);
+      return () => {
+        if (subscriptions.delete(subscription)) subscription.remove();
+      };
+    },
     getHostState: () => state,
     preparePreviewSurface,
     openHostSettings: async () => {
@@ -702,7 +712,7 @@ export function createMagpieNativeTransport(
             dictations.delete(event.requestId);
           listener(event);
         });
-        subscriptions.push(subscription);
+        subscriptions.add(subscription);
         return subscription;
       },
     },
@@ -711,6 +721,7 @@ export function createMagpieNativeTransport(
       disposed = true;
       cancelAll();
       for (const sub of subscriptions) sub.remove();
+      subscriptions.clear();
     },
   };
 }
