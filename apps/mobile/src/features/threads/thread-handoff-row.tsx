@@ -12,7 +12,7 @@ import {
   resolveProviderInstanceDisplayName,
   shouldShowInstanceBadge,
 } from "@t3tools/client-runtime/state/provider-instance-display";
-import { resolveEnvironmentMachineKind } from "@t3tools/contracts";
+import { resolveEnvironmentMachineKind, threadMoveMessageId } from "@t3tools/contracts";
 import type {
   EnvironmentId,
   ModelSelection,
@@ -20,10 +20,11 @@ import type {
   OrchestrationV2ProjectedTurnItem,
   ProviderInstanceId,
   ServerProvider,
+  UnifiedMirrorHandoffHop,
 } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 import { useGT } from "gt-react-native";
-import { useMemo } from "react";
+import { Fragment, useMemo } from "react";
 import { Pressable, View, type ColorValue } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -60,47 +61,65 @@ function handoffEndpointsAtom(
  * Drawn as a context handoff is, with the two machines in place of the two models.
  */
 export function ThreadMovedDivider(props: {
+  messageId: string;
+  handoffHistory: readonly UnifiedMirrorHandoffHop[] | undefined;
   fromEnvironmentId: EnvironmentId | undefined;
   toEnvironmentId: EnvironmentId;
   iconColor: ColorValue;
 }) {
   const gt = useGT();
   const { environments } = useEnvironments();
-  const find = (id: EnvironmentId | undefined) =>
+  const history = props.handoffHistory;
+  const hop =
+    history?.find(
+      (entry) => threadMoveMessageId(entry.toThreadId ?? entry.threadId) === props.messageId,
+    ) ?? history?.findLast((entry) => entry.fromEnvironmentId === props.fromEnvironmentId);
+  const fromId = hop?.fromEnvironmentId ?? props.fromEnvironmentId;
+  const toId = hop?.toEnvironmentId ?? props.toEnvironmentId;
+  const find = (id: EnvironmentId) =>
     environments.find((environment) => environment.environmentId === id);
-  const from = find(props.fromEnvironmentId);
-  const to = find(props.toEnvironmentId);
-  const endpoint = (environment: NonNullable<typeof from>) => (
-    <View className="max-w-full flex-row items-center gap-1.5">
-      <EnvironmentMachineSymbol
-        kind={resolveEnvironmentMachineKind(environment.serverConfig)}
-        size={12}
-        tintColorClassName="accent-foreground-muted"
-      />
-      <Text numberOfLines={1} className="shrink font-t3-medium text-xs text-foreground-muted">
-        {environment.label}
-      </Text>
-    </View>
-  );
-  const arrives = to !== undefined && to.environmentId !== from?.environmentId ? to : null;
+  const endpoint = (id: EnvironmentId, label?: string) => {
+    const environment = find(id);
+    return (
+      <View className="max-w-full flex-row items-center gap-1.5">
+        <EnvironmentMachineSymbol
+          kind={environment ? resolveEnvironmentMachineKind(environment.serverConfig) : "server"}
+          size={12}
+          tintColorClassName="accent-foreground-muted"
+        />
+        <Text numberOfLines={1} className="shrink font-t3-medium text-xs text-foreground-muted">
+          {label ?? environment?.label ?? id}
+        </Text>
+      </View>
+    );
+  };
+  const arrives = toId !== fromId && (hop !== undefined || find(toId) !== undefined);
   return (
     // Imported messages above have no footer row, so the divider brings its own space.
     <View className="mt-3">
       <ThreadContextDivider
         icon="arrow.up.right"
         iconColor={props.iconColor}
-        label={from !== undefined && arrives === null ? gt`Thread moved from` : gt`Thread moved`}
+        label={fromId !== undefined && !arrives ? gt`Thread moved from` : gt`Thread moved`}
       >
         <View className="flex-row flex-wrap items-center justify-center gap-1.5">
-          {from === undefined ? (
+          {hop && history && hop === history.at(-1)
+            ? history.slice(0, -1).map((previous) => (
+                <Fragment key={previous.handoffId}>
+                  {endpoint(previous.fromEnvironmentId, previous.fromLabel)}
+                  <SymbolView name="arrow.right" size={12} tintColor={props.iconColor} />
+                </Fragment>
+              ))
+            : null}
+          {fromId === undefined ? (
             <Text className="text-xs text-foreground-muted">{gt`from another machine`}</Text>
           ) : (
-            endpoint(from)
+            endpoint(fromId, hop?.fromLabel)
           )}
-          {arrives !== null ? (
+          {arrives ? (
             <>
               <SymbolView name="arrow.right" size={12} tintColor={props.iconColor} />
-              {endpoint(arrives)}
+              {endpoint(toId, hop?.toLabel)}
             </>
           ) : null}
         </View>

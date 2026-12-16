@@ -1,6 +1,7 @@
 import { act, type ComponentProps, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { mirrorHarness, testUnifiedMirrorMobile } from "./UnifiedMirrorMobile.test";
 const mocks = vi.hoisted(() => ({
   web: null as null | Record<string, unknown>,
   surface: null as null | Record<string, unknown>,
@@ -21,6 +22,9 @@ vi.mock("../../connection/magpieSession", () => ({
   requireMagpieSessionTransport: () => ({ getHostState: () => mocks.state, isActive: () => true }),
 }));
 vi.mock("react-native", () => ({
+  AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
+  Platform: { OS: "ios" },
+  ScrollView: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   AccessibilityInfo: {
     isReduceMotionEnabled: async () => true,
     addEventListener: () => ({ remove() {} }),
@@ -79,12 +83,14 @@ vi.mock("react-native", () => ({
     children,
     accessibilityLabel,
     onPress,
+    disabled,
   }: {
     children?: ReactNode;
     accessibilityLabel: string;
     onPress: () => void;
+    disabled?: boolean;
   }) => (
-    <button aria-label={accessibilityLabel} onClick={onPress}>
+    <button aria-label={accessibilityLabel} disabled={disabled} onClick={onPress}>
       {children}
     </button>
   ),
@@ -109,16 +115,116 @@ vi.mock("../../components/ui/AppText", () => ({
 vi.mock("../../components/ui/AppActivityIndicator", () => ({
   AppActivityIndicator: () => <span>Loading</span>,
 }));
-vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("../../components/ui/AppSymbol", () => ({
+  SymbolView: ({ name }: { name: string }) => (name === "arrow.right" ? <span>→</span> : null),
+}));
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   useAppearancePreferences: () => ({ themeAppearance: mocks.scheme }),
 }));
 vi.mock("./MagpieEmbedContext", () => ({
-  useMagpieEmbed: () => ({ ...mocks.state, bottomTabInset: 96 }),
+  useMagpieEmbed: () => ({ ...mocks.state, bottomTabInset: 96, embeddedMode: "magpie-omni" }),
 }));
 vi.mock("./magpieTheme", () => ({
   useMagpieCanvasColor: () => (mocks.scheme === "dark" ? "#0A0A0A" : "#FFFFFF"),
 }));
+vi.mock("@react-navigation/native", () => ({
+  useNavigation: () => ({
+    dispatch: mirrorHarness.dispatch,
+    isFocused: () => true,
+    goBack: vi.fn(),
+  }),
+  useRoute: () => ({ name: "Home" }),
+  useIsFocused: () => true,
+  StackActions: { push: (name: string, params: object) => ({ name, params }) },
+}));
+vi.mock("expo-haptics", () => ({ selectionAsync: vi.fn() }));
+vi.mock("../../connection/runtime", () => ({ connectionAtomRuntime: {} }));
+vi.mock("../../state/presentation", async () => {
+  const { Atom } = await import("effect/reactivity");
+  return {
+    connectedEnvironmentIdsAtom: Atom.make(["cloud", "legacy"]),
+    environmentPresentations: {
+      presentationAtom: (id: string) => Atom.make(mirrorHarness.host(id)),
+    },
+  };
+});
+vi.mock("@t3tools/client-runtime/state/peerLinks", () => ({
+  createPeerLinkEnvironmentAtoms: () => ({
+    mirroredCatalog: mirrorHarness.catalog,
+    mirroredThread: mirrorHarness.mirror,
+    threadItem: mirrorHarness.item,
+  }),
+}));
+vi.mock("../../state/environments", () => ({
+  useEnvironments: () => ({
+    environments: ["cloud", "legacy", "desktop"].map(mirrorHarness.host),
+    presentationById: new Map(),
+  }),
+}));
+vi.mock("../../state/threads", () => ({ startOpeningEnvironmentThread: mirrorHarness.warm }));
+vi.mock("../../state/server", () => ({}));
+vi.mock("../../state/relay", () => ({}));
+vi.mock("../../state/query", () => ({
+  useEnvironmentQuery: (data: unknown) => ({ data, error: null, isPending: false }),
+}));
+vi.mock("../../state/entities", () => ({ useThreadShell: mirrorHarness.shell }));
+vi.mock("../../state/linkedThread", () => ({
+  useLinkedThreadView: mirrorHarness.stream,
+  useConnectLinkedEnvironment: () => ({ connect: mirrorHarness.connect, state: { phase: "idle" } }),
+}));
+vi.mock("../../state/threadHandoff", async () => {
+  const { Atom } = await import("effect/reactivity");
+  return {
+    useCanMoveThreads: () => true,
+    threadHandoffEnvironment: {
+      start: mirrorHarness.start,
+      adopt: { permissionAtom: () => Atom.make(false) },
+      options: () => ({ options: [{ environmentId: "cloud", label: "Cloud", reason: null }] }),
+    },
+  };
+});
+vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: (command: unknown) => command }));
+vi.mock("../../state/use-thread-outbox", () => ({ useQueuedThreadKeys: () => new Set() }));
+vi.mock("./useHandoffProject", () => ({ useHandoffProject: () => ({}) }));
+vi.mock("../layout/adaptive-workspace-context", () => ({
+  useAdaptiveWorkspaceLayout: () => ({ setPrimarySidebarVisible: mirrorHarness.drawer }),
+}));
+vi.mock("./thread-inspector-navigation", async () => ({
+  ThreadInspectorNavigationContext: (await import("react")).createContext(null),
+  useOpenThreadInspector: () => () => false,
+}));
+vi.mock("../../components/ui/AppBar", () => ({ AppBar: () => null }));
+vi.mock("../../components/ui/SheetHeader", () => ({ SheetHeader: () => null }));
+vi.mock("../../components/ui/Button", () => ({
+  Button: ({ label, onPress }: { label: string; onPress: () => void }) => (
+    <button onClick={onPress}>{label}</button>
+  ),
+}));
+vi.mock("../../components/ui/ScreenContent", () => ({
+  ScreenContent: ({ children }: { children: ReactNode }) => children,
+}));
+vi.mock("../../components/ui/Dialog", () => ({}));
+vi.mock("../../components/ProviderIcon", () => ({}));
+vi.mock("../../components/EnvironmentMachineSymbol", () => ({
+  EnvironmentMachineSymbol: () => null,
+}));
+vi.mock("../../native/StackHeader", () => ({}));
+vi.mock("../../native/SelectableMarkdownText", () => ({
+  SelectableMarkdownText: ({ markdown }: { markdown: string }) => <span>{markdown}</span>,
+}));
+vi.mock("../files/FileMarkdownPreview", () => ({
+  useMarkdownPreviewStyles: () => ({ nativeTextStyle: { mutedColor: "gray" } }),
+}));
+vi.mock("./thread-inspector-header", () => ({
+  ThreadInspectorHeader: ({ title }: { title: string }) => <h1>{title}</h1>,
+}));
+vi.mock("./ReadOnlyComposerBar", () => ({
+  ReadOnlyComposerBar: ({ children }: { children: ReactNode }) => <footer>{children}</footer>,
+}));
+vi.mock("./thread-context-divider", () => ({
+  ThreadContextDivider: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+}));
+describe("UnifiedMirrorMobile", testUnifiedMirrorMobile);
 import { MagpieThreadDetailsWebView } from "./MagpieThreadDetailsWebView";
 import {
   allowsDetailsNavigation,
@@ -926,6 +1032,61 @@ it("hands off only same-environment thread links and restores the retained route
   expect(location.pathname).toBe("/env/thread");
   expect(page.messages.at(-1)).toMatchObject({ mode: "details", ready: true });
 });
+it.each(["/cloud/thread%3Aimport%3Aab", "/linked/env/cloud/thread%3Aimport%3Aab"])(
+  "returns %s to the native follower once, even when the machine dialog is open",
+  async (destination) => {
+    using page = coordinator();
+    await page.flush();
+    await page.flush();
+    const menu = document.createElement("div");
+    menu.dataset.slot = "menu-popup";
+    menu.innerHTML = '<button role="menuitem">Cloud</button>';
+    document.body.appendChild(menu);
+    await page.flush();
+    const option = menu.querySelector("button")!;
+    expect(getComputedStyle(option).pointerEvents).toBe("auto");
+    option.addEventListener("click", () => {
+      menu.remove();
+      const dialog = document.createElement("div");
+      dialog.dataset.slot = "dialog-popup";
+      document.body.appendChild(dialog);
+    });
+    option.click();
+    await page.flush();
+    expect(page.messages.at(-1)?.mode).toBe("dialog");
+    history.replaceState(null, "", destination);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    await page.flush();
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    await page.flush();
+    expect(page.messages.filter((message) => message.type === "handoff")).toEqual([
+      { type: "handoff", route: "/env/thread" },
+    ]);
+    expect(page.messages.some((message) => message.mode === "feature")).toBe(false);
+    expect(page.messages.some((message) => message.type === "openSubagent")).toBe(false);
+  },
+);
+
+it("closes only visible details for the originating handoff, including dialog mode", async () => {
+  const onOpenSubagent = vi.fn();
+  using screen = await render(true, { onOpenSubagent });
+  const send = (message: object) =>
+    act(() =>
+      web().onMessage?.({
+        nativeEvent: { data: JSON.stringify(message) },
+      } as never),
+    );
+  send({ type: "viewState", mode: "dialog", ready: true, route: "/env/thread" });
+  send({ type: "handoff", route: "/env/old" });
+  send({ type: "dismiss", route: "/env/thread" });
+  expect(screen.close).not.toHaveBeenCalled();
+  send({ type: "handoff", route: "/env/thread" });
+  screen.rerender({ visible: false });
+  send({ type: "handoff", route: "/env/thread" });
+  expect(screen.close).toHaveBeenCalledOnce();
+  expect(onOpenSubagent).not.toHaveBeenCalled();
+});
+
 it("closes the Web child sheet and hands off its scoped active surface once", async () => {
   using page = coordinator();
   await page.flush();

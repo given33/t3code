@@ -2203,6 +2203,24 @@ function RunFoldButton({
   );
 }
 
+function ThreadMoveMessageRow(props: {
+  readonly threadRef: ScopedThreadRef;
+  readonly messageId: MessageId;
+  readonly fromEnvironmentId: EnvironmentId | undefined;
+  readonly iconColor: ColorValue;
+}) {
+  const shell = useQuietThreadShell(props.threadRef);
+  return (
+    <ThreadMovedDivider
+      handoffHistory={shell?.handoffHistory}
+      messageId={props.messageId}
+      fromEnvironmentId={props.fromEnvironmentId}
+      toEnvironmentId={props.threadRef.environmentId}
+      iconColor={props.iconColor}
+    />
+  );
+}
+
 function renderFeedEntry(
   info: { item: ThreadFeedRow; index: number },
   props: Pick<
@@ -2550,9 +2568,10 @@ function renderFeedEntry(
     }
     if (isUser && isThreadMoveMessage(message)) {
       return (
-        <ThreadMovedDivider
+        <ThreadMoveMessageRow
+          threadRef={scopeThreadRef(props.environmentId, props.threadId)}
+          messageId={message.id}
           fromEnvironmentId={message.linkedSender?.environmentId}
-          toEnvironmentId={props.environmentId}
           iconColor={iconSubtleColor}
         />
       );

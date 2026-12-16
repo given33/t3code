@@ -160,7 +160,9 @@ export function ThreadHandoffCard({ thread }: { readonly thread: EnvironmentThre
     handoff.state === "pending"
       ? gt`Moving to ${{ machine }} when this turn ends`
       : handoff.state === "departing"
-        ? gt`Moving to ${{ machine }}…`
+        ? handoff.stopActiveRun
+          ? gt`Stopping the run safely and moving to ${{ machine }}…`
+          : gt`Moving to ${{ machine }}…`
         : handoff.state === "departed"
           ? connection.state.phase === "connecting"
             ? gt`Connecting to ${{ machine }}…`

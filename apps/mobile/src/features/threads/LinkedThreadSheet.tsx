@@ -4,9 +4,11 @@ import {
   useNavigation,
   type StaticScreenProps,
 } from "@react-navigation/native";
+import { offersUnifiedMirror } from "@t3tools/client-runtime/link-request";
 import {
   isLinkedThreadWorking,
   linkedThreadFailure,
+  projectMirroredThreadToProjection,
   type LinkedThreadFailure,
   type LinkedThreadTarget,
 } from "@t3tools/client-runtime/linked-thread";
@@ -20,9 +22,14 @@ import {
   transitionThreadHistoryAutoLoad,
   type ThreadHistoryAutoLoadState,
 } from "@t3tools/client-runtime/state/threads";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  isThreadMoveMessage,
+  ThreadId,
+  type UnifiedMirrorHandoffHop,
+} from "@t3tools/contracts";
 import { T, useGT, useLocale, useMessages } from "gt-react-native";
-import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type * as React from "react";
 import { AppState, Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -46,12 +53,15 @@ import { useEnvironmentQuery } from "../../state/query";
 import { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
 import type { LinkedThreadRouteParams } from "./linkedThreadRoute";
 import { ReadOnlyComposerBar } from "./ReadOnlyComposerBar";
+import { ResumableExecutionCard } from "./ResumableExecutionCard";
+import { ThreadMovedDivider } from "./thread-handoff-row";
 import { ThreadInspectorHeader, type ThreadInspectorPresentation } from "./thread-inspector-header";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 
 function ActivityRow(props: {
   readonly activity: ThreadFeedActivity;
   readonly target: LinkedThreadTarget;
+  readonly mirrored: boolean;
 }) {
   const { activity, target } = props;
   const gt = useGT();
@@ -59,7 +69,7 @@ function ActivityRow(props: {
   const row = activity.projectedItem;
   // The stream leaves long output out; an open row reads its item in full through the link.
   const fetched = useEnvironmentQuery(
-    open && activity.fetchesDetail
+    open && activity.fetchesDetail && !props.mirrored
       ? peerLinkEnvironment.threadItem({
           environmentId: target.viaEnvironmentId,
           input: {
@@ -97,12 +107,14 @@ function ActivityRow(props: {
       ? callText
       : shownItem.type === "reasoning"
         ? shownItem.text
-        : fetchedItem
-          ? formatItemFullDetail(row, fetchedItem)
-          : (activity.getFullDetail() ?? activity.detail);
+        : shownItem.type === "file_change" && shownItem.diffStr
+          ? shownItem.diffStr
+          : fetchedItem
+            ? formatItemFullDetail(row, fetchedItem)
+            : (activity.getFullDetail() ?? activity.detail);
   const output = !open
     ? null
-    : !activity.fetchesDetail
+    : props.mirrored || !activity.fetchesDetail
       ? turnItemOutputText(row.item)
       : fetchedItem
         ? (turnItemOutputText(fetchedItem) ?? gt`No output.`)
@@ -115,7 +127,10 @@ function ActivityRow(props: {
     <Pressable
       accessibilityRole="button"
       accessibilityState={{ expanded: open }}
-      disabled={!activity.canExpand}
+      disabled={
+        !activity.canExpand &&
+        !(props.mirrored && row.item.type === "dynamic_tool" && row.item.output)
+      }
       onPress={() => setOpen(!open)}
       className="active:opacity-70"
     >
@@ -155,6 +170,8 @@ function ActivityRow(props: {
 function LinkedThreadEntry(props: {
   readonly entry: ThreadFeedEntry;
   readonly target: LinkedThreadTarget;
+  readonly mirrored: boolean;
+  readonly history: readonly UnifiedMirrorHandoffHop[] | undefined;
 }) {
   const { entry } = props;
   const styles = useMarkdownPreviewStyles();
@@ -162,7 +179,12 @@ function LinkedThreadEntry(props: {
     return (
       <View className="gap-1.5">
         {entry.activities.map((activity) => (
-          <ActivityRow key={activity.id} activity={activity} target={props.target} />
+          <ActivityRow
+            key={activity.id}
+            activity={activity}
+            target={props.target}
+            mirrored={props.mirrored}
+          />
         ))}
       </View>
     );
@@ -171,7 +193,19 @@ function LinkedThreadEntry(props: {
   if (entry.type === "sent-message") {
     return <SelectableMarkdownText markdown={entry.text} textStyle={styles.nativeTextStyle} />;
   }
-  if (entry.type !== "message" || entry.message.text.trim() === "") return null;
+  if (entry.type !== "message") return null;
+  if (entry.message.role === "user" && isThreadMoveMessage(entry.message)) {
+    return (
+      <ThreadMovedDivider
+        messageId={entry.message.id}
+        handoffHistory={props.history}
+        fromEnvironmentId={entry.message.linkedSender?.environmentId}
+        toEnvironmentId={props.target.environmentId}
+        iconColor={styles.nativeTextStyle.mutedColor}
+      />
+    );
+  }
+  if (entry.message.text.trim() === "") return null;
   return entry.message.role === "user" ? (
     <View className="max-w-[88%] self-end rounded-2xl bg-user-bubble px-3.5 py-2.5">
       <Text selectable className="text-sm text-user-bubble-foreground">
@@ -218,6 +252,7 @@ function LinkedThreadComposer(props: {
   /** The environment that reads it. */
   readonly via: string;
   readonly working: boolean;
+  readonly mirrorOwner: string | null;
   readonly action?: React.ReactNode;
   readonly notice?: React.ReactNode;
 }) {
@@ -229,12 +264,14 @@ function LinkedThreadComposer(props: {
       <ReadOnlyComposerBar>
         <View accessible className="min-w-0 flex-1 gap-0.5">
           <Text numberOfLines={1} className="font-t3-bold text-sm text-foreground">
-            <T>Read-only</T>
+            {props.mirrorOwner !== null ? <T>Offline mirror · Read-only</T> : <T>Read-only</T>}
           </Text>
           <Text numberOfLines={1} className="font-sans text-xs text-foreground-secondary">
-            {props.working
-              ? gt`On ${{ label }} via ${{ via }} · Working`
-              : gt`On ${{ label }} via ${{ via }}`}
+            {props.mirrorOwner !== null
+              ? gt`Execution machine: ${{ label: props.mirrorOwner }}`
+              : props.working
+                ? gt`On ${{ label }} via ${{ via }} · Working`
+                : gt`On ${{ label }} via ${{ via }}`}
           </Text>
         </View>
         {props.action}
@@ -268,17 +305,50 @@ export function LinkedThreadView(props: {
   const presentation = props.presentation ?? { onClose: () => navigation.goBack() };
   const inInspector = "onMaximize" in presentation;
   const insets = useSafeAreaInsets();
-  const via =
-    useEnvironments().environments.find(
-      (environment) => environment.environmentId === target.viaEnvironmentId,
-    )?.label ?? gt`this environment`;
+  const { environments } = useEnvironments();
+  const host = environments.find(
+    (environment) => environment.environmentId === target.viaEnvironmentId,
+  );
+  const via = host?.label ?? gt`this environment`;
   // The stream runs only while this screen is the one being looked at.
   const focused = useIsFocused();
   const appActive = useSyncExternalStore(subscribeAppState, appIsActive);
   const { view, error, retry } = useLinkedThreadView(target, focused && appActive);
-  const projection = view?.thread.projection ?? null;
+  const live = view?.thread.projection ?? null;
+  const mirror = useEnvironmentQuery(
+    focused &&
+      appActive &&
+      live === null &&
+      error !== null &&
+      host?.connection.phase === "connected" &&
+      offersUnifiedMirror(host.serverConfig)
+      ? peerLinkEnvironment.mirroredThread({
+          environmentId: target.viaEnvironmentId,
+          input: { environmentId: target.environmentId, threadId: target.threadId },
+        })
+      : null,
+  );
+  const record = mirror.data?.thread?.deletedAt === null ? mirror.data.thread : null;
+  const projection = useMemo(
+    () => live ?? (record ? projectMirroredThreadToProjection(record) : null),
+    [live, record],
+  );
+  const mirrorOwner =
+    record === null
+      ? null
+      : record.ownerEnvironmentId === record.sourceEnvironmentId
+        ? record.sourceEnvironmentLabel
+        : (environments.find(
+            (environment) => environment.environmentId === record.ownerEnvironmentId,
+          )?.label ??
+          record.handoffHistory.findLast((hop) => hop.toEnvironmentId === record.ownerEnvironmentId)
+            ?.toLabel ??
+          record.ownerEnvironmentId);
   const label = target.label;
-  const failure = error === null ? null : linkedThreadFailure(error, { via, label }, m);
+  const failure =
+    error === null || record || mirror.isPending
+      ? null
+      : linkedThreadFailure(error, { via, label }, m);
   const [feedCache] = useState(() => createThreadFeedCache());
   const feed =
     projection === null
@@ -500,9 +570,9 @@ export function LinkedThreadView(props: {
               ...scrollMetricsRef.current,
               contentSize: contentHeight + contentInsetsRef.current.bottom,
             };
-            if (view === null || projection === null) return;
+            if (projection === null) return;
             const firstFeedId = feed[0]?.id ?? null;
-            const currentHistoryCursor = view.thread.historyCursor;
+            const currentHistoryCursor = view?.thread.historyCursor ?? null;
             const historyPrepended =
               (previousFeedStartIdRef.current !== null &&
                 firstFeedId !== null &&
@@ -539,7 +609,7 @@ export function LinkedThreadView(props: {
             hasInitializedScrollRef.current = true;
           }}
         >
-          {view === null || projection === null ? (
+          {projection === null ? (
             failure === null ? (
               <View className="flex-row items-center gap-2 pt-6">
                 <AppActivityIndicator size="small" />
@@ -552,7 +622,7 @@ export function LinkedThreadView(props: {
             )
           ) : (
             <>
-              {view.thread.historyCursor !== null ? (
+              {view !== null && view.thread.historyCursor !== null ? (
                 <View className="flex-row flex-wrap justify-center">
                   <Button
                     size="compact"
@@ -582,8 +652,20 @@ export function LinkedThreadView(props: {
                 </Text>
               ) : null}
               {feed.map((entry) => (
-                <LinkedThreadEntry key={entry.id} entry={entry} target={target} />
+                <LinkedThreadEntry
+                  key={entry.id}
+                  entry={entry}
+                  target={target}
+                  mirrored={record !== null}
+                  history={projection.thread.handoffHistory}
+                />
               ))}
+              {record ? (
+                <ResumableExecutionCard
+                  state={record.executionState}
+                  pendingApprovals={record.pendingApprovals}
+                />
+              ) : null}
               {failure === null ? null : <FailureCard failure={failure} stale onRetry={retry} />}
             </>
           )}
@@ -596,13 +678,16 @@ export function LinkedThreadView(props: {
             label={label}
             via={via}
             working={working}
+            mirrorOwner={mirrorOwner}
             action={
-              <Button
-                tone="secondary"
-                label={gt`Connect to interact`}
-                loading={connectState.phase === "connecting"}
-                onPress={() => void connect()}
-              />
+              record ? null : (
+                <Button
+                  tone="secondary"
+                  label={gt`Connect to interact`}
+                  loading={connectState.phase === "connecting"}
+                  onPress={() => void connect()}
+                />
+              )
             }
             notice={
               connectState.phase === "connecting" ? (

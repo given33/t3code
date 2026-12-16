@@ -3,13 +3,20 @@ import {
   linkableMachines,
   linkedEnvironmentNames,
   offersLinkedEnvironments,
+  offersUnifiedMirror,
 } from "@t3tools/client-runtime/link-request";
+import {
+  dedupeMirroredCatalogEntries,
+  type MirroredCatalogEntry,
+} from "@t3tools/client-runtime/linked-thread";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { createPeerLinkEnvironmentAtoms } from "@t3tools/client-runtime/state/peerLinks";
 import type { EnvironmentId } from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { useContext, useEffect, useEffectEvent, useMemo } from "react";
 
 import { connectionAtomRuntime } from "../connection/runtime";
+import { scopedThreadKey } from "../lib/scopedEntities";
 import { useEnvironments } from "./environments";
 import {
   connectedEnvironmentIdsAtom,
@@ -21,6 +28,53 @@ import { useEnvironmentQuery } from "./query";
 import { useAtomCommand } from "./use-atom-command";
 
 export const peerLinkEnvironment = createPeerLinkEnvironmentAtoms(connectionAtomRuntime);
+
+const mirroredThreadsAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get) => {
+    const host = get(environmentPresentations.presentationAtom(environmentId));
+    if (host?.connection.phase !== "connected" || !offersUnifiedMirror(host.serverConfig)) {
+      return null;
+    }
+    const catalog = get(peerLinkEnvironment.mirroredCatalog({ environmentId, input: {} }));
+    return AsyncResult.getOrElse(catalog, () => null)?.threads ?? null;
+  }).pipe(Atom.withLabel(`mobile-peer-links:mirrors:${environmentId}`)),
+);
+
+const mirroredCatalogAtom = Atom.make((get): readonly MirroredCatalogEntry[] =>
+  get(connectedEnvironmentIdsAtom).flatMap((viaEnvironmentId) =>
+    (get(mirroredThreadsAtom(viaEnvironmentId)) ?? []).map((entry) => ({
+      viaEnvironmentId,
+      entry,
+    })),
+  ),
+).pipe(Atom.withLabel("mobile-peer-links:mirrored-catalog"));
+
+export function useMirroredCatalog() {
+  return useAtomValue(mirroredCatalogAtom);
+}
+
+export function useMirroredSidebarThreads(shells: readonly EnvironmentThreadShell[]) {
+  const catalog = useMirroredCatalog();
+  const connectedIds = useAtomValue(connectedEnvironmentIdsAtom);
+  return useMemo(() => {
+    if (catalog.length === 0) return { threads: shells, mirrors: [] };
+    const mirrors = dedupeMirroredCatalogEntries(
+      shells.filter((thread) => connectedIds.includes(thread.environmentId)),
+      catalog,
+    ).filter(({ entry }) => entry.archivedAt === null);
+    if (mirrors.length === 0) return { threads: shells, mirrors };
+    const sources = new Set(
+      mirrors.map(({ entry }) => scopedThreadKey(entry.sourceEnvironmentId, entry.sourceThreadId)),
+    );
+    const canonicalIds = new Set(mirrors.map(({ entry }) => entry.canonicalThreadId));
+    const threads = shells.filter(
+      (thread) =>
+        !sources.has(scopedThreadKey(thread.environmentId, thread.id)) &&
+        !(thread.canonicalThreadId && canonicalIds.has(thread.canonicalThreadId)),
+    );
+    return { threads, mirrors };
+  }, [catalog, connectedIds, shells]);
+}
 
 const offersLinkedEnvironmentsAtom = Atom.family((environmentId: EnvironmentId) =>
   Atom.make((get) =>

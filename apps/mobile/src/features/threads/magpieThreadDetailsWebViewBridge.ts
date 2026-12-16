@@ -114,6 +114,12 @@ export function detailsCoordinatorScript(routePath: string) {
       const [environmentId,parent]=pathParts(route),parts=pathParts(path);
       return parts.length===2&&parts[0]===environmentId&&parts[1]!==parent?parts[1]:null;
     };
+    const isHandoff=path=>{
+      const [source]=pathParts(route),parts=pathParts(path);
+      if(!source||!parts.every(part=>part.trim()&&!part.includes("/")&&!part.includes("\\\\")))return false;
+      if(parts.length===4)return parts[0]==="linked"&&parts[1]===source&&parts[2]!==source;
+      return parts.length===2&&parts[0]!==source&&!["settings","projects","draft","threads","linked"].includes(parts[0]);
+    };
     let handedOff=false,childIds=new Set();
     const openChild=threadId=>{
       const [environmentId,parent]=pathParts(route);
@@ -152,6 +158,13 @@ export function detailsCoordinatorScript(routePath: string) {
       if(disposed||paused)return;
       mountDismissLayer();
       const onRoute=matchesRoute();
+      if(shown&&!onRoute&&isHandoff(location.pathname)){
+        if(!handedOff){
+          handedOff=true;tap=null;resetRetries();setClass("magpie-booting",true);
+          window.ReactNativeWebView?.postMessage(JSON.stringify({type:"handoff",route}));
+        }
+        return;
+      }
       if(shown&&!onRoute&&openChild(routeChild(location.pathname))){
         history.replaceState(null,"",route);window.dispatchEvent(new PopStateEvent("popstate"));return;
       }
@@ -199,7 +212,7 @@ export function detailsCoordinatorScript(routePath: string) {
     },pause(){
       if(disposed||paused)return;
       tap=null;paused=true;observer.disconnect();resetRetries();window.cancelAnimationFrame(frame);frame=0;
-      if(shown)this.backToDetails();
+      if(shown&&!isHandoff(location.pathname))this.backToDetails();
     },resume(nextRoute){
       if(disposed)return;
       if(paused){paused=false;last="";observe();}
@@ -272,6 +285,7 @@ export function parseDetailsViewState(
 ):
   | { mode: DetailsViewMode; ready: boolean; route?: string }
   | { type: "dismiss"; route?: string }
+  | { type: "handoff"; route: string }
   | { type: "openSubagent"; environmentId: string; threadId: string; route?: string }
   | null {
   let state: unknown;
@@ -289,6 +303,15 @@ export function parseDetailsViewState(
       : {};
   if (typeof state === "object" && state !== null && "type" in state && state.type === "dismiss")
     return { type: "dismiss", ...route };
+  if (
+    typeof state === "object" &&
+    state !== null &&
+    "type" in state &&
+    state.type === "handoff" &&
+    route.route
+  ) {
+    return { type: "handoff", route: route.route };
+  }
   if (
     typeof state === "object" &&
     state !== null &&

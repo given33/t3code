@@ -1,4 +1,5 @@
 import { useMagpieEmbed } from "./MagpieEmbedContext";
+import { MirroredThreadsSection } from "./MirroredThreadsSection";
 import { useGT, useMessages } from "gt-react-native";
 import { useActiveNewTask } from "../../state/active-new-task";
 import { ThreadUndoNotice } from "../home/ThreadUndoNotice";
@@ -45,6 +46,7 @@ import { useThreadListV2ShelfPreferences } from "./use-thread-list-v2-shelf-pref
 import { useThreadListNow } from "./use-thread-list-now";
 import { usePendingThreadOrder } from "../../state/thread-order";
 import { threadListEnvironmentsAtom } from "../../state/presentation";
+import { useMirroredSidebarThreads } from "../../state/peerLinks";
 import { threadRowPermissionsAtom } from "../../state/thread-row-permissions-atom";
 import { DEFAULT_THREAD_ROW_PERMISSIONS } from "../../state/thread-row-permissions";
 import {
@@ -179,10 +181,11 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   // The workspace keeps a hidden sidebar mounted. Search results read live rows, so the held
   // list is off screen and catches up meanwhile.
   useThreadListOnScreen(tabActive && props.visible && !searching);
-  const threads = useAtomValueWhileVisible(
+  const shells = useAtomValueWhileVisible(
     searching ? searchThreadShellsAtom : steadyNavigationThreadShellsAtom,
     tabActive,
   );
+  const { threads, mirrors } = useMirroredSidebarThreads(shells);
   const selectedThreadKey = useSidebarRowThreadKey(props.selectedThreadKey);
   const { environments: workspaceEnvironments, state: catalogState } = useWorkspaceState();
   const environmentLabelsById = useSavedEnvironmentLabels();
@@ -277,6 +280,19 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     [projectScopes],
   );
   const selectedProjectScope = resolveHomeProjectFilterScope(projectScopes, projects, options);
+  const visibleMirrors = mirrors.filter(
+    ({ entry }) =>
+      (options.selectedEnvironmentId === null ||
+        options.selectedEnvironmentId === entry.sourceEnvironmentId) &&
+      (selectedProjectScope === null ||
+        selectedProjectScope.projectRefs.some(
+          (ref) =>
+            ref.environmentId === entry.sourceEnvironmentId && ref.projectId === entry.project.id,
+        )) &&
+      (!searching || entry.title.toLowerCase().includes(props.searchQuery.trim().toLowerCase())),
+  );
+  const mirrorFooter =
+    visibleMirrors.length > 0 ? <MirroredThreadsSection entries={visibleMirrors} /> : null;
   // This map reaches LegendList's extraData, which re-renders every row whenever it changes
   // identity; the hook keeps it stable.
   const {
@@ -442,7 +458,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   );
   const shelfAnchor = useThreadListShelfAnchor({
     listRef,
-    listMounted: Platform.OS === "ios" || listItems.length > 0,
+    listMounted: embedded || Platform.OS === "ios" || listItems.length > 0 || mirrorFooter !== null,
     estimatedItemSize: 64,
     nativeTopInset: Platform.OS === "ios" ? barInset : 0,
     paddingBottom: Platform.OS === "ios" ? iosListPaddingBottom : androidListPaddingBottom,
@@ -849,7 +865,8 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
                 scrollEventThrottle={16}
                 showsVerticalScrollIndicator={false}
                 style={styles.threadList}
-                ListEmptyComponent={listEmpty}
+                ListEmptyComponent={mirrorFooter ? null : listEmpty}
+                ListFooterComponent={mirrorFooter}
               />
             </GestureDetector>
           </SwipeableScrollGateProvider>
@@ -879,7 +896,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
           overflow: "hidden",
         }}
       >
-        {listItems.length === 0 ? (
+        {listItems.length === 0 && !mirrorFooter ? (
           <View className="flex-1 items-center justify-center">{listEmpty}</View>
         ) : (
           <SwipeableScrollGateProvider enabled={swipeEnabled}>
@@ -912,7 +929,8 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
                 scrollEventThrottle={16}
                 showsVerticalScrollIndicator={false}
                 style={styles.threadList}
-                ListEmptyComponent={listEmpty}
+                ListEmptyComponent={mirrorFooter ? null : listEmpty}
+                ListFooterComponent={mirrorFooter}
               />
             </GestureDetector>
           </SwipeableScrollGateProvider>

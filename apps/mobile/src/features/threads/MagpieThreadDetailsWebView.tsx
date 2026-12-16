@@ -242,6 +242,13 @@ function ThreadDetailsSurface(props: DetailsProps & { readonly onRetry: () => vo
             onMessage={(event) => {
               const state = parseDetailsViewState(event.nativeEvent.data);
               if (state && "type" in state) {
+                if (state.type === "handoff") {
+                  if (visible && state.route === routePath) {
+                    clearLoadingTimer();
+                    props.onClose();
+                  }
+                  return;
+                }
                 if (state.type === "openSubagent") {
                   if (
                     visible &&

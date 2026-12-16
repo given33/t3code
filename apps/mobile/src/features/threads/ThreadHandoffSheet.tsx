@@ -3,6 +3,7 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import * as Haptics from "expo-haptics";
 import { msg, T, useGT, useMessages } from "gt-react-native";
@@ -18,6 +19,7 @@ import { ScreenContent } from "../../components/ui/ScreenContent";
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { NativeStackScreenOptions } from "../../native/StackHeader";
+import { useThreadShell } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { threadHandoffEnvironment } from "../../state/threadHandoff";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -37,6 +39,12 @@ export function ThreadHandoffSheet({ route }: StaticScreenProps<HandoffTarget>) 
   const m = useMessages();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
+  const shell = useThreadShell(route.params);
+  const active =
+    shell !== null &&
+    (shell.runtime?.activeRunId != null ||
+      shell.latestRun?.status === "queued" ||
+      isThreadWorking(shell));
   const targets = useEnvironmentQuery(
     threadHandoffEnvironment.options({ environmentId, input: { threadId } }),
   );
@@ -54,7 +62,12 @@ export function ThreadHandoffSheet({ route }: StaticScreenProps<HandoffTarget>) 
     setError(null);
     const result = await start({
       environmentId,
-      input: { threadId, environmentId: target, ...(projectId === undefined ? {} : { projectId }) },
+      input: {
+        threadId,
+        environmentId: target,
+        ...(active ? { stopActiveRun: true } : {}),
+        ...(projectId === undefined ? {} : { projectId }),
+      },
     });
     setStarting(null);
     if (result._tag === "Success") {
@@ -90,6 +103,17 @@ export function ThreadHandoffSheet({ route }: StaticScreenProps<HandoffTarget>) 
           and uncommitted changes. This copy becomes read-only.
         </T>
       </Text>
+      {active ? (
+        <Text
+          accessibilityLiveRegion="polite"
+          className="pb-2 text-sm font-t3-medium text-foreground"
+        >
+          <T>
+            The current run will stop at a safe boundary first. Its context and uncommitted changes
+            will be saved before the move.
+          </T>
+        </Text>
+      ) : null}
       {outboxWaiting ? (
         <Text accessibilityRole="alert" className="pt-2 text-sm text-danger-foreground">
           <T>A message is still waiting to send from this device. Send or discard it first.</T>
