@@ -6,12 +6,14 @@ import {
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2TurnItem,
+  type UnifiedMirrorTurnItemRecord,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
 /** One message of a conversation that happened before its thread ran here. */
 export interface ImportedHistoryMessage {
-  readonly role: "user" | "assistant" | "reasoning";
+  readonly role: "user" | "assistant" | "reasoning" | "system";
+  readonly attachments?: OrchestrationV2ConversationMessage["attachments"];
   readonly text: string;
   readonly createdAt: string;
 }
@@ -68,7 +70,7 @@ export function importedMessageEvents(input: {
     nodeId: null,
     role: input.message.role,
     text: input.message.text,
-    attachments: [],
+    attachments: input.message.attachments ?? [],
     streaming: false,
     createdAt: at,
     updatedAt: at,
@@ -83,15 +85,17 @@ export function importedMessageEvents(input: {
           messageId,
           inputIntent: "turn_start",
           text: input.message.text,
-          attachments: [],
+          attachments: input.message.attachments ?? [],
         }
-      : {
-          ...common,
-          type: "assistant_message",
-          messageId,
-          text: input.message.text,
-          streaming: false,
-        };
+      : input.message.role === "system"
+        ? { ...common, type: "system_notice", message: input.message.text }
+        : {
+            ...common,
+            type: "assistant_message",
+            messageId,
+            text: input.message.text,
+            streaming: false,
+          };
   return [
     {
       id: EventId.make(`${input.prefix}:message:${input.threadId}:${suffix}`),
@@ -102,4 +106,46 @@ export function importedMessageEvents(input: {
     },
     turnItemEvent(turnItem),
   ];
+}
+
+export function importedItemEvent(
+  threadId: ThreadId,
+  ordinal: number,
+  item: UnifiedMirrorTurnItemRecord,
+): OrchestrationV2DomainEvent {
+  const id = TurnItemId.make(`thread-import:history:${threadId}:${ordinal}`);
+  const at = DateTime.makeUnsafe(item.updatedAt);
+  return {
+    id: EventId.make(id),
+    threadId,
+    type: "turn-item.updated",
+    occurredAt: at,
+    payload: {
+      id,
+      ordinal,
+      threadId,
+      runId: null,
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      title: item.title ?? item.toolName ?? item.type,
+      type: "system_notice",
+      status: "completed",
+      startedAt: at,
+      completedAt: at,
+      updatedAt: at,
+      importedItem: item,
+      message: [
+        `${item.type} (${item.status})`,
+        item.input,
+        item.output,
+        item.files?.join(", "),
+        item.steps?.map((step) => `${step.status}: ${step.title}`).join("\n"),
+      ]
+        .filter(Boolean)
+        .join("\n"),
+    },
+  };
 }

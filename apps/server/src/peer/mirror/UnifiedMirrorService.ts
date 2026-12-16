@@ -1,3 +1,4 @@
+import * as Digest from "effect/crypto/Digest";
 import {
   type EnvironmentId,
   PEER_LINK_MIRROR_PUSH_ROUTE,
@@ -28,6 +29,8 @@ import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as OrchestrationEventStore from "../../persistence/OrchestrationEventStore.ts";
 import { forkParked } from "../../serverActivation.ts";
 import * as PeerLinks from "../PeerLinks.ts";
+import * as VcsProcess from "../../vcs/VcsProcess.ts";
+import { metadataRevision, type Dependencies } from "../handoff/HandoffWorkspaceArchive.ts";
 import { projectUnifiedMirror } from "./UnifiedMirrorProjector.ts";
 import * as UnifiedMirrorStore from "./UnifiedMirrorStore.ts";
 
@@ -43,7 +46,33 @@ export class UnifiedMirrorService extends Context.Service<
 >()("t3/peer/mirror/UnifiedMirrorService") {}
 
 const decodeAck = Schema.decodeUnknownEffect(PeerMirrorPushResult);
+export const workspaceRevision = Effect.fn("UnifiedMirrorService.workspaceRevision")(
+  function* (cwd: string) {
+    const vcs = yield* VcsProcess.VcsProcess;
+    const git = (...args: string[]) =>
+      vcs.run({
+        operation: "workspaceRevision",
+        cwd,
+        command: "git",
+        args: ["--no-optional-locks", "-c", "core.fsmonitor=false", ...args],
+        timeoutMs: 1200,
+        maxOutputBytes: 256 * 1024,
+      });
+    const head = yield* git("rev-parse", "--verify", "HEAD").pipe(Effect.option);
+    if (Option.isNone(head) || !head.value.stdout.trim()) return yield* metadataRevision(cwd);
+    const status = yield* git("status", "--porcelain=v1", "-z", "--ignore-submodules=all");
+    if (status.stdoutTruncated) return null;
+    return yield* (yield* Digest.Digest).digestHex(
+      Digest.sha256,
+      Buffer.from(head.value.stdout + status.stdout),
+    );
+  },
+  Effect.timeout("2 seconds"),
+  Effect.orElseSucceed(() => null),
+);
+
 const make = Effect.gen(function* () {
+  const workspaceServices = yield* Effect.context<Dependencies | VcsProcess.VcsProcess>();
   const store = yield* UnifiedMirrorStore.UnifiedMirrorStore;
   const projects = yield* ProjectStore.ProjectStoreV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -79,6 +108,9 @@ const make = Effect.gen(function* () {
         projection,
         sourceSequence,
         DateTime.formatIso(yield* DateTime.now),
+        yield* workspaceRevision(projection.thread.worktreePath ?? workspaceRoot).pipe(
+          Effect.provideContext(workspaceServices),
+        ),
       );
       yield* Effect.forEach(targets, (target) => store.enqueueOutbox(target, record), {
         discard: true,
@@ -193,4 +225,4 @@ const make = Effect.gen(function* () {
   return UnifiedMirrorService.of({ captureThread, flushOutbox, start_ });
 });
 
-export const layer = Layer.effect(UnifiedMirrorService, make);
+export const layer = Layer.effect(UnifiedMirrorService, make).pipe(Layer.provide(VcsProcess.layer));

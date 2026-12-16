@@ -4,6 +4,12 @@ import * as SchemaTransformation from "effect/SchemaTransformation";
 
 import { AuthMcpClientAccess } from "./auth.ts";
 import {
+  ResumableExecutionState,
+  ResumablePendingRequest,
+  UnifiedMirrorHandoffHop,
+  UnifiedMirrorTurnItemRecord,
+} from "./unifiedMirror.ts";
+import {
   ContextTransferId,
   EnvironmentId,
   GitRefName,
@@ -759,7 +765,18 @@ export type OrchestratorMcpProviderCapability = typeof OrchestratorMcpProviderCa
 
 /** One message of a conversation moved here from another environment. */
 export const OrchestratorMcpImportedMessage = Schema.Struct({
-  role: Schema.Literals(["user", "assistant"]),
+  role: Schema.Literals(["user", "assistant", "system"]),
+  attachments: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        pendingAttachmentId: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+        type: Schema.Literals(["image", "file"]),
+        name: TrimmedNonEmptyString.check(Schema.isMaxLength(255)),
+        mimeType: TrimmedNonEmptyString.check(Schema.isMaxLength(100)),
+        sizeBytes: PositiveInt,
+      }),
+    ).check(Schema.isMaxLength(128)),
+  ),
   text: Schema.String.check(Schema.isMaxLength(200_000)),
   createdAt: IsoDateTime,
 });
@@ -768,6 +785,29 @@ export type OrchestratorMcpImportedMessage = typeof OrchestratorMcpImportedMessa
 export const MAX_HANDOFF_SUBAGENT_BRANCHES = 500;
 
 export const OrchestratorMcpThreadImportInput = Schema.Struct({
+  resumeOnly: Schema.optional(Schema.Boolean),
+  continuity: Schema.optional(
+    Schema.Struct({
+      canonicalThreadId: TrimmedNonEmptyString,
+      ownershipEpoch: NonNegativeInt,
+      fromLabel: Schema.String,
+      toLabel: Schema.String,
+      toEnvironmentId: EnvironmentId,
+      handoffHistory: Schema.Array(UnifiedMirrorHandoffHop),
+      executionState: ResumableExecutionState,
+      turnItems: Schema.Array(UnifiedMirrorTurnItemRecord),
+      pendingApprovals: Schema.Array(ResumablePendingRequest),
+      prepareOnly: Schema.optionalKey(Schema.Boolean),
+    }),
+  ),
+  workspaceArchive: Schema.optional(
+    Schema.Struct({
+      attachmentId: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+      fileCount: NonNegativeInt.check(Schema.isLessThanOrEqualTo(4096)),
+      totalBytes: NonNegativeInt.check(Schema.isLessThanOrEqualTo(50 * 1024 * 1024)),
+      revision: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+    }),
+  ),
   group: Schema.optional(ThreadGroup),
   /** Where the conversation comes from; with `handoffId`, this names the import. */
   source: Schema.Struct({
@@ -825,6 +865,8 @@ export const isThreadMoveMessage = (message: {
   message.linkedSender !== undefined && /^thread:import:[0-9a-f]+:continue$/.test(message.id);
 
 export const OrchestratorMcpThreadImportResult = Schema.Struct({
+  prepared: Schema.optionalKey(Schema.Boolean),
+  hop: Schema.optionalKey(UnifiedMirrorHandoffHop),
   threadId: ThreadId,
   projectId: ProjectId,
   /** False when this import already happened; the thread is returned as it is. */

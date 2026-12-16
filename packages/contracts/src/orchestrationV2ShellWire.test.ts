@@ -2,7 +2,7 @@ import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 
-import { ProjectId, RunId, ThreadId } from "./baseSchemas.ts";
+import { EnvironmentId, ProjectId, RunId, ThreadId } from "./baseSchemas.ts";
 import { OrchestrationProjectShell } from "./orchestrationProject.ts";
 import {
   OrchestrationV2ArchivedShellSnapshot,
@@ -35,6 +35,7 @@ const encodeOlderPage = Schema.encodeSync(
 const decodeOlderPage = Schema.decodeUnknownSync(
   Schema.toCodecJson(OrchestrationV2OlderSettledThreadsPage),
 );
+const encodePatch = Schema.encodeSync(Schema.toCodecJson(OrchestrationV2ThreadShellPatch));
 const decodePatch = Schema.decodeUnknownSync(Schema.toCodecJson(OrchestrationV2ThreadShellPatch));
 const decodeArchivedInput = Schema.decodeUnknownSync(OrchestrationV2GetArchivedShellSnapshotInput);
 
@@ -497,6 +498,81 @@ describe("compact shell wire codec", () => {
     ) as { ids: Array<unknown> };
     badIdsWire.ids[0] = 999;
     expect(() => decodeHttp(badIdsWire)).toThrow();
+  });
+
+  it("preserves omitted and populated handoff continuity in compact snapshots, updates and sparse patches", () => {
+    const original = makeFullThreadShell("thread:original");
+    const resumedId = ThreadId.make("thread:resumed");
+    const continuity = {
+      canonicalThreadId: "canonical:original",
+      ownershipEpoch: 1,
+      handoffHistory: [
+        {
+          handoffId: "handoff:1",
+          fromEnvironmentId: EnvironmentId.make("env:local"),
+          fromLabel: "Local",
+          fromThreadId: original.id,
+          toEnvironmentId: EnvironmentId.make("env:cloud"),
+          toLabel: "Cloud",
+          toThreadId: resumedId,
+          threadId: resumedId,
+          transferredAt: DateTime.formatIso(t1),
+        },
+      ],
+      resumableExecutionState: {
+        completedSteps: [{ title: "Edit", status: "completed" }],
+        modifiedFiles: ["app.ts"],
+        activeCommandStatus: "stopped_at_safe_boundary",
+        activeCommandSummary: "Build",
+        pendingApprovals: [],
+        pendingUserInputs: [],
+        nextStep: "Run tests",
+        workspaceSyncRevision: "rev:1",
+        capturedAt: DateTime.formatIso(t1),
+      },
+    } satisfies OrchestrationV2ThreadShellPatch;
+    const resumed = makeFullThreadShell(resumedId, continuity);
+    const snapshot: OrchestrationV2ShellHttpSnapshot = {
+      schemaVersion: 1,
+      snapshotSequence: 1,
+      projects: [makeProjectShell(projectA)],
+      threads: [original, resumed],
+      archivedThreads: [],
+    };
+    const wire = JSON.parse(
+      JSON.stringify(encodeHttp({ ...snapshot, compactShell: true, idTable: true })),
+    ) as { readonly threads: ReadonlyArray<Record<string, unknown>> };
+    for (const key of Object.keys(continuity)) {
+      expect(wire.threads[0]).not.toHaveProperty(key);
+    }
+    expect(wire.threads[1]).toMatchObject(continuity);
+    expect(decodeHttp(wire)).toStrictEqual(snapshot);
+
+    for (const { thread, patch } of [
+      { thread: original, patch: { title: "Renamed" } },
+      { thread: resumed, patch: continuity },
+    ]) {
+      const updated = {
+        kind: "thread.updated",
+        sequence: 2,
+        location: "active",
+        thread,
+      } as const satisfies OrchestrationV2ShellStreamItem;
+      const updatedWire = encodeStreamItem({ ...updated, compactShell: true });
+      expect(decodeStreamItem(JSON.parse(JSON.stringify(updatedWire)))).toStrictEqual(updated);
+
+      const patched = {
+        kind: "thread.patched",
+        sequence: 3,
+        location: "active",
+        threadId: thread.id,
+        patch,
+      } as const satisfies OrchestrationV2ShellStreamItem;
+      expect(decodeStreamItem(JSON.parse(JSON.stringify(encodeStreamItem(patched))))).toStrictEqual(
+        patched,
+      );
+      expect(decodePatch(JSON.parse(JSON.stringify(encodePatch(patch))))).toStrictEqual(patch);
+    }
   });
 
   it("preserves runningSubagentCount (omitted, explicit 0, and > 0) in compact snapshots and sparse patches", () => {

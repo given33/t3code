@@ -1575,6 +1575,20 @@ const encodeIdList = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema
 const matchesNothing = (...filters: ReadonlyArray<ReadonlyArray<unknown> | undefined>) =>
   filters.some((values) => values?.length === 0);
 
+function continuityOf({
+  canonicalThreadId,
+  ownershipEpoch,
+  handoffHistory,
+  resumableExecutionState,
+}: OrchestrationV2AppThread) {
+  return {
+    ...(canonicalThreadId === undefined ? {} : { canonicalThreadId }),
+    ...(ownershipEpoch === undefined ? {} : { ownershipEpoch }),
+    ...(handoffHistory === undefined ? {} : { handoffHistory }),
+    ...(resumableExecutionState === undefined ? {} : { resumableExecutionState }),
+  };
+}
+
 const encodeThreadPayload = Schema.encodeEffect(
   Schema.fromJsonString(OrchestrationV2AppThreadJsonSchema),
 );
@@ -2243,6 +2257,7 @@ export function threadShellFromProjection(
     ...(projection.thread.workflowRun === undefined
       ? {}
       : { workflowRun: projection.thread.workflowRun }),
+    ...continuityOf(projection.thread),
     ...(projection.thread.handoff === undefined ? {} : { handoff: projection.thread.handoff }),
     latestRunId: latestRun?.id ?? null,
     latestRunRequestedAt: latestRun?.requestedAt ?? null,
@@ -2583,6 +2598,7 @@ function shellFromState(input: {
     ...(input.state.thread.workflowRun === undefined
       ? {}
       : { workflowRun: input.state.thread.workflowRun }),
+    ...continuityOf(input.state.thread),
     ...(input.state.thread.handoff === undefined ? {} : { handoff: input.state.thread.handoff }),
     latestRunId: input.state.latestRunId,
     latestRunRequestedAt: input.state.latestRunRequestedAt,

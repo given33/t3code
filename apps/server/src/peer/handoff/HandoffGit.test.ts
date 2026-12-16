@@ -950,7 +950,7 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
 
           // Configure Git hooks on the destination repo, via a branch-scoped includeIf, and via
           // GIT_TEMPLATE_DIR in an isolated VcsProcess env to prove hooks and templates stay off.
-          const hookMarker = path.join(root, "configured-hook-ran");
+          const hookMarker = path.join(root, "configured-hook-ran").replaceAll("\\", "/");
           const scopedHookConfig = path.join(root, "scoped-hooks.gitconfig");
           const templateDir = path.join(root, "git-template");
           yield* fileSystem.makeDirectory(templateDir, { recursive: true });
@@ -1035,7 +1035,7 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
             "submodule",
             "add",
             "--quiet",
-            origin,
+            origin.replaceAll("\\", "/"),
             "localmod",
           ]);
           const subpkg = path.join(laptop, "packages");
@@ -1762,7 +1762,7 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
         yield* fileSystem.makeDirectory(globalHooks);
         yield* fileSystem.writeFileString(
           path.join(home, "gitconfig"),
-          `[core]\n\thooksPath = ${globalHooks}\n`,
+          `[core]\n\thooksPath = ${globalHooks.replaceAll("\\", "/")}\n`,
         );
         const env = process.env;
         const previousGlobal = env.GIT_CONFIG_GLOBAL;
@@ -1775,7 +1775,7 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
         );
         const { laptop, box, outDir } = yield* repos;
         yield* workOnLaptop(laptop);
-        const ran = path.join(path.dirname(box), "hook-ran");
+        const ran = path.join(path.dirname(box), "hook-ran").replaceAll("\\", "/");
         const installHook = (repo: string, name: string) =>
           Effect.gen(function* () {
             // `--git-path hooks` would follow a global core.hooksPath; keep hooks in this repo.
@@ -1910,7 +1910,7 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
         yield* workOnLaptop(laptop);
         const packed = yield* handoff.pack({ cwd: laptop, handoffId: "h4", outDir });
         assert.isFalse(
-          (yield* sh(packed.bundlePath.replace(/\/[^/]+$/, ""), [
+          (yield* sh(path.dirname(packed.bundlePath), [
             "bundle",
             "list-heads",
             packed.bundlePath,

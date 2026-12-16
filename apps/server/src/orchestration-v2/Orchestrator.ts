@@ -11468,6 +11468,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const next = command.handoff?.state ?? null;
       if (
         next === "departing" &&
+        !(
+          command.handoff?.state === "departing" &&
+          command.handoff.stopActiveRun &&
+          !command.handoff.confirmingImport
+        ) &&
         projection.runs.some((run) => isActiveRun(run) || run.status === "queued")
       ) {
         return yield* reject("A thread moves only while no turn runs or waits on it.");
@@ -11565,6 +11570,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         occurredAt: now,
         payload: {
           ...rest,
+          ...command.continuity,
           ...(command.handoff === null ? {} : { handoff: command.handoff }),
           updatedAt: now,
         },
@@ -18198,6 +18204,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           runStatuses: ["queued", "preparing", "starting", "running", "waiting"],
           includeLatestExecutedRun: true,
         });
+        yield* refuseMovedThread(command, thread.handoff);
         if (thread.archivedAt !== null || thread.deletedAt !== null) {
           return yield* new OrchestratorDispatchError({
             commandId: command.commandId,

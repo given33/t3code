@@ -28,6 +28,7 @@ import { runOutcome } from "../../../orchestration-v2/RestartBackgroundNote.ts";
 import * as ThreadImportService from "../../../orchestration-v2/ThreadImportService.ts";
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as HandoffImport from "../../../peer/handoff/HandoffImport.ts";
+import * as UnifiedMirrorService from "../../../peer/mirror/UnifiedMirrorService.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as Claims from "../../../orchestration-v2/AttachmentClaims.ts";
 import * as Project from "../../../project/ProjectService.ts";
@@ -740,6 +741,28 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             code: "invalid_request",
             message: "The project was not found.",
           });
+        if (
+          input.workspaceArchive &&
+          (input.bundle ||
+            input.worktreePath ||
+            input.branch ||
+            input.workspaceArchive.revision !==
+              input.continuity?.executionState.workspaceSyncRevision)
+        )
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message:
+              "A workspace archive requires matching continuity and its own isolated directory. Omit bundle, branch and worktreePath.",
+          });
+        if (
+          input.continuity &&
+          (input.continuity.toEnvironmentId !== scope.environmentId ||
+            input.continuity.turnItems.some((item) => Option.isNone(DateTime.make(item.updatedAt))))
+        )
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "Invalid handoff destination or history.",
+          });
         if (input.subagentBranches?.length && input.bundle === undefined)
           return yield* new OrchestratorMcpFailure({
             code: "invalid_request",
@@ -781,9 +804,14 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
         });
         const imports = yield* ThreadImportService.ThreadImportService;
         const handoffs = yield* HandoffImport.HandoffImport;
+        const mirror = Option.getOrUndefined(
+          yield* Effect.serviceOption(UnifiedMirrorService.UnifiedMirrorService),
+        );
+        const owner = McpInvocationContext.pendingUploadOwner(scope);
         const bundle = input.bundle;
-        const workspace =
-          bundle === undefined
+        const workspace = input.workspaceArchive
+          ? handoffs.applyArchive(project.workspaceRoot, input.workspaceArchive, owner)
+          : bundle === undefined
             ? undefined
             : handoffs.applyBundle({
                 projectId: input.projectId,
@@ -792,13 +820,16 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                 fenced: linkOrigin !== undefined && linkOriginIsFenced(linkOrigin),
                 bundle,
                 subagentBranches: input.subagentBranches,
-                uploadOwner: McpInvocationContext.pendingUploadOwner(scope),
+                uploadOwner: owner,
               });
         // A moved thread keeps its group only where Thread groups is on.
         const { group, ...moved } = input;
         return yield* imports
           .importThread({
             ...moved,
+            ...(input.messages.some((message) => message.attachments?.length)
+              ? { promote: (id: ThreadId) => handoffs.promote(id, input.messages, owner) }
+              : {}),
             ...(scope.threadGroups === true && group !== undefined ? { group } : {}),
             ...(worktreePath === undefined ? {} : { worktreePath }),
             runtimeMode: offeredMode,
@@ -807,6 +838,10 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             ...(workspace === undefined ? {} : { workspace }),
           })
           .pipe(
+            Effect.tap(
+              ({ threadId }) =>
+                mirror?.captureThread(threadId).pipe(Effect.ignore({ log: true })) ?? Effect.void,
+            ),
             Effect.mapError((error) =>
               error._tag === "OrchestratorMcpFailure"
                 ? error

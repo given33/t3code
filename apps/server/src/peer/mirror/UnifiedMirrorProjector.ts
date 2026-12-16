@@ -94,19 +94,22 @@ function itemDetails(item: OrchestrationV2TurnItem) {
   }
 }
 
-const projectItem = (item: OrchestrationV2TurnItem): UnifiedMirrorTurnItemRecord => ({
-  id: item.id,
-  runId: item.runId,
-  parentItemId: item.parentItemId,
-  type: item.type,
-  ordinal: item.ordinal,
-  status: item.status,
-  title: item.title,
-  startedAt: iso(item.startedAt),
-  completedAt: iso(item.completedAt),
-  updatedAt: DateTime.formatIso(item.updatedAt),
-  ...itemDetails(item),
-});
+const projectItem = (item: OrchestrationV2TurnItem): UnifiedMirrorTurnItemRecord =>
+  item.type === "system_notice" && item.importedItem
+    ? item.importedItem
+    : {
+        id: item.id,
+        runId: item.runId,
+        parentItemId: item.parentItemId,
+        type: item.type,
+        ordinal: item.ordinal,
+        status: item.status,
+        title: item.title,
+        startedAt: iso(item.startedAt),
+        completedAt: iso(item.completedAt),
+        updatedAt: DateTime.formatIso(item.updatedAt),
+        ...itemDetails(item),
+      };
 
 const executionStep = (item: UnifiedMirrorTurnItemRecord): ResumableExecutionStep => ({
   title: (item.title ?? item.toolName ?? item.fileName ?? item.input ?? item.type).slice(0, 512),
@@ -126,6 +129,7 @@ export function projectUnifiedMirror(
   projection: OrchestrationV2ThreadProjection,
   sourceSequence: number,
   capturedAt: string,
+  revision?: string | null,
 ): UnifiedMirrorThreadRecord {
   const { thread } = projection;
   const turnItems = projection.turnItems.map(projectItem);
@@ -148,8 +152,15 @@ export function projectUnifiedMirror(
           },
         ],
   );
-  const pendingApprovals = requests.filter((request) => request.kind === "approval");
-  const pendingUserInputs = requests.filter((request) => request.kind === "user_input");
+  const previous = thread.resumableExecutionState;
+  const pendingApprovals = [
+    ...(previous?.pendingApprovals ?? []),
+    ...requests.filter((request) => request.kind === "approval"),
+  ];
+  const pendingUserInputs = [
+    ...(previous?.pendingUserInputs ?? []),
+    ...requests.filter((request) => request.kind === "user_input"),
+  ];
   const plan = projection.plans.findLast(
     (artifact) => artifact.kind === "todo_list" && artifact.status !== "superseded",
   );
@@ -160,10 +171,11 @@ export function projectUnifiedMirror(
   const actions = turnItems.filter((item) =>
     ["command_execution", "file_change", "dynamic_tool", "subagent"].includes(item.type),
   );
+  const commands = projection.turnItems.filter((item) => item.type === "command_execution");
   const command =
-    actions.findLast(
+    commands.findLast(
       (item) => item.type === "command_execution" && ["running", "waiting"].includes(item.status),
-    ) ?? actions.findLast((item) => item.type === "command_execution");
+    ) ?? commands.at(-1);
   const modifiedFiles = new Set(
     turnItems.flatMap((item) => (item.status === "completed" ? (item.files ?? []) : [])),
   );
@@ -171,15 +183,20 @@ export function projectUnifiedMirror(
     (entry) => entry.status === "ready" && !entry.conversationOnly,
   );
   for (const file of checkpoint?.files ?? []) modifiedFiles.add(file.path);
+  for (const file of previous?.modifiedFiles ?? []) modifiedFiles.add(file);
   const handoff = thread.handoff?.state === "departed" ? thread.handoff : undefined;
+  const history = thread.handoffHistory ?? [];
+  const append = handoff && history.at(-1)?.handoffId !== handoff.handoffId;
   const updatedAt = DateTime.formatIso(projection.updatedAt);
   return {
-    canonicalThreadId: `${encodeURIComponent(self.environmentId)}/${encodeURIComponent(thread.id)}`,
+    canonicalThreadId:
+      thread.canonicalThreadId ??
+      `${encodeURIComponent(self.environmentId)}/${encodeURIComponent(thread.id)}`,
     sourceEnvironmentId: self.environmentId,
     sourceEnvironmentLabel: self.label,
     sourceThreadId: thread.id,
     ownerEnvironmentId: handoff?.environmentId ?? self.environmentId,
-    ownershipEpoch: handoff ? 1 : 0,
+    ownershipEpoch: (thread.ownershipEpoch ?? 0) + (append ? 1 : 0),
     project,
     title: thread.title,
     status: projection.runs.at(-1)?.status ?? "idle",
@@ -204,38 +221,47 @@ export function projectUnifiedMirror(
     })),
     turnItems,
     pendingApprovals,
-    executionState: {
-      completedSteps: [...steps, ...actions.map(executionStep)],
-      modifiedFiles: [...modifiedFiles],
-      activeCommandStatus: !command
-        ? "idle"
-        : command.status === "completed"
-          ? "completed"
-          : "unknown",
-      activeCommandSummary: command
-        ? (command.input ?? command.title ?? command.status).slice(0, 1024)
-        : null,
-      pendingApprovals,
-      pendingUserInputs,
-      nextStep:
-        requests[0]?.summary ??
-        steps.find((step) => step.status === "in_progress")?.title ??
-        steps.find((step) => step.status === "pending")?.title ??
-        null,
-      workspaceSyncRevision: checkpoint?.ref ?? null,
-      capturedAt,
-    },
-    handoffHistory: handoff
+    executionState:
+      handoff && previous
+        ? previous
+        : {
+            completedSteps: [...steps, ...actions.map(executionStep)],
+            modifiedFiles: [...modifiedFiles],
+            activeCommandStatus: !command
+              ? (previous?.activeCommandStatus ?? "idle")
+              : command.status === "completed"
+                ? "completed"
+                : "unknown",
+            activeCommandSummary: command
+              ? textOf(command.input ?? command.title ?? command.status).slice(0, 1024)
+              : (previous?.activeCommandSummary ?? null),
+            pendingApprovals,
+            pendingUserInputs,
+            nextStep:
+              requests[0]?.summary ??
+              steps.find((step) => step.status === "in_progress")?.title ??
+              steps.find((step) => step.status === "pending")?.title ??
+              previous?.nextStep ??
+              null,
+            workspaceSyncRevision: revision === undefined ? (checkpoint?.ref ?? null) : revision,
+            capturedAt,
+          },
+    handoffHistory: append
       ? [
+          ...history,
           {
             handoffId: handoff.handoffId,
+            fromThreadId: thread.id,
+            fromLabel: self.label,
+            toLabel: handoff.label,
+            toThreadId: handoff.threadId,
             fromEnvironmentId: self.environmentId,
             toEnvironmentId: handoff.environmentId,
             threadId: handoff.threadId,
             transferredAt: updatedAt,
           },
         ]
-      : [],
+      : history,
     archivedAt: iso(thread.archivedAt),
     deletedAt: iso(thread.deletedAt),
     updatedAt,

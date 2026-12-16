@@ -805,13 +805,12 @@ it.live("a thread outside git does not arrive without its files", () =>
       yield* linkTo(a.links, b, "full-access");
       yield* seedThread(a, laptopFolder);
 
-      // The picker offers no destination it would refuse once accepted.
       expect(yield* a.handoff.options(threadId)).toEqual([
         {
           environmentId: box.environmentId,
           label: "Box",
-          projectId: null,
-          reason: "This thread's folder is not a Git repository with a commit, so it cannot move.",
+          projectId: "project:box",
+          reason: null,
         },
       ]);
       const started = yield* Effect.result(
@@ -822,14 +821,12 @@ it.live("a thread outside git does not arrive without its files", () =>
         }),
       );
       const moved = (yield* a.orchestrator.getThreadProjection(threadId)).thread.handoff;
-      // Either the move is refused, or the thread arrives with the folder's files.
-      if (moved?.state !== "departed") {
-        expect(started._tag).toBe("Failure");
-        return;
-      }
+      expect(started._tag).toBe("Success");
+      if (moved?.state !== "departed") return yield* Effect.die("The workspace did not move");
       const there = yield* idle(b.orchestrator, moved.threadId);
       const cwd = there.thread.worktreePath ?? boxFolder;
-      expect(yield* fileSystem.exists(path.join(cwd, "notes.md"))).toBe(true);
+      expect(cwd).not.toBe(boxFolder);
+      expect(yield* fileSystem.readFileString(path.join(cwd, "notes.md"))).toBe("# findings\n");
     }),
   ).pipe(Effect.provide(layerTestHost)),
 );
@@ -1626,7 +1623,6 @@ it.live("an agent's accepted move that then fails does not read as accepted", ()
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-thread-handoff-" });
-      // A folder with no commit: the move is refused only once it departs.
       const laptopFolder = path.join(root, "laptop-scratch");
       const boxFolder = path.join(root, "box-scratch");
       yield* fileSystem.makeDirectory(laptopFolder);
@@ -1682,7 +1678,7 @@ it.live("an agent's accepted move that then fails does not read as accepted", ()
         (yield* a.handoff.start({
           threadId,
           environmentId: box.environmentId,
-          projectId: ProjectId.make("project:box"),
+          projectId: ProjectId.make("project:missing"),
           turnItemId: (yield* card).id,
         })).state,
       ).toBe("pending");

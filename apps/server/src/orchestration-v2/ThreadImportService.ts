@@ -1,5 +1,6 @@
 import {
   CommandId,
+  type ChatAttachment,
   EventId,
   threadMoveMessageId,
   type OrchestrationV2AppThread,
@@ -71,6 +72,11 @@ export interface ImportedWorkspace {
   readonly undo: Effect.Effect<void>;
 }
 
+export interface ImportedAttachments {
+  readonly attachments: ReadonlyMap<string, ChatAttachment>;
+  readonly undo: Effect.Effect<void>;
+}
+
 /**
  * Creates a thread here from another environment's conversation. Its history is run-less and
  * marked imported, so the first run gets it as context whatever the provider. Ids derive from
@@ -86,6 +92,7 @@ export class ThreadImportService extends Context.Service<
         readonly linkOrigin: OrchestrationV2LinkOrigin | undefined;
         /** Prepares the thread's checkout, only when this import creates the thread. */
         readonly workspace?: Effect.Effect<ImportedWorkspace, E>;
+        readonly promote?: (threadId: ThreadId) => Effect.Effect<ImportedAttachments, E>;
       },
     ) => Effect.Effect<OrchestratorMcpThreadImportResult, ThreadImportError | E>;
   }
@@ -114,13 +121,19 @@ const make = Effect.gen(function* () {
   const historyEvents = (
     threadId: ThreadId,
     messages: OrchestratorMcpThreadImportInput["messages"],
+    files: ImportedAttachments | undefined,
   ): ReadonlyArray<OrchestrationV2DomainEvent> =>
     messages.flatMap((message, index) =>
       ImportedHistory.importedMessageEvents({
         prefix: IMPORT_EVENT_PREFIX,
         threadId,
         index,
-        message,
+        message: {
+          ...message,
+          attachments: (message.attachments ?? []).map((file) =>
+            files!.attachments.get(file.pendingAttachmentId)!,
+          ),
+        },
       }),
     );
 
@@ -128,6 +141,19 @@ const make = Effect.gen(function* () {
     "ThreadImportService.importThread",
   )(function* (input) {
     const threadId = yield* importedThreadId(input.source);
+    const continuity = input.continuity;
+    const now = yield* DateTime.now;
+    const hop = continuity && {
+      handoffId: input.source.handoffId,
+      fromEnvironmentId: input.source.environmentId,
+      fromLabel: continuity.fromLabel,
+      fromThreadId: input.source.threadId,
+      toEnvironmentId: continuity.toEnvironmentId,
+      toLabel: continuity.toLabel,
+      toThreadId: threadId,
+      threadId,
+      transferredAt: DateTime.formatIso(now),
+    };
     const created = yield* imports.withLock(
       threadId,
       Effect.gen(function* () {
@@ -136,9 +162,31 @@ const make = Effect.gen(function* () {
           .pipe(Effect.orElseSucceed(() => null));
         let landed = existing;
         if (existing === null) {
-          const workspace = input.workspace === undefined ? undefined : yield* input.workspace;
-          const now = yield* DateTime.now;
+          if (
+            input.resumeOnly ||
+            (!input.promote && input.messages.some((message) => message.attachments?.length))
+          )
+            return yield* new ThreadImportWriteError({
+              threadId,
+              cause: "Missing prepared import or attachments",
+            });
+          const files = input.promote ? yield* input.promote(threadId) : undefined;
+          const workspace =
+            input.workspace === undefined
+              ? undefined
+              : yield* input.workspace.pipe(Effect.onError(() => files?.undo ?? Effect.void));
+          const undo = (workspace?.undo ?? Effect.void).pipe(
+            Effect.ensuring(files?.undo ?? Effect.void),
+          );
           const thread: OrchestrationV2AppThread = {
+            ...(continuity && hop
+              ? {
+                  canonicalThreadId: continuity.canonicalThreadId,
+                  ownershipEpoch: continuity.ownershipEpoch + 1,
+                  handoffHistory: [...continuity.handoffHistory, hop],
+                  resumableExecutionState: continuity.executionState,
+                }
+              : {}),
             createdBy: "agent",
             creationSource: "mcp",
             id: threadId,
@@ -187,7 +235,14 @@ const make = Effect.gen(function* () {
                   occurredAt: now,
                   payload: thread,
                 },
-                ...historyEvents(threadId, input.messages),
+                ...historyEvents(threadId, input.messages, files),
+                ...(continuity?.turnItems ?? []).map((item, index) =>
+                  ImportedHistory.importedItemEvent(
+                    threadId,
+                    input.messages.length + index + 1,
+                    item,
+                  ),
+                ),
               ],
             })
             .pipe(
@@ -203,13 +258,11 @@ const make = Effect.gen(function* () {
                 ),
               ),
               // The checkout was made for a thread that now does not exist.
-              Effect.tapError(() => workspace?.undo ?? Effect.void),
+              Effect.tapError(() => undo),
               // An interrupt can land after the write committed; the thread then owns the checkout.
               Effect.onInterrupt(() =>
                 threads.getThreadShell(threadId).pipe(
-                  Effect.flatMap((written) =>
-                    written === null ? (workspace?.undo ?? Effect.void) : Effect.void,
-                  ),
+                  Effect.flatMap((written) => (written === null ? undo : Effect.void)),
                   // A lookup that fails says nothing about the write: keep the checkout.
                   Effect.ignore,
                 ),
@@ -229,11 +282,24 @@ const make = Effect.gen(function* () {
             return yield* new ThreadImportOtherLinkError({ threadId });
           }
         }
-        return landed === null;
+        return {
+          created: landed === null,
+          hop:
+            landed?.handoffHistory?.find((entry) => entry.handoffId === input.source.handoffId) ??
+            hop,
+        };
       }),
     );
-    const runId = yield* startContinuation(threadId, input);
-    return { threadId, projectId: input.projectId, created, runId };
+    const prepared = continuity?.prepareOnly === true;
+    const runId = prepared ? null : yield* startContinuation(threadId, input);
+    return {
+      threadId,
+      projectId: input.projectId,
+      created: created.created,
+      runId,
+      ...(prepared ? { prepared } : {}),
+      ...(created.hop ? { hop: created.hop } : {}),
+    };
   });
 
   /** Sends the continuation prompt once; a retry replays the same command. */

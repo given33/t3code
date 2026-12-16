@@ -1056,6 +1056,7 @@ const WsThreadHandoffOptionsRpc = Rpc.make(WS_METHODS.threadHandoffOptions, {
 
 const WsThreadHandoffStartRpc = Rpc.make(WS_METHODS.threadHandoffStart, {
   payload: Schema.Struct({
+    stopActiveRun: Schema.optional(Schema.Boolean),
     threadId: ThreadId,
     environmentId: EnvironmentId,
     projectId: Schema.optional(ProjectId),

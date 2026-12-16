@@ -1,4 +1,9 @@
 import { OrchestrationMessageContext } from "./composerContext.ts";
+import {
+  ResumableExecutionState,
+  UnifiedMirrorHandoffHop,
+  UnifiedMirrorTurnItemRecord,
+} from "./unifiedMirror.ts";
 import { withRecordIdTable } from "./orchestrationV2IdTable.ts";
 import { withCompactShellWire } from "./orchestrationV2ShellWire.ts";
 import * as DateTime from "effect/DateTime";
@@ -209,10 +214,13 @@ export const OrchestrationV2ThreadHandoff = Schema.Union([
     projectId: Schema.optional(ProjectId),
     continuationPrompt: Schema.optional(Schema.String),
     confirmingImport: Schema.optionalKey(Schema.Literal(true)),
+    stopActiveRun: Schema.optionalKey(Schema.Boolean),
+    stoppedState: Schema.optionalKey(ResumableExecutionState),
     sentBundle: Schema.optionalKey(OrchestrationV2ThreadHandoffBundle),
   }),
   Schema.Struct({
     state: Schema.Literal("departed"),
+    resume: Schema.optionalKey(Schema.Struct({ projectId: ProjectId, prompt: Schema.String })),
     handoffId: TrimmedNonEmptyString,
     environmentId: EnvironmentId,
     label: Schema.String,
@@ -578,7 +586,15 @@ export const ThreadGroup = Schema.Struct({
 });
 export type ThreadGroup = typeof ThreadGroup.Type;
 
+const threadContinuity = {
+  canonicalThreadId: Schema.optionalKey(TrimmedNonEmptyString),
+  ownershipEpoch: Schema.optionalKey(NonNegativeInt),
+  handoffHistory: Schema.optionalKey(Schema.Array(UnifiedMirrorHandoffHop)),
+  resumableExecutionState: Schema.optionalKey(ResumableExecutionState),
+};
+
 export const OrchestrationV2AppThread = Schema.Struct({
+  ...threadContinuity,
   ...OrchestrationV2CreationFields,
   id: ThreadId,
   projectId: ProjectId,
@@ -2257,6 +2273,7 @@ export const OrchestrationV2TurnItem = Schema.Union([
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
     type: Schema.Literal("system_notice"),
+    importedItem: Schema.optionalKey(UnifiedMirrorTurnItemRecord),
     message: Schema.String,
     level: Schema.optional(OrchestrationV2SystemNoticeLevel),
     mcpSignIn: Schema.optional(OrchestrationV2McpSignIn),
@@ -2631,6 +2648,7 @@ export type OrchestrationV2LatestVisibleMessageSummary =
   typeof OrchestrationV2LatestVisibleMessageSummary.Type;
 
 export const OrchestrationV2ThreadShell = Schema.Struct({
+  ...threadContinuity,
   ...OrchestrationV2CreationFields,
   id: ThreadId,
   projectId: ProjectId,
@@ -2750,6 +2768,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   delegatedFrom: OrchestrationV2ThreadShell.fields.delegatedFrom,
   workflowRun: OrchestrationV2ThreadShell.fields.workflowRun,
   handoff: OrchestrationV2ThreadShell.fields.handoff,
+  ...threadContinuity,
   latestRunId: Schema.optionalKey(OrchestrationV2ThreadShell.fields.latestRunId),
   latestRunRequestedAt: OrchestrationV2ThreadShell.fields.latestRunRequestedAt,
   latestRunStartedAt: OrchestrationV2ThreadShell.fields.latestRunStartedAt,
@@ -3313,6 +3332,7 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,
     type: Schema.Literal("system_notice"),
+    importedItem: Schema.optionalKey(UnifiedMirrorTurnItemRecord),
     message: Schema.String,
     level: Schema.optional(OrchestrationV2SystemNoticeLevel),
     mcpSignIn: Schema.optional(OrchestrationV2McpSignIn),
@@ -4364,6 +4384,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
    */
   Schema.Struct({
     type: Schema.Literal("thread.handoff.update"),
+    continuity: Schema.optionalKey(Schema.Struct(threadContinuity)),
     commandId: CommandId,
     threadId: ThreadId,
     expected: Schema.NullOr(Schema.Literals(["pending", "departing", "departed", "failed"])),

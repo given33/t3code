@@ -1005,12 +1005,6 @@ const layerMakeRoutes = Layer.mergeAll(
   ),
   Layer.effectDiscard(
     UnifiedMirrorService.UnifiedMirrorService.pipe(Effect.flatMap((mirror) => mirror.start_())),
-  ).pipe(
-    Layer.provide(
-      UnifiedMirrorService.layer.pipe(
-        Layer.provide(Layer.merge(ProjectionStoreV2.layer, ProjectStore.layer)),
-      ),
-    ),
   ),
 ).pipe(
   Layer.provide(
@@ -1026,7 +1020,14 @@ const layerMakeRoutes = Layer.mergeAll(
     Layer.merge(
       ThreadHandoff.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
       HandoffImport.layer,
-    ).pipe(Layer.provideMerge(HandoffGit.layer)),
+    ).pipe(
+      Layer.provideMerge(HandoffGit.layer),
+      Layer.provideMerge(
+        UnifiedMirrorService.layer.pipe(
+          Layer.provide(Layer.merge(ProjectionStoreV2.layer, ProjectStore.layer)),
+        ),
+      ),
+    ),
   ),
   // Share the service so HTTP/WS clients single-flight reads and invalidate each other's cached patches.
   Layer.provide(layerPullRequestService),

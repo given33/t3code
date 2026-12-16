@@ -104,7 +104,11 @@ export type UnifiedMirrorTurnItemRecord = typeof UnifiedMirrorTurnItemRecord.Typ
 export const UnifiedMirrorHandoffHop = Schema.Struct({
   handoffId: Schema.String,
   fromEnvironmentId: EnvironmentId,
+  fromLabel: Schema.optionalKey(Schema.String),
+  fromThreadId: Schema.optionalKey(ThreadId),
   toEnvironmentId: EnvironmentId,
+  toLabel: Schema.optionalKey(Schema.String),
+  toThreadId: Schema.optionalKey(ThreadId),
   threadId: ThreadId,
   transferredAt: IsoDateTime,
 });
