@@ -91,7 +91,11 @@ import { useUsageLimitsPanel } from "./chat/useUsageLimitsPanel";
 import { useWorktreeSetup } from "./chat/useWorktreeSetup";
 import { useChatShortcuts } from "./chat/useChatShortcuts";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
-import { canMoveThreadsAtom, openThreadHandoffDialog } from "../state/threadHandoff";
+import {
+  canMoveThreadsAtom,
+  isThreadActiveForHandoff,
+  openThreadHandoffDialog,
+} from "../state/threadHandoff";
 import { useLinkedEnvironments } from "../state/peerLinks";
 import { canMoveThreadWorkspaceAtom } from "../state/threadWorkspace";
 import { MissingWorkspaceWarning } from "./chat/ThreadWorkspaceDialog";
@@ -1620,6 +1624,12 @@ export default function ChatView(props: ChatViewProps) {
     threadCanStartHandoff(activeThreadShell.handoff) &&
     canMoveThreads;
   const linkedMachines = useLinkedEnvironments(canOfferHandoff ? environmentId : null);
+  const threadHandoffTarget =
+    canOfferHandoff && linkedMachines.size > 0 ? (activeThreadRef ?? undefined) : undefined;
+  const selectHandoffTarget = useStableCallback((initialTargetEnvironmentId: EnvironmentId) => {
+    if (threadHandoffTarget)
+      openThreadHandoffDialog(threadHandoffTarget, { initialTargetEnvironmentId });
+  });
   const continueElsewhere = useStableCallback(() => {
     if (canOfferHandoff && activeThreadRef && linkedMachines.size > 0)
       openThreadHandoffDialog(activeThreadRef);
@@ -4670,9 +4680,10 @@ export default function ChatView(props: ChatViewProps) {
                   isGitRepo={isGitRepo}
                   offersWorkspaceModes={workspaceModesOffered}
                   envLocked={envLocked}
-                  onThreadHandoff={
-                    canOfferHandoff && linkedMachines.size > 0 ? continueElsewhere : undefined
-                  }
+                  onThreadHandoff={threadHandoffTarget ? continueElsewhere : undefined}
+                  threadHandoffTarget={threadHandoffTarget}
+                  onSelectHandoffTarget={threadHandoffTarget ? selectHandoffTarget : undefined}
+                  isThreadActiveForHandoff={isThreadActiveForHandoff(activeThreadShell)}
                   availableEnvironments={logicalProjectEnvironments}
                   autoEnvironmentLabel={autoEnvironmentLabel}
                   onAutoEnvironment={

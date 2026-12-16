@@ -7,6 +7,7 @@ import { findRevealRef } from "./markdownFindContext";
 import {
   type EnvironmentId,
   isThreadMoveMessage,
+  threadMoveMessageId,
   type MessageId,
   type ScheduledTaskId,
   type ServerProviderSkill,
@@ -19,13 +20,14 @@ import {
 } from "@t3tools/client-runtime/user-message";
 import { Link } from "@tanstack/react-router";
 import { useQuietThreadShell } from "../../state/entities";
+import { LinkedHandoffHistory } from "../../state/threadHandoff";
 import { useEnvironment, useEnvironmentMachines } from "../../state/environments";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import { composerFileLinksToPlainText } from "@t3tools/shared/composerInlineTokens";
-import { memo, use, useState, type ReactNode } from "react";
+import { Fragment, memo, use, useState, type ReactNode } from "react";
 import {
   createMessageAttachmentPreviewProjector,
   selectMessageImageResources,
@@ -351,6 +353,7 @@ function UserMessageContent({ row }: { row: Extract<TimelineRow, { kind: "messag
     />
   ) : isThreadMoveMessage(row.message) ? (
     <ThreadMovedRow
+      messageId={row.message.id}
       fromEnvironmentId={row.message.linkedSender?.environmentId ?? null}
       toEnvironmentId={ctx.activeThreadEnvironmentId}
     />
@@ -366,36 +369,56 @@ function UserMessageContent({ row }: { row: Extract<TimelineRow, { kind: "messag
  * Drawn as a context handoff is, with the two machines in place of the two models.
  */
 function ThreadMovedRow(props: {
+  readonly messageId: string;
   readonly fromEnvironmentId: EnvironmentId | null;
   readonly toEnvironmentId: EnvironmentId;
 }) {
   const gt = useGT();
   const machines = useEnvironmentMachines();
-  const from = useEnvironment(props.fromEnvironmentId);
-  const to = useEnvironment(props.toEnvironmentId);
-  const endpoint = (environment: NonNullable<typeof from>) => (
+  const shell = useQuietThreadShell(use(TimelineRowCtx).threadRef);
+  const history = use(LinkedHandoffHistory) ?? shell?.handoffHistory;
+  const hop =
+    history?.find(
+      (entry) => threadMoveMessageId(entry.toThreadId ?? entry.threadId) === props.messageId,
+    ) ?? history?.findLast((entry) => entry.fromEnvironmentId === props.fromEnvironmentId);
+  const fromId = hop?.fromEnvironmentId ?? props.fromEnvironmentId;
+  const toId = hop?.toEnvironmentId ?? props.toEnvironmentId;
+  const from = useEnvironment(fromId);
+  const to = useEnvironment(toId);
+  const endpoint = (environmentId: EnvironmentId, label: string) => (
     <span className="inline-flex min-w-0 items-center gap-1.5">
       <EnvironmentMachineIcon
-        kind={machines.get(environment.environmentId) ?? "server"}
+        kind={machines.get(environmentId) ?? "server"}
         className="size-3 shrink-0"
       />
-      <span className="truncate font-medium">{environment.label}</span>
+      <span className="truncate font-medium">{label}</span>
     </span>
   );
-  const arrives = to !== null && to.environmentId !== from?.environmentId ? to : null;
+  const arrives = toId !== fromId && (hop !== undefined || to !== null);
   return (
     <TimelineSystemDivider
       icon={MonitorUpIcon}
       // A read-only view has no environment of its own to name as the destination.
-      label={from !== null && arrives === null ? gt`Thread moved from` : gt`Thread moved`}
+      label={!arrives ? gt`Thread moved from` : gt`Thread moved`}
       showDetailSeparator={false}
       detail={
         <span className="inline-flex min-w-0 flex-wrap items-center justify-center gap-1.5">
-          {from === null ? gt`from another machine` : endpoint(from)}
-          {arrives !== null ? (
+          {history && hop === history.at(-1)
+            ? history.slice(0, -1).map((previous) => (
+                <Fragment key={previous.handoffId}>
+                  {endpoint(
+                    previous.fromEnvironmentId,
+                    previous.fromLabel ?? previous.fromEnvironmentId,
+                  )}
+                  <ArrowRightIcon aria-hidden="true" className="size-3 shrink-0" />
+                </Fragment>
+              ))
+            : null}
+          {fromId ? endpoint(fromId, hop?.fromLabel ?? from?.label ?? fromId) : null}
+          {arrives ? (
             <>
               <ArrowRightIcon aria-hidden="true" className="size-3 shrink-0" />
-              {endpoint(arrives)}
+              {endpoint(toId, hop?.toLabel ?? to?.label ?? toId)}
             </>
           ) : null}
         </span>

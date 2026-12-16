@@ -1,4 +1,13 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import { useEnvironmentMachines } from "../state/environments";
+import { useEnvironmentQuery } from "../state/query";
+import { threadHandoffEnvironment, type ThreadHandoffMenuProps } from "../state/threadHandoff";
+import { useAtomCommand } from "../state/use-atom-command";
+import { Spinner } from "./ui/spinner";
 import { contextMenuSourceOf } from "../contextMenuSource";
 import {
   ClipboardApiUnavailableError,
@@ -14,7 +23,14 @@ import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environ
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { m as resolveMessage } from "../i18n/messages";
-import { FolderGit2Icon, FolderGitIcon, FolderIcon, PlusIcon, ScaleIcon } from "lucide-react";
+import {
+  CheckIcon,
+  FolderGit2Icon,
+  FolderGitIcon,
+  FolderIcon,
+  PlusIcon,
+  ScaleIcon,
+} from "lucide-react";
 import {
   Fragment,
   type Ref,
@@ -100,7 +116,7 @@ export interface BranchToolbarHandle {
   usePreviousWorktree: () => void;
 }
 
-interface BranchToolbarProps {
+interface BranchToolbarProps extends ThreadHandoffMenuProps {
   layout?: "composer" | "panel";
   panelSection?: "all" | "workspace" | "branch";
   forceNewWorktree?: boolean;
@@ -124,7 +140,6 @@ interface BranchToolbarProps {
   autoEnvironmentLabel?: string | undefined;
   onAutoEnvironment?: (() => void) | undefined;
   envLocked: boolean;
-  onThreadHandoff?: (() => void) | undefined;
   onCheckoutPullRequestRequest?: (reference: string) => void;
   onComposerFocusRequest?: () => void;
   /** Shown at the end of the composer strip, such as the new thread's permissions. */
@@ -168,7 +183,106 @@ function showWorkspaceContextMenu(event: ReactMouseEvent, workspacePath: string)
     });
 }
 
-interface RunContextSelectorProps {
+function HandoffMenuItems({
+  current,
+  threadHandoffTarget: target,
+  isThreadActiveForHandoff: active,
+  onSelectHandoffTarget,
+  onThreadHandoff,
+}: ThreadHandoffMenuProps & { current: EnvironmentOption }) {
+  const gt = useGT();
+  const machines = useEnvironmentMachines();
+  const targets = useEnvironmentQuery(
+    target
+      ? threadHandoffEnvironment.options({
+          environmentId: target.environmentId,
+          input: { threadId: target.threadId },
+        })
+      : null,
+  );
+  const start = useAtomCommand(threadHandoffEnvironment.start, { reportFailure: false });
+  return (
+    <>
+      <MenuGroup>
+        <MenuGroupLabel>
+          <T>Current machine</T>
+        </MenuGroupLabel>
+        <MenuItem disabled>
+          <EnvironmentMachineIcon kind={current.machine} className="size-4 shrink-0" />
+          <span className="min-w-0 flex-1 truncate">{current.label}</span>
+          <span className="text-xs">{active ? gt`Running` : gt`Online`}</span>
+          <CheckIcon aria-hidden className="size-4 shrink-0" />
+        </MenuItem>
+      </MenuGroup>
+      {target ? (
+        <MenuGroup>
+          <MenuGroupLabel>
+            <T>Linked machines</T>
+          </MenuGroupLabel>
+          {targets.error ? (
+            <MenuItem disabled>{targets.error}</MenuItem>
+          ) : targets.data === null ? (
+            <MenuItem disabled>
+              <Spinner size="sm" />
+              <T>Asking linked machines…</T>
+            </MenuItem>
+          ) : (
+            targets.data.options.map((option) => (
+              <MenuItem
+                key={option.environmentId}
+                disabled={option.reason !== null && !option.projectSelectionRequired}
+                onClick={() => {
+                  if (active || option.projectSelectionRequired) {
+                    if (onSelectHandoffTarget) onSelectHandoffTarget(option.environmentId);
+                    else onThreadHandoff?.();
+                    return;
+                  }
+                  if (option.reason !== null) return;
+                  void start({
+                    environmentId: target.environmentId,
+                    input: { threadId: target.threadId, environmentId: option.environmentId },
+                  }).then((result) => {
+                    if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
+                    const error = squashAtomCommandFailure(result);
+                    toastManager.add(
+                      stackedThreadToast({
+                        type: "error",
+                        title: gt`Could not move the thread to ${{ machine: option.label }}`,
+                        ...(error instanceof Error ? { description: error.message } : {}),
+                      }),
+                    );
+                  });
+                }}
+              >
+                <EnvironmentMachineIcon
+                  kind={machines.get(option.environmentId) ?? "server"}
+                  className="size-4 shrink-0"
+                />
+                <span className="flex min-w-0 flex-col">
+                  <span className="truncate">{option.label}</span>
+                  <span className="text-xs whitespace-normal text-muted-foreground">
+                    {option.reason ??
+                      (option.projectSelectionRequired ? gt`Choose a project` : gt`Online`)}
+                  </span>
+                </span>
+              </MenuItem>
+            ))
+          )}
+        </MenuGroup>
+      ) : null}
+      {onThreadHandoff ? (
+        <>
+          <MenuSeparator />
+          <MenuItem onClick={onThreadHandoff}>
+            <T>Continue on another machine…</T>
+          </MenuItem>
+        </>
+      ) : null}
+    </>
+  );
+}
+
+interface RunContextSelectorProps extends ThreadHandoffMenuProps {
   displayMode?: "toolbar" | "panel";
   workspaceRoot?: string;
   forceNewWorktree: boolean;
@@ -177,7 +291,6 @@ interface RunContextSelectorProps {
   autoEnvironmentLabel?: string | undefined;
   onAutoEnvironment?: (() => void) | undefined;
   envLocked: boolean;
-  onThreadHandoff?: (() => void) | undefined;
   envModeLocked: boolean;
   environmentId: EnvironmentId;
   availableEnvironments: readonly EnvironmentOption[] | undefined;
@@ -203,6 +316,9 @@ const RunContextSelector = memo(function RunContextSelector({
   onAutoEnvironment,
   envLocked,
   onThreadHandoff,
+  threadHandoffTarget,
+  isThreadActiveForHandoff,
+  onSelectHandoffTarget,
   envModeLocked,
   environmentId,
   availableEnvironments,
@@ -308,7 +424,7 @@ const RunContextSelector = memo(function RunContextSelector({
     </>
   );
 
-  const handoff = isPanel && envLocked && activeEnvironment ? onThreadHandoff : undefined;
+  const handoff = isPanel && envLocked && activeEnvironment;
   if (isLocked && !handoff) {
     return (
       <span
@@ -386,12 +502,15 @@ const RunContextSelector = memo(function RunContextSelector({
         {...(!isPanel ? composerFloatingLayerProps : {})}
       >
         {handoff ? (
-          <MenuGroup>
-            <MenuGroupLabel>{activeEnvironment?.label}</MenuGroupLabel>
-            <MenuItem onClick={handoff}>
-              <T>Continue on another machine</T>
-            </MenuItem>
-          </MenuGroup>
+          menuOpen ? (
+            <HandoffMenuItems
+              current={handoff}
+              threadHandoffTarget={threadHandoffTarget}
+              isThreadActiveForHandoff={isThreadActiveForHandoff}
+              onSelectHandoffTarget={onSelectHandoffTarget}
+              onThreadHandoff={onThreadHandoff}
+            />
+          ) : null
         ) : availableEnvironments &&
           ((showEnvironmentPicker && onEnvironmentChange) || addTargets.length > 0) ? (
           <>
@@ -717,6 +836,9 @@ export const BranchToolbar = memo(function BranchToolbar({
   onAutoEnvironment,
   envLocked,
   onThreadHandoff,
+  threadHandoffTarget,
+  isThreadActiveForHandoff,
+  onSelectHandoffTarget,
   onCheckoutPullRequestRequest,
   onComposerFocusRequest,
   availableEnvironments,
@@ -809,6 +931,9 @@ export const BranchToolbar = memo(function BranchToolbar({
           <RunContextSelector
             displayMode="panel"
             onThreadHandoff={onThreadHandoff}
+            threadHandoffTarget={threadHandoffTarget}
+            isThreadActiveForHandoff={isThreadActiveForHandoff}
+            onSelectHandoffTarget={onSelectHandoffTarget}
             workspaceRoot={activeProject.workspaceRoot}
             forceNewWorktree={forceNewWorktree}
             offersWorkspaceModes={showGitControls}

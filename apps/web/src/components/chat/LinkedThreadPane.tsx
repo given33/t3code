@@ -1,4 +1,15 @@
-import { isLinkedThreadWorking, linkedThreadFailure } from "@t3tools/client-runtime/linked-thread";
+import {
+  isLinkedThreadWorking,
+  linkedThreadFailure,
+  projectMirroredThreadToProjection,
+} from "@t3tools/client-runtime/linked-thread";
+import { offersUnifiedMirror } from "@t3tools/client-runtime/link-request";
+import { AsyncResult, Atom } from "effect/reactivity";
+import { peerLinkEnvironment } from "../../state/peerLinks";
+import { useEnvironmentQuery } from "../../state/query";
+import { LinkedHandoffHistory } from "../../state/threadHandoff";
+import { ResumableExecutionCard } from "./ResumableExecutionCard";
+import type { TurnItemSource } from "./timelineRowContext";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { EyeIcon, PlugIcon } from "lucide-react";
@@ -37,6 +48,7 @@ function LinkedThreadComposer(props: {
   /** The environment that reads it. */
   readonly via: string;
   readonly working: boolean;
+  readonly mirrored?: boolean;
   readonly action?: ReactNode;
   readonly notice?: ComposerBannerStackItem | null;
 }) {
@@ -52,13 +64,15 @@ function LinkedThreadComposer(props: {
               <ReadOnlyComposerLead>
                 <EyeIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
                 <span className="min-w-0 truncate font-medium text-foreground">
-                  <T>Read-only</T>
+                  {props.mirrored ? gt`Offline mirror · Read-only` : gt`Read-only`}
                 </span>
               </ReadOnlyComposerLead>
               <ReadOnlyComposerStatus role="status">
-                {props.working
-                  ? gt`On ${{ label }} via ${{ via }} · Working`
-                  : gt`On ${{ label }} via ${{ via }}`}
+                {props.mirrored
+                  ? gt`Execution machine: ${{ label }}`
+                  : props.working
+                    ? gt`On ${{ label }} via ${{ via }} · Working`
+                    : gt`On ${{ label }} via ${{ via }}`}
               </ReadOnlyComposerStatus>
             </ReadOnlyComposerBar>
           </div>
@@ -80,7 +94,7 @@ const ignore = () => {};
  * and drawn by the timeline every thread uses. The client never connects to the linked one, so
  * the view only reads: what would need that connection is absent. Key it by its surface id.
  */
-export function LinkedThread(props: {
+interface LinkedThreadProps {
   /** The thread whose panel shows it as a tab, or null on the main screen. */
   readonly panelRef: ScopedThreadRef | null;
   readonly surface: LinkedThreadSurface;
@@ -90,15 +104,66 @@ export function LinkedThread(props: {
   readonly renderHeader?: (title: string) => ReactNode;
   /** Connect once without being asked; what it cannot do alone is left to the button. */
   readonly autoConnect?: boolean;
-}) {
+}
+
+export function LinkedThread(props: LinkedThreadProps) {
+  const gt = useGT();
+  const host = useEnvironment(props.surface.viaEnvironmentId);
+  return (
+    <LinkedThreadReader
+      {...props}
+      via={host?.label ?? gt`this environment`}
+      supportsMirror={
+        host?.connection.phase === "connected" && offersUnifiedMirror(host.serverConfig)
+      }
+    />
+  );
+}
+
+export function LinkedThreadReader(
+  props: LinkedThreadProps & {
+    readonly via: string;
+    readonly supportsMirror: boolean;
+  },
+) {
   const { surface, panelRef } = props;
   const gt = useGT();
   const m = useMessages();
-  const via = useEnvironment(surface.viaEnvironmentId)?.label ?? gt`this environment`;
+  const via = props.via;
   const { view, error, retry } = useLinkedThreadView(panelRef, surface, props.visible);
   const [turnItemSource] = useState(() => linkedThreadItemSource(surface));
   const label = surface.label;
-  const projection = view?.thread.projection ?? null;
+  const live = view?.thread.projection ?? null;
+  const mirror = useEnvironmentQuery(
+    props.visible && live === null && error !== null && props.supportsMirror
+      ? peerLinkEnvironment.mirroredThread({
+          environmentId: surface.viaEnvironmentId,
+          input: { environmentId: surface.environmentId, threadId: surface.threadId },
+        })
+      : null,
+  );
+  const record = mirror.data?.thread?.deletedAt === null ? mirror.data.thread : null;
+  const projection = live ?? (record ? projectMirroredThreadToProjection(record) : null);
+  const owner = useEnvironment(record?.ownerEnvironmentId ?? null);
+  const ownerLabel =
+    record &&
+    (record.ownerEnvironmentId === record.sourceEnvironmentId
+      ? record.sourceEnvironmentLabel
+      : (owner?.label ??
+        record.handoffHistory.findLast((hop) => hop.toEnvironmentId === record.ownerEnvironmentId)
+          ?.toLabel ??
+        record.ownerEnvironmentId));
+  const itemSource: TurnItemSource =
+    record && projection
+      ? {
+          detail: ({ itemId }) =>
+            Atom.make(
+              AsyncResult.success({
+                item: projection.turnItems.find((item) => item.id === itemId) ?? null,
+              }),
+            ),
+        }
+      : turnItemSource;
   const connection = useConnectLinkedEnvironment(panelRef, surface);
   const connectState = connection.state;
   const connecting = connectState.phase === "connecting";
@@ -161,7 +226,10 @@ export function LinkedThread(props: {
       </span>
     </Button>
   );
-  const failure = error === null ? null : linkedThreadFailure(error, { via, label }, m);
+  const failure =
+    error === null || record || mirror.isPending
+      ? null
+      : linkedThreadFailure(error, { via, label }, m);
   const retryAction = failure?.retryable ? (
     <AlertAction>
       <Button size="sm" variant="outline" onClick={retry}>
@@ -226,42 +294,53 @@ export function LinkedThread(props: {
           />
         </>
       ) : (
-        <ReadOnlyThreadTimeline
-          // No ":" so the timeline finds no environment thread behind the key.
-          threadKey={`linked-${encodeURIComponent(surface.id)}`}
-          projection={projection}
-          historyControls={historyControls}
-          turnItemSource={turnItemSource}
-          attachmentUrls={noAttachmentUrls}
-          onImageExpand={ignore}
-          onFileOpen={ignore}
-          renderHtmlRender={renderHtmlRender}
-        >
-          {() => (
-            <>
-              {failure === null ? null : (
-                <div className="chat-composer-lane shrink-0 pb-2">
-                  <div className="chat-content-lane">
-                    <Alert variant="warning">
-                      <AlertTitle>{failure.title}</AlertTitle>
-                      <AlertDescription>
-                        {failure.detail} <T>Showing what was read before.</T>
-                      </AlertDescription>
-                      {retryAction}
-                    </Alert>
+        <LinkedHandoffHistory value={projection.thread.handoffHistory}>
+          <ReadOnlyThreadTimeline
+            // No ":" so the timeline finds no environment thread behind the key.
+            threadKey={`${record ? "mirror" : "linked"}-${encodeURIComponent(surface.id)}`}
+            projection={projection}
+            historyControls={historyControls}
+            turnItemSource={itemSource}
+            renderFooter={() =>
+              record ? (
+                <ResumableExecutionCard
+                  state={record.executionState}
+                  history={record.handoffHistory}
+                />
+              ) : null
+            }
+            attachmentUrls={noAttachmentUrls}
+            onImageExpand={ignore}
+            onFileOpen={ignore}
+            renderHtmlRender={renderHtmlRender}
+          >
+            {() => (
+              <>
+                {failure === null ? null : (
+                  <div className="chat-composer-lane shrink-0 pb-2">
+                    <div className="chat-content-lane">
+                      <Alert variant="warning">
+                        <AlertTitle>{failure.title}</AlertTitle>
+                        <AlertDescription>
+                          {failure.detail} <T>Showing what was read before.</T>
+                        </AlertDescription>
+                        {retryAction}
+                      </Alert>
+                    </div>
                   </div>
-                </div>
-              )}
-              <LinkedThreadComposer
-                label={label}
-                via={via}
-                working={working}
-                notice={connectNotice}
-                action={connectAction}
-              />
-            </>
-          )}
-        </ReadOnlyThreadTimeline>
+                )}
+                <LinkedThreadComposer
+                  label={ownerLabel ?? label}
+                  via={via}
+                  mirrored={record !== null}
+                  working={!record && working}
+                  notice={record ? null : connectNotice}
+                  action={record ? null : connectAction}
+                />
+              </>
+            )}
+          </ReadOnlyThreadTimeline>
+        </LinkedHandoffHistory>
       )}
     </div>
   );

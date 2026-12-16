@@ -1,19 +1,38 @@
-import type {
-  EnvironmentId,
-  OrchestrationV2ProjectedTurnItem,
-  OrchestrationV2ThreadHistoryPage,
-  OrchestrationV2ThreadProjection,
-  OrchestrationV2ThreadStreamItem,
-  PeerLinkClientPairingResult,
-  ThreadId,
+import {
+  ChatAttachment,
+  type EnvironmentId,
+  GitRefName,
+  NodeId,
+  type OrchestrationV2ConversationMessage,
+  type OrchestrationV2ProjectedTurnItem,
+  type OrchestrationV2ThreadHistoryPage,
+  type OrchestrationV2ThreadProjection,
+  type OrchestrationV2ThreadStreamItem,
+  type OrchestrationV2TurnItem,
+  OrchestrationV2TurnItemStatus,
+  type PeerLinkClientPairingResult,
+  PlanId,
+  ProviderInstanceId,
+  RuntimeRequestId,
+  type ThreadId,
+  threadMoveMessageId,
+  TurnItemId,
+  type UnifiedMirrorCatalogEntry,
+  type UnifiedMirrorThreadRecord,
+  type UnifiedMirrorTurnItemRecord,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { mFallback, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
+import { threadKey } from "./state/entities.ts";
+import type { EnvironmentThreadShell } from "./state/models.ts";
 import {
   deriveRunlessWorkStartedAt,
   deriveThreadStructureRuntime,
@@ -30,6 +49,320 @@ import {
   prependThreadHistory,
   type ThreadStreamState,
 } from "./state/threadStream.ts";
+
+export interface MirroredCatalogEntry {
+  readonly viaEnvironmentId: EnvironmentId;
+  readonly entry: UnifiedMirrorCatalogEntry;
+}
+
+export function dedupeMirroredCatalogEntries(
+  live: ReadonlyArray<
+    Pick<EnvironmentThreadShell, "environmentId" | "id" | "canonicalThreadId" | "ownershipEpoch">
+  >,
+  mirrors: ReadonlyArray<MirroredCatalogEntry>,
+): MirroredCatalogEntry[] {
+  const sources = new Set<string>();
+  const epochs = new Map<string, number>();
+  for (const shell of live) {
+    sources.add(threadKey({ environmentId: shell.environmentId, threadId: shell.id }));
+    if (shell.canonicalThreadId) {
+      epochs.set(
+        shell.canonicalThreadId,
+        Math.max(epochs.get(shell.canonicalThreadId) ?? 0, shell.ownershipEpoch ?? 0),
+      );
+    }
+  }
+  const latest = new Map<string, MirroredCatalogEntry>();
+  for (const mirror of mirrors) {
+    const { entry } = mirror;
+    if (
+      entry.deletedAt !== null ||
+      sources.has(
+        threadKey({ environmentId: entry.sourceEnvironmentId, threadId: entry.sourceThreadId }),
+      ) ||
+      (epochs.get(entry.canonicalThreadId) ?? -1) >= entry.ownershipEpoch
+    )
+      continue;
+    const previous = latest.get(entry.canonicalThreadId)?.entry;
+    if (
+      !previous ||
+      previous.ownershipEpoch < entry.ownershipEpoch ||
+      (previous.ownershipEpoch === entry.ownershipEpoch &&
+        previous.sourceSequence < entry.sourceSequence)
+    ) {
+      latest.set(entry.canonicalThreadId, mirror);
+    }
+  }
+  return [...latest.values()];
+}
+
+const mirrorDate = (value: string) =>
+  Option.getOrElse(DateTime.make(value), () => DateTime.makeUnsafe(0));
+const optionalMirrorDate = (value: string | null) => (value === null ? null : mirrorDate(value));
+const isAttachment = Schema.is(ChatAttachment);
+const isBranch = Schema.is(GitRefName);
+const isItemStatus = Schema.is(OrchestrationV2TurnItemStatus);
+const mirrorProvider = ProviderInstanceId.make("mirror");
+
+function mirrorTurnItem(
+  threadId: ThreadId,
+  item: UnifiedMirrorTurnItemRecord,
+  message: OrchestrationV2ConversationMessage | undefined,
+): OrchestrationV2TurnItem {
+  const base = {
+    id: item.id,
+    threadId,
+    runId: item.runId,
+    parentItemId: item.parentItemId,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    nodeId: null,
+    ordinal: item.ordinal,
+    title: item.title,
+    status: isItemStatus(item.status) ? item.status : ("idle" as const),
+    startedAt: optionalMirrorDate(item.startedAt),
+    completedAt: optionalMirrorDate(item.completedAt),
+    updatedAt: mirrorDate(item.updatedAt),
+  };
+  if (message) {
+    const content = {
+      ...base,
+      messageId: message.id,
+      text: message.text,
+      attachments: message.attachments,
+    };
+    if (message.role === "user")
+      return {
+        ...content,
+        type: "user_message",
+        inputIntent: "turn_start",
+        createdBy: "user",
+        creationSource: "server",
+        linkedSender: message.linkedSender,
+      };
+    if (message.role === "assistant")
+      return { ...content, type: "assistant_message", streaming: message.streaming };
+    return { ...base, type: "system_notice", message: message.text };
+  }
+  switch (item.type) {
+    case "dynamic_tool":
+      return {
+        ...base,
+        type: item.type,
+        toolName: item.toolName?.trim() || null,
+        input: item.input,
+        output: item.output,
+      };
+    case "command_execution":
+      return {
+        ...base,
+        type: item.type,
+        input: item.input ?? "",
+        output: item.output,
+        exitCode: item.exitCode,
+      };
+    case "file_change":
+      return {
+        ...base,
+        type: item.type,
+        fileName: item.fileName?.trim() || item.files?.[0]?.trim() || item.id,
+        additions: item.additions,
+        deletions: item.deletions,
+        diffStr: item.output,
+        changes: item.files?.flatMap((path) =>
+          path.trim() ? [{ operation: "change", path: path.trim() }] : [],
+        ),
+      };
+    case "proposed_plan":
+      return {
+        ...base,
+        type: item.type,
+        planId: PlanId.make(item.id),
+        markdown: item.output ?? "",
+        streaming: false,
+      };
+    case "todo_list":
+      return {
+        ...base,
+        type: item.type,
+        planId: PlanId.make(item.id),
+        steps: (item.steps ?? []).map((step, index) => ({
+          id: `${item.id}:${index}`,
+          text: step.title.trim() || step.status,
+          status:
+            step.status === "in_progress"
+              ? "running"
+              : step.status === "completed"
+                ? "completed"
+                : "pending",
+        })),
+      };
+    case "approval_request":
+      return {
+        ...base,
+        type: item.type,
+        requestKind: "permission",
+        requestId: RuntimeRequestId.make(item.requestId?.trim() || item.id),
+        prompt: item.output,
+      };
+    case "user_input_request":
+      return {
+        ...base,
+        type: item.type,
+        requestId: RuntimeRequestId.make(item.requestId?.trim() || item.id),
+        questions: [
+          {
+            id: item.id,
+            header: item.title?.trim() || item.id,
+            question: item.output?.trim() || item.id,
+            options: [],
+          },
+        ],
+      };
+    default:
+      return {
+        ...base,
+        type: "system_notice",
+        importedItem: item,
+        message: [
+          item.title ?? item.toolName ?? item.type,
+          item.input,
+          item.output,
+          item.files?.join(", "),
+        ]
+          .filter(Boolean)
+          .join("\n"),
+      };
+  }
+}
+
+export function projectMirroredThreadToProjection(
+  record: UnifiedMirrorThreadRecord,
+): OrchestrationV2ThreadProjection {
+  const threadId = record.sourceThreadId;
+  const updatedAt = mirrorDate(record.updatedAt);
+  const messages = record.messages.map((message): OrchestrationV2ConversationMessage => {
+    const hop = record.handoffHistory.find(
+      (entry) => threadMoveMessageId(entry.toThreadId ?? entry.threadId) === message.id,
+    );
+    return {
+      ...message,
+      threadId,
+      nodeId: null,
+      createdBy: message.role === "assistant" ? "agent" : message.role,
+      creationSource: "server",
+      createdAt: mirrorDate(message.createdAt),
+      updatedAt: mirrorDate(message.updatedAt),
+      attachments: message.attachments.filter(isAttachment),
+      ...(hop
+        ? {
+            linkedSender: {
+              environmentId: hop.fromEnvironmentId,
+              threadId: hop.fromThreadId ?? hop.threadId,
+              title: hop.fromLabel ?? hop.fromEnvironmentId,
+            },
+          }
+        : {}),
+    };
+  });
+  const byId = new Map(messages.map((message) => [message.id, message]));
+  const turnItems = record.turnItems.map((item) => {
+    const message = item.messageId ? byId.get(item.messageId) : undefined;
+    if (message) byId.delete(message.id);
+    return mirrorTurnItem(threadId, item, message);
+  });
+  for (const message of byId.values()) {
+    const at = DateTime.formatIso(message.createdAt);
+    turnItems.push(
+      mirrorTurnItem(
+        threadId,
+        {
+          id: TurnItemId.make(`mirror:${message.id}`),
+          ordinal: turnItems.length,
+          runId: message.runId,
+          parentItemId: null,
+          type: message.role,
+          title: null,
+          status: "completed",
+          startedAt: at,
+          completedAt: at,
+          updatedAt: DateTime.formatIso(message.updatedAt),
+        },
+        message,
+      ),
+    );
+  }
+  const pending = new Map(
+    [
+      ...record.executionState.pendingApprovals,
+      ...record.pendingApprovals,
+      ...record.executionState.pendingUserInputs,
+    ].map((request) => [request.id, request]),
+  );
+  return {
+    thread: {
+      id: threadId,
+      projectId: record.project.id,
+      title: record.title.trim() || threadId,
+      canonicalThreadId: record.canonicalThreadId,
+      ownershipEpoch: record.ownershipEpoch,
+      handoffHistory: record.handoffHistory,
+      resumableExecutionState: record.executionState,
+      providerInstanceId: mirrorProvider,
+      modelSelection: { instanceId: mirrorProvider, model: "mirror" },
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+      createdBy: "system",
+      creationSource: "server",
+      branch: isBranch(record.branch) ? record.branch : null,
+      worktreePath: record.worktreePath?.trim() || null,
+      activeProviderThreadId: null,
+      lineage: { rootThreadId: threadId, parentThreadId: null, relationshipToParent: null },
+      forkedFrom: null,
+      createdAt: messages[0]?.createdAt ?? updatedAt,
+      updatedAt,
+      archivedAt: optionalMirrorDate(record.archivedAt),
+      deletedAt: optionalMirrorDate(record.deletedAt),
+      settledOverride: null,
+      settledAt: null,
+      lastVisitedAt: null,
+    },
+    messages,
+    turnItems,
+    updatedAt,
+    visibleTurnItems: turnItems.map((item, position) => ({
+      item,
+      position,
+      visibility: "local",
+      sourceThreadId: threadId,
+      sourceItemId: item.id,
+    })),
+    runtimeRequests: [...pending.values()].map((request) => ({
+      id: RuntimeRequestId.make(request.id),
+      nodeId: NodeId.make(`mirror:${request.id}`),
+      kind: request.kind === "approval" ? "permission" : "user_input",
+      status: "pending",
+      providerTurnId: null,
+      nativeRequestRef: null,
+      createdAt: mirrorDate(request.createdAt),
+      resolvedAt: null,
+      responseCapability: { type: "not_resumable", reason: request.summary },
+    })),
+    runs: [],
+    attempts: [],
+    nodes: [],
+    subagents: [],
+    providerSessions: [],
+    providerThreads: [],
+    providerTurns: [],
+    plans: [],
+    checkpointScopes: [],
+    checkpoints: [],
+    contextHandoffs: [],
+    contextTransfers: [],
+  };
+}
 
 /** A thread on a linked environment, read through the environment that holds the link. */
 export interface LinkedThreadTarget {

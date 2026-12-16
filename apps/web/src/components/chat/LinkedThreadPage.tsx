@@ -44,7 +44,7 @@ export function LinkedThreadPage(props: {
     viaEnvironmentId,
     environmentId,
     threadId,
-    label: own?.label ?? linkedLabel ?? gt`a linked environment`,
+    label: own?.label ?? linkedLabel ?? environmentId,
     title: null,
   });
   return (

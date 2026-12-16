@@ -3,7 +3,9 @@ import {
   linkableMachines,
   linkedEnvironmentNames,
   offersLinkedEnvironments,
+  offersUnifiedMirror,
 } from "@t3tools/client-runtime/link-request";
+import type { MirroredCatalogEntry } from "@t3tools/client-runtime/linked-thread";
 import { linkBackOffer, type LinkBackOffer } from "@t3tools/client-runtime/link-batch";
 import {
   createPeerLinkEnvironmentAtoms,
@@ -25,6 +27,28 @@ import { useEnvironmentsWithScope } from "./session";
 import { useAtomCommand } from "./use-atom-command";
 
 export const peerLinkEnvironment = createPeerLinkEnvironmentAtoms(connectionAtomRuntime);
+
+const mirroredCatalogsAtom = environmentAtomList("peer-links:mirrored-catalogs", (environmentId) =>
+  peerLinkEnvironment.mirroredCatalog({ environmentId, input: {} }),
+);
+
+export function useMirroredCatalog(): MirroredCatalogEntry[] {
+  const { environments } = useEnvironments();
+  const hosts = environments
+    .filter(
+      (environment) =>
+        environment.connection.phase === "connected" &&
+        offersUnifiedMirror(environment.serverConfig),
+    )
+    .map((environment) => environment.environmentId);
+  const catalogs = useAtomValue(mirroredCatalogsAtom(environmentIdsKey(hosts)));
+  return hosts.flatMap((viaEnvironmentId, index) => {
+    const catalog = catalogs[index];
+    return catalog?._tag === "Success"
+      ? catalog.value.threads.map((entry) => ({ viaEnvironmentId, entry }))
+      : [];
+  });
+}
 
 /** Each environment's link list as the settings list loads it, in the order of the ids. */
 export const peerLinkListsAtom = environmentAtomList("peer-links:lists", (environmentId) =>

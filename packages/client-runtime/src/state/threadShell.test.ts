@@ -1097,6 +1097,35 @@ describe("v2 thread shell lists", () => {
 });
 
 describe("filterVisibleThreadListThreads", () => {
+  it("keeps one owner after a local to cloud round trip, even with a stale active shell", () => {
+    const copy = (epoch: number, departed: boolean) =>
+      presentThreadShell(epoch === 1 ? remoteEnvironmentId : environmentId, {
+        ...v2ThreadShell,
+        id: ThreadId.make(`copy-${epoch}`),
+        canonicalThreadId: "local/original",
+        ownershipEpoch: epoch,
+        ...(departed
+          ? {
+              handoff: {
+                state: "departed" as const,
+                handoffId: `hop-${epoch}`,
+                label: "Next",
+                environmentId: epoch === 1 ? environmentId : remoteEnvironmentId,
+                threadId: ThreadId.make(`copy-${epoch + 1}`),
+              },
+            }
+          : {}),
+      });
+    const original = copy(0, true);
+    const cloud = copy(1, true);
+    const returned = copy(2, false);
+    expect(filterVisibleThreadListThreads([original, cloud, returned])).toEqual([returned]);
+    expect(filterVisibleThreadListThreads([returned, copy(0, false), cloud])).toEqual([returned]);
+    expect(filterVisibleThreadListThreads([cloud, original])).toEqual([cloud]);
+    expect(filterVisibleThreadListThreads([original])).toEqual([original]);
+    expect(filterVisibleThreadListThreads([cloud, copy(0, false)])).toEqual([copy(0, false)]);
+  });
+
   it("lists a moved thread once, where it continues", () => {
     const here = EnvironmentId.make("environment-here");
     const there = EnvironmentId.make("environment-there");

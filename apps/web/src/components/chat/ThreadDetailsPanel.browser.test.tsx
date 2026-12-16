@@ -28,7 +28,46 @@ const state = vi.hoisted(() => ({
   hasServerThread: true,
   statusAtom: null as unknown,
   refsAtom: null as unknown,
+  options: vi.fn(),
+  start: vi.fn(),
+  running: false,
 }));
+
+vi.mock(import("~/state/threadHandoff"), async (importOriginal) => {
+  const actual = await importOriginal();
+  const options = Atom.make(
+    AsyncResult.success({
+      options: [
+        { environmentId: "other", label: "Server", reason: null, projectId: "project" },
+        {
+          environmentId: "choose",
+          label: "Studio",
+          reason: "Select a folder",
+          projectSelectionRequired: true,
+          projectId: null,
+        },
+        { environmentId: "offline", label: "Laptop", reason: "Offline", projectId: null },
+      ],
+    }),
+  );
+  return {
+    ...actual,
+    threadHandoffEnvironment: {
+      ...actual.threadHandoffEnvironment,
+      options: ((target: unknown) => {
+        state.options(target);
+        return options;
+      }) as never,
+      start: {
+        ...actual.threadHandoffEnvironment.start,
+        run: (_registry: unknown, target: unknown) => {
+          state.start(target);
+          return Effect.succeed({ state: "pending" });
+        },
+      } as never,
+    },
+  };
+});
 
 // The read of t3.json is a cache: a re-read is the only way to see what is on disk now.
 const t3File = vi.hoisted(() => ({
@@ -99,6 +138,11 @@ vi.mock(import("~/state/entities"), async (importOriginal) => {
           }) as never,
     useProjects: (() => []) as never,
     useQuietThreadShell: threadShell as never,
+    useThreadShell: ((ref: unknown) => ({
+      ...threadShell(ref),
+      latestRun: null,
+      runtime: state.running ? { status: "running", activeRunId: "run" } : null,
+    })) as never,
     readThreadShell: threadShell as never,
     useServerConfigs: (() =>
       new Map(
@@ -175,6 +219,7 @@ vi.mock(import("~/state/vcs"), async (importOriginal) => {
   };
 });
 
+import "~/index.css";
 import { render } from "../../../test/render";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import { useRightPanelStore } from "../../rightPanelStore";
@@ -182,6 +227,9 @@ import { PopoverCreateHandle } from "../ui/popover";
 import { ChatCanvasContext } from "./ChatCanvasContext";
 import { resolveChatCanvasLayout } from "./chatCanvasLayout";
 import { ThreadDetailsPanel } from "./ThreadDetailsPanel";
+import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
+import { openThreadHandoffDialog } from "../../state/threadHandoff";
+import { ThreadHandoffDialogHost } from "./ThreadHandoffDialog";
 
 const threadRef: ScopedThreadRef = {
   environmentId: EnvironmentId.make("environment"),
@@ -271,6 +319,8 @@ function Panel({
   forceNewWorktree = false,
   onMachines = false,
   onThreadHandoff,
+  onSelectHandoffTarget,
+  active = false,
   withScripts = false,
 }: {
   fixture: ReturnType<typeof setup>;
@@ -283,6 +333,8 @@ function Panel({
   forceNewWorktree?: boolean;
   onMachines?: boolean;
   onThreadHandoff?: () => void;
+  onSelectHandoffTarget?: (id: EnvironmentId) => void;
+  active?: boolean;
   withScripts?: boolean;
 }) {
   const noop = () => {};
@@ -330,6 +382,9 @@ function Panel({
         forceNewWorktree={forceNewWorktree}
         envLocked={draftEnvMode === undefined}
         onThreadHandoff={onThreadHandoff}
+        threadHandoffTarget={onSelectHandoffTarget ? threadRef : undefined}
+        onSelectHandoffTarget={onSelectHandoffTarget}
+        isThreadActiveForHandoff={active}
         availableEnvironments={onMachines ? machines : []}
         {...(onMachines ? { onEnvironmentChange: noop } : {})}
         onEnvModeChange={noop}
@@ -354,11 +409,19 @@ it("offers only handoff on a locked machine and leaves drafts on their regular p
   await using screen = await render(<Panel fixture={fixture} onMachines />);
   const trigger = page.getByRole("button", { name: /Run context: This Mac/ });
   await expect.element(page.getByText("This Mac", { exact: true })).toBeInTheDocument();
-  await expect.element(trigger).not.toBeInTheDocument();
+  await expect.element(trigger).toBeEnabled();
+  await trigger.click();
+  await expect
+    .element(page.getByRole("menuitem", { name: /This Mac.*Online/ }))
+    .toHaveAttribute("aria-disabled", "true");
+  await expect
+    .element(page.getByRole("menuitem", { name: /Continue on another machine/ }))
+    .not.toBeInTheDocument();
+  await trigger.click();
   await screen.rerender(<Panel fixture={fixture} onMachines onThreadHandoff={handoff} />);
   await trigger.click();
   await expect.element(page.getByRole("menuitemradio")).not.toBeInTheDocument();
-  await page.getByRole("menuitem", { name: "Continue on another machine" }).click();
+  await page.getByRole("menuitem", { name: "Continue on another machine…" }).click();
   expect(handoff).toHaveBeenCalledOnce();
   await screen.rerender(
     <Panel fixture={fixture} onMachines draftEnvMode="local" onThreadHandoff={handoff} />,
@@ -366,8 +429,70 @@ it("offers only handoff on a locked machine and leaves drafts on their regular p
   await trigger.click();
   await expect.element(page.getByRole("menuitemradio", { name: /Server/ })).toBeInTheDocument();
   await expect
-    .element(page.getByRole("menuitem", { name: "Continue on another machine" }))
+    .element(page.getByRole("menuitem", { name: /Continue on another machine/ }))
     .not.toBeInTheDocument();
+});
+
+it("preselects the chosen machine and stops an active run only after confirmation", async () => {
+  using _fixture = setup({ workspaceRoot: "/work/plain", folder: "/work/plain" });
+  state.start.mockClear();
+  state.running = true;
+  try {
+    openThreadHandoffDialog(threadRef, { initialTargetEnvironmentId: EnvironmentId.make("other") });
+    await using _screen = await render(
+      <AppAtomRegistryProvider>
+        <ThreadHandoffDialogHost />
+      </AppAtomRegistryProvider>,
+    );
+    await expect
+      .element(page.getByText(/current run will stop at a safe boundary/))
+      .toBeInTheDocument();
+    expect(state.start).not.toHaveBeenCalled();
+    await page.getByRole("button", { name: "Move to Server" }).click();
+    expect(state.start).toHaveBeenCalledExactlyOnceWith({
+      environmentId: "environment",
+      input: { threadId: "thread", environmentId: "other", stopActiveRun: true },
+    });
+    await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+  } finally {
+    state.running = false;
+  }
+});
+
+it("asks on open, moves only on an idle click and confirms active or project-dependent moves", async () => {
+  using fixture = setup({ workspaceRoot: "/work/plain", folder: "/work/plain" });
+  state.start.mockClear();
+  state.options.mockClear();
+  const select = vi.fn();
+  const panel = (active: boolean) => (
+    <Panel fixture={fixture} onMachines onSelectHandoffTarget={select} active={active} />
+  );
+  await using screen = await render(panel(false));
+  expect(state.options).not.toHaveBeenCalled();
+  const trigger = page.getByRole("button", { name: /Run context: This Mac/ });
+  await trigger.click();
+  await expect
+    .element(page.getByRole("menuitem", { name: /Laptop.*Offline/ }))
+    .toHaveAttribute("aria-disabled", "true");
+  expect(state.options).toHaveBeenCalledWith({
+    environmentId: "environment",
+    input: { threadId: "thread" },
+  });
+  expect(state.start).not.toHaveBeenCalled();
+  await page.getByRole("menuitem", { name: /Studio/ }).click();
+  expect(select).toHaveBeenCalledWith("choose");
+  await screen.rerender(panel(true));
+  await trigger.click();
+  await page.getByRole("menuitem", { name: /Server/ }).click();
+  expect(select).toHaveBeenCalledWith("other");
+  expect(state.start).not.toHaveBeenCalled();
+  await screen.rerender(panel(false));
+  await trigger.click();
+  await page.getByRole("menuitem", { name: /Server/ }).click();
+  expect(state.start).toHaveBeenCalledExactlyOnceWith({
+    environmentId: "environment",
+    input: { threadId: "thread", environmentId: "other" },
+  });
 });
 
 it("updates the draft base branch instead of checking out a previous worktree when forceNewWorktree is set", async () => {

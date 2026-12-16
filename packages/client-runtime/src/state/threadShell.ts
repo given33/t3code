@@ -90,16 +90,39 @@ export function isShownUnderParent(
  */
 export function movedThreadCopyKeys(
   threads: Iterable<
-    Pick<EnvironmentThreadShell, "environmentId" | "id"> & {
+    Pick<
+      EnvironmentThreadShell,
+      "environmentId" | "id" | "canonicalThreadId" | "ownershipEpoch"
+    > & {
       readonly handoff?: EnvironmentThreadShell["handoff"];
     }
   >,
 ): ReadonlySet<string> {
   const departed: Array<{ readonly key: string; readonly continuesAs: string }> = [];
   const listed = new Set<string>();
+  const owners = new Map<string, { key: string; departed: boolean; epoch: number }>();
+  const hidden = new Set<string>();
   for (const thread of threads) {
     const key = threadKey({ environmentId: thread.environmentId, threadId: thread.id });
     listed.add(key);
+    if (thread.canonicalThreadId !== undefined) {
+      const candidate = {
+        key,
+        departed: thread.handoff?.state === "departed",
+        epoch: thread.ownershipEpoch ?? 0,
+      };
+      const owner = owners.get(thread.canonicalThreadId);
+      if (
+        !owner ||
+        (owner.departed !== candidate.departed ? owner.departed : candidate.epoch > owner.epoch)
+      ) {
+        if (owner) hidden.add(owner.key);
+        owners.set(thread.canonicalThreadId, candidate);
+      } else if (owner.key !== key) {
+        hidden.add(key);
+      }
+      continue;
+    }
     if (thread.handoff?.state === "departed") {
       departed.push({
         key,
@@ -110,7 +133,10 @@ export function movedThreadCopyKeys(
       });
     }
   }
-  return new Set(departed.flatMap((copy) => (listed.has(copy.continuesAs) ? [copy.key] : [])));
+  for (const copy of departed) {
+    if (listed.has(copy.continuesAs)) hidden.add(copy.key);
+  }
+  return hidden;
 }
 
 // Subagents, side chats and tasks delegated from a listed parent have no list row,

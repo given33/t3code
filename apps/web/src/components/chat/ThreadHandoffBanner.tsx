@@ -48,8 +48,7 @@ export function threadHandoffSendBlockReason(
 
 /**
  * Takes the client to where a moved thread continues, so the conversation reads as one thread:
- * its own connection to that machine when it has one, else a view over the link that pairs
- * with the machine by itself.
+ * its own connection to that machine when it has one, else a read-only view over the link.
  */
 export function ThreadHandoffFollower({
   shell,
@@ -66,7 +65,7 @@ export function ThreadHandoffFollower({
     <Navigate
       to="/linked/$viaEnvironmentId/$linkedEnvironmentId/$linkedThreadId"
       params={linkedThreadRouteParams({ viaEnvironmentId: shell.environmentId, ...there })}
-      search={{ connect: true }}
+      search={{}}
       replace
     />
   );
@@ -177,7 +176,14 @@ export function useThreadHandoffBannerItem(
         ),
       };
     case "departing":
-      return { id, variant: "info", icon, title: gt`Moving to ${{ machine }}…` };
+      return {
+        id,
+        variant: "info",
+        icon,
+        title: handoff.stopActiveRun
+          ? gt`Stopping safely and moving to ${{ machine }}…`
+          : gt`Moving to ${{ machine }}…`,
+      };
     case "departed": {
       const there = scopeThreadRef(handoff.environmentId, handoff.threadId);
       return {

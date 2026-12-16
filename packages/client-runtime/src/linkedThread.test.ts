@@ -2,6 +2,10 @@ import {
   EnvironmentId,
   EventId,
   MessageId,
+  OrchestrationV2ThreadProjection,
+  ThreadId,
+  TurnItemId,
+  type UnifiedMirrorThreadRecord,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2ThreadHistoryPage,
   type OrchestrationV2ThreadStreamItem,
@@ -13,16 +17,164 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { TestClock } from "effect/testing";
 
 import {
   connectLinkedEnvironment,
+  dedupeMirroredCatalogEntries,
+  projectMirroredThreadToProjection,
   followLinkedThread,
   LINKED_THREAD_RETRY_MS,
   type LinkedThreadView,
 } from "./linkedThread.ts";
 import { v2Now, v2Projection } from "./state/orchestrationV2TestFixtures.ts";
+
+const isProjection = Schema.is(OrchestrationV2ThreadProjection);
+
+describe("unified mirror", () => {
+  const source = EnvironmentId.make("workstation");
+  const cloud = EnvironmentId.make("cloud");
+  const at = DateTime.formatIso(v2Now);
+  const approval = {
+    id: "approve",
+    kind: "approval",
+    summary: "Approve changes",
+    createdAt: at,
+  } as const;
+  const messageId = MessageId.make("question");
+  const record: UnifiedMirrorThreadRecord = {
+    canonicalThreadId: "workstation/original",
+    sourceEnvironmentId: source,
+    sourceEnvironmentLabel: "Local",
+    sourceThreadId: v2Projection.thread.id,
+    ownerEnvironmentId: source,
+    ownershipEpoch: 2,
+    project: { id: v2Projection.thread.projectId, title: "Project", workspaceRoot: "/project" },
+    title: "Review",
+    status: "idle",
+    branch: "main",
+    worktreePath: null,
+    sourceSequence: 7,
+    archivedAt: null,
+    deletedAt: null,
+    updatedAt: at,
+    mirroredAt: at,
+    messages: [
+      {
+        id: messageId,
+        role: "user",
+        text: "Review this",
+        streaming: false,
+        runId: null,
+        createdAt: at,
+        updatedAt: at,
+        attachments: [
+          { id: "photo", type: "image", name: "image.png", mimeType: "image/png", sizeBytes: 100 },
+        ],
+      },
+    ],
+    turnItems: [
+      { type: "user_message", messageId },
+      { type: "dynamic_tool", toolName: "review", input: "args", output: "result" },
+      { type: "command_execution", input: "test", output: "failure", exitCode: 1 },
+      {
+        type: "file_change",
+        fileName: "a.ts",
+        additions: 2,
+        deletions: 1,
+        output: "diff",
+        files: ["a.ts"],
+      },
+      { type: "todo_list", steps: [{ title: "Verify", status: "in_progress" as const }] },
+      { type: "approval_request", requestId: approval.id, output: approval.summary },
+      { type: "future_item", output: "kept" },
+    ].map((item, ordinal) => ({
+      ...item,
+      id: TurnItemId.make(`row-${ordinal}`),
+      ordinal,
+      runId: null,
+      parentItemId: null,
+      title: null,
+      status: "completed",
+      startedAt: at,
+      completedAt: at,
+      updatedAt: at,
+    })),
+    pendingApprovals: [approval],
+    executionState: {
+      completedSteps: [],
+      modifiedFiles: ["a.ts"],
+      activeCommandStatus: "stopped_at_safe_boundary",
+      activeCommandSummary: "test",
+      pendingApprovals: [approval],
+      pendingUserInputs: [{ ...approval, id: "ask", kind: "user_input" }],
+      nextStep: "Verify",
+      workspaceSyncRevision: null,
+      capturedAt: at,
+    },
+    handoffHistory: [
+      {
+        handoffId: "return",
+        fromEnvironmentId: cloud,
+        toEnvironmentId: source,
+        threadId: v2Projection.thread.id,
+        transferredAt: at,
+      },
+    ],
+  };
+  const mirror = { viaEnvironmentId: cloud, entry: record };
+  it("rejects tombstones, live source pairs and equal or newer owners, then ranks epochs before sequences", () => {
+    const older = {
+      viaEnvironmentId: source,
+      entry: { ...record, ownershipEpoch: 1, sourceSequence: 50 },
+    };
+    const latest = { viaEnvironmentId: source, entry: { ...record, sourceSequence: 8 } };
+    const deleted = { ...mirror, entry: { ...record, deletedAt: at, sourceSequence: 100 } };
+    const live = {
+      environmentId: cloud,
+      id: ThreadId.make("different"),
+      canonicalThreadId: record.canonicalThreadId,
+    };
+    expect(dedupeMirroredCatalogEntries([], [older, mirror, latest, deleted])).toEqual([latest]);
+    expect(
+      dedupeMirroredCatalogEntries(
+        [{ environmentId: source, id: record.sourceThreadId }],
+        [mirror],
+      ),
+    ).toEqual([]);
+    expect(dedupeMirroredCatalogEntries([{ ...live, ownershipEpoch: 2 }], [mirror])).toEqual([]);
+    expect(dedupeMirroredCatalogEntries([{ ...live, ownershipEpoch: 3 }], [mirror])).toEqual([]);
+    expect(
+      dedupeMirroredCatalogEntries([{ ...live, ownershipEpoch: 1 }], [latest, mirror, older]),
+    ).toEqual([latest]);
+  });
+  it("restores a schema-valid read-only timeline, including files, tools, requests and continuity", () => {
+    const projection = projectMirroredThreadToProjection(record);
+    expect(isProjection(projection)).toBe(true);
+    expect(projection.thread).toMatchObject({
+      canonicalThreadId: record.canonicalThreadId,
+      ownershipEpoch: 2,
+      handoffHistory: record.handoffHistory,
+      resumableExecutionState: record.executionState,
+    });
+    expect(projection.visibleTurnItems.map((row) => row.item)).toEqual(projection.turnItems);
+    expect(projection.turnItems).toMatchObject([
+      { type: "user_message", text: "Review this", attachments: record.messages[0]!.attachments },
+      { type: "dynamic_tool", toolName: "review", input: "args", output: "result" },
+      { type: "command_execution", output: "failure", exitCode: 1 },
+      { type: "file_change", diffStr: "diff", fileName: "a.ts", additions: 2, deletions: 1 },
+      { type: "todo_list", steps: [{ text: "Verify", status: "running" }] },
+      { type: "approval_request", requestId: "approve" },
+      { type: "system_notice", importedItem: record.turnItems[6] },
+    ]);
+    expect(projection.runtimeRequests.map((request) => request.id)).toEqual(["approve", "ask"]);
+    expect(
+      projectMirroredThreadToProjection({ ...record, turnItems: [] }).visibleTurnItems,
+    ).toHaveLength(1);
+  });
+});
 
 const snapshot = (
   snapshotSequence: number,

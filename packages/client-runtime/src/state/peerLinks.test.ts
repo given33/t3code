@@ -5,6 +5,7 @@ import {
   type OrchestrationV2ThreadHistoryPage,
   type OrchestrationV2ThreadStreamItem,
   type PeerLinkSummary,
+  type ServerConfig,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
@@ -20,9 +21,23 @@ import { TestClock } from "effect/testing";
 import { EnvironmentRegistry } from "../connection/registry.ts";
 import { EnvironmentSupervisor } from "../connection/supervisor.ts";
 import type { LinkedThreadView } from "../linkedThread.ts";
+import { offersUnifiedMirror } from "../linkRequest.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import { v2MessageRow, v2Projection, v2ThreadId } from "./orchestrationV2TestFixtures.ts";
 import { createPeerLinkEnvironmentAtoms, linkThroughRoutes } from "./peerLinks.ts";
+
+it("requires both mirror and link capabilities and respects managed link policy", () => {
+  const config = (peerLinks: boolean, linkUnifiedMirror?: boolean, linkedEnvironments = true) =>
+    ({
+      environment: { capabilities: { peerLinks, linkUnifiedMirror } },
+      managedPolicy: { limits: { linkedEnvironments } },
+    }) as ServerConfig;
+  expect(offersUnifiedMirror(null)).toBe(false);
+  expect(offersUnifiedMirror(config(true))).toBe(false);
+  expect(offersUnifiedMirror(config(false, true))).toBe(false);
+  expect(offersUnifiedMirror(config(true, true, false))).toBe(false);
+  expect(offersUnifiedMirror(config(true, true))).toBe(true);
+});
 
 // regression: #40544 earlier messages vanished when a linked thread's view opened again
 it.effect(

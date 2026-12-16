@@ -108,6 +108,17 @@ export function createPeerLinkEnvironmentAtoms<R, E>(
   return {
     list,
     names,
+    mirroredCatalog: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:peer-links:mirrored-catalog",
+      tag: WS_METHODS.peerLinksMirroredCatalog,
+      staleTimeMs: 15_000,
+      refreshIntervalMs: 15_000,
+    }),
+    mirroredThread: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:peer-links:mirrored-thread",
+      tag: WS_METHODS.peerLinksMirroredThread,
+      staleTimeMs: 10_000,
+    }),
     /**
      * Rereads `environmentId`'s link names when they lack one of `wanted`, however fresh they
      * are. Links made elsewhere (the CLI, another client, a batch) are not pushed, so a reader

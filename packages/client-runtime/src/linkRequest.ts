@@ -32,6 +32,11 @@ export const offersLinkedEnvironments = (
   config?.environment.capabilities.peerLinks === true &&
   config.managedPolicy?.limits?.linkedEnvironments !== false;
 
+export const offersUnifiedMirror = (
+  config: Parameters<typeof offersLinkedEnvironments>[0],
+): boolean =>
+  offersLinkedEnvironments(config) && config?.environment.capabilities.linkUnifiedMirror === true;
+
 /**
  * The machines an environment's agents can work on, by name: its unexpired links (the server
  * leaves out expired ones), named as this client names them, else as the link does.

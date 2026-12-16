@@ -191,6 +191,10 @@ function threadRunStatusIsActive(status: ThreadRuntimeSummary["status"]): boolea
 }
 
 export interface EnvironmentThreadShell {
+  readonly canonicalThreadId?: OrchestrationV2ThreadShell["canonicalThreadId"];
+  readonly ownershipEpoch?: OrchestrationV2ThreadShell["ownershipEpoch"];
+  readonly handoffHistory?: OrchestrationV2ThreadShell["handoffHistory"];
+  readonly resumableExecutionState?: OrchestrationV2ThreadShell["resumableExecutionState"];
   readonly environmentId: EnvironmentId;
   /** Set only while `threadFollowsConnection`, so a phase change leaves idle rows as they are. */
   readonly connectionPhase?: EnvironmentConnectionPhase | undefined;
@@ -395,6 +399,10 @@ export function presentThreadShell(
     linkOrigin: thread.linkOrigin ?? null,
     delegatedFrom: thread.delegatedFrom ?? null,
     handoff: thread.handoff ?? null,
+    canonicalThreadId: thread.canonicalThreadId,
+    ownershipEpoch: thread.ownershipEpoch,
+    handoffHistory: thread.handoffHistory,
+    resumableExecutionState: thread.resumableExecutionState,
     workflowRun: thread.workflowRun ?? null,
     activeProviderThreadId: thread.activeProviderThreadId,
     latestRun,

@@ -14,6 +14,7 @@ import type { ComposerThreadTarget, DraftId } from "../../composerDraftStore";
 import { useT3ProjectFileState } from "../../hooks/useT3ProjectFileScripts";
 import { type EnvMode, type EnvironmentOption } from "../BranchToolbar.logic";
 import { BranchToolbar } from "../BranchToolbar";
+import type { ThreadHandoffMenuProps } from "../../state/threadHandoff";
 import GitActionsControl from "../GitActionsControl";
 import ProjectScriptsControl, { type ProjectScriptActionResult } from "../ProjectScriptsControl";
 import { T } from "gt-react";
@@ -55,10 +56,10 @@ import {
 } from "./threadDetailsPanelStyles";
 import { Menu, MenuPopup } from "../ui/menu";
 
-interface ThreadDetailsPanelProps extends Pick<
-  ComponentProps<typeof ThreadDetailsCard>,
-  "anchor" | "handle"
-> {
+interface ThreadDetailsPanelProps
+  extends
+    ThreadHandoffMenuProps,
+    Pick<ComponentProps<typeof ThreadDetailsCard>, "anchor" | "handle"> {
   forceNewWorktree?: boolean;
   environmentId: EnvironmentId;
   threadId: ThreadId;
@@ -80,7 +81,6 @@ interface ThreadDetailsPanelProps extends Pick<
   /** False when no worktree can come from this folder, so it offers no workspace modes. */
   offersWorkspaceModes: boolean;
   envLocked: boolean;
-  onThreadHandoff?: (() => void) | undefined;
   availableEnvironments: readonly EnvironmentOption[];
   autoEnvironmentLabel?: string | undefined;
   onAutoEnvironment?: (() => void) | undefined;
@@ -211,6 +211,9 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
               layout="panel"
               panelSection="workspace"
               onThreadHandoff={props.onThreadHandoff}
+              threadHandoffTarget={props.threadHandoffTarget}
+              isThreadActiveForHandoff={props.isThreadActiveForHandoff}
+              onSelectHandoffTarget={props.onSelectHandoffTarget}
               availableEnvironments={props.availableEnvironments}
               {...(props.onEnvironmentChange
                 ? { onEnvironmentChange: props.onEnvironmentChange }

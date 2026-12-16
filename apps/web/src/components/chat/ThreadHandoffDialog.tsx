@@ -11,8 +11,13 @@ import { useState } from "react";
 
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { useEnvironmentMachines } from "~/state/environments";
+import { useThreadShell } from "~/state/entities";
 import { useEnvironmentQuery } from "~/state/query";
-import { threadHandoffDialog, threadHandoffEnvironment } from "~/state/threadHandoff";
+import {
+  isThreadActiveForHandoff,
+  threadHandoffDialog,
+  threadHandoffEnvironment,
+} from "~/state/threadHandoff";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { DialogWindow } from "../DialogWindow";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
@@ -37,16 +42,22 @@ export function ThreadHandoffDialogHost() {
   const close = () => threadHandoffDialog.close(request);
   return (
     <DialogWindow key={request.id} onWindowClosed={close}>
-      <ThreadHandoffDialog threadRef={request.threadRef} onClose={close} />
+      <ThreadHandoffDialog
+        threadRef={request.threadRef}
+        initialTargetEnvironmentId={request.options?.initialTargetEnvironmentId}
+        onClose={close}
+      />
     </DialogWindow>
   );
 }
 
 function ThreadHandoffDialog({
   threadRef,
+  initialTargetEnvironmentId,
   onClose,
 }: {
   readonly threadRef: ScopedThreadRef;
+  readonly initialTargetEnvironmentId: EnvironmentId | undefined;
   readonly onClose: () => void;
 }) {
   const gt = useGT();
@@ -59,9 +70,17 @@ function ThreadHandoffDialog({
     }),
   );
   const start = useAtomCommand(threadHandoffEnvironment.start, { reportFailure: false });
-  const [picked, setPicked] = useState<EnvironmentId | null>(null);
+  const active = isThreadActiveForHandoff(useThreadShell(threadRef));
+  const [picked, setPicked] = useState<EnvironmentId | null>(initialTargetEnvironmentId ?? null);
   const options = targets.data?.options ?? [];
-  const chosen = defaultHandoffTarget(options, picked);
+  const chosen =
+    picked === null
+      ? defaultHandoffTarget(options, null)
+      : options.find(
+          (option) =>
+            option.environmentId === picked &&
+            (option.reason === null || option.projectSelectionRequired),
+        );
   const needsProject = chosen?.projectSelectionRequired === true;
   const project = useHandoffProject(
     threadRef,
@@ -80,6 +99,7 @@ function ThreadHandoffDialog({
       input: {
         threadId: threadRef.threadId,
         environmentId: chosen.environmentId,
+        ...(active ? { stopActiveRun: true } : {}),
         ...(projectId === undefined ? {} : { projectId }),
       },
     }).then((result) => {
@@ -113,6 +133,14 @@ function ThreadHandoffDialog({
               pushed and uncommitted changes. This copy becomes read-only.
             </T>
           </DialogDescription>
+          {active ? (
+            <DialogDescription>
+              <T>
+                The current run will stop at a safe boundary first. Its context and uncommitted
+                changes will be saved before the move.
+              </T>
+            </DialogDescription>
+          ) : null}
         </DialogHeader>
         <DialogPanel>
           {targets.data === null && targets.error === null ? (

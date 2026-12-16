@@ -256,6 +256,9 @@ import { copyThreadReference } from "../lib/copyThreadReference";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import { blockConfirmationShortcut, isInsideKeybindingCapture } from "../shortcuts/dispatcher";
 import { SidebarContent, SidebarGroup, useSidebarMobile } from "./ui/sidebar";
+import { dedupeMirroredCatalogEntries } from "@t3tools/client-runtime/linked-thread";
+import { useMirroredCatalog } from "../state/peerLinks";
+import { SidebarMirroredThreadsSection } from "./sidebar/SidebarMirroredThreadsSection";
 import {
   joinableGroups,
   openThreadGroupDialog,
@@ -1170,7 +1173,29 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     canClearMissingScope: allProjectSnapshotsReady && allProjectConfigsReady,
   });
   const isSearchingThreads = threadSearchQuery.trim().length > 0;
-  const threads = useQuietThreadShells(isSearchingThreads);
+  const shells = useQuietThreadShells(isSearchingThreads);
+  const mirrors = useMirroredCatalog();
+  const mirroredThreads =
+    mirrors.length === 0
+      ? []
+      : dedupeMirroredCatalogEntries(
+          shells.filter((thread) => connectedEnvironmentIds.includes(thread.environmentId)),
+          mirrors,
+        ).filter(({ entry }) => entry.archivedAt === null);
+  const mirroredSources = new Set(
+    mirroredThreads.map(({ entry }) =>
+      scopedThreadKey({ environmentId: entry.sourceEnvironmentId, threadId: entry.sourceThreadId }),
+    ),
+  );
+  const mirroredIds = new Set(mirroredThreads.map(({ entry }) => entry.canonicalThreadId));
+  const threads =
+    mirroredThreads.length === 0
+      ? shells
+      : shells.filter(
+          (thread) =>
+            !mirroredSources.has(threadShellKey(thread)) &&
+            !(thread.canonicalThreadId && mirroredIds.has(thread.canonicalThreadId)),
+        );
   const promotingDraftThreadKeys = usePromotingDraftThreadKeys();
   const listedThreads =
     promotingDraftThreadKeys.length === 0
@@ -4167,6 +4192,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             </DndContext>
           ) : null}
         </SidebarGroup>
+        {mirroredThreads.length > 0 && !isSearchingThreads ? (
+          <SidebarMirroredThreadsSection
+            entries={mirroredThreads.filter(
+              ({ entry }) =>
+                scopedProjectKeys === null ||
+                scopedProjectKeys.has(`${entry.sourceEnvironmentId}:${entry.project.id}`),
+            )}
+            onOpen={() => {
+              if (isMobile) setOpenMobile(false);
+            }}
+          />
+        ) : null}
       </SidebarContent>
       <SidebarChromeFooter />
     </SidebarFolderDrop>
