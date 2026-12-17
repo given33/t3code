@@ -28,6 +28,7 @@ import { fileTransferPresentation } from "../../lib/filePreview";
 import { FileTransferPanel, TransferProgressView, useFileTransfer } from "./FileTransfer";
 import { ARCHIVE_MAX_BYTES } from "@t3tools/client-runtime/zip/bounded-zip";
 import { getMagpieSessionTransport } from "../../connection/magpieSession";
+import { useMagpieEmbed } from "../threads/MagpieEmbedContext";
 
 export type AttachmentFileRouteParams = {
   readonly environmentId?: string;
@@ -61,6 +62,7 @@ export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
   const localAttachment =
     draftAttachment && isFileBackedComposerAttachment(draftAttachment) ? draftAttachment : null;
   const presentation = fileTransferPresentation(params);
+  const embedded = useMagpieEmbed().embeddedMode === "magpie-omni";
   const downloadOnly = presentation === "download";
   const pinned = getMagpieSessionTransport()?.getHostState().environmentId === environmentId;
   const browseZip =
@@ -77,6 +79,8 @@ export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
     environmentId,
     attachment: localAttachment,
     skipRemotePreview: downloadOnly || nativeDocument,
+    staticHtml: embedded,
+    htmlRender: params.htmlRender === "1" && !draftKey,
   });
   const [nativeOpen, setNativeOpen] = useState(false);
   const nativeKind = downloadOnly
@@ -189,7 +193,7 @@ export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
         } as const)
       : null,
     ...transfer.menu,
-    !downloadOnly && (uri || nativeDocument)
+    !downloadOnly && (uri || nativeDocument) && !(embedded && document.kind === "html")
       ? ({
           id: "open-viewer",
           title: gt`Open in file viewer`,
@@ -311,6 +315,7 @@ export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
           name={params.name}
           environmentId={environmentId}
           htmlRender={params.htmlRender === "1"}
+          onShowSource={() => setRendered(false)}
           nativeViewer={nativeViewer}
           nativeError={nativeError}
           onOpenNative={() => {

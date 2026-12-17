@@ -4,6 +4,7 @@ export interface MagpieHostPermissions {
   readonly terminal: boolean;
 }
 export interface MagpieHostInitialProps {
+  readonly pairedHosts?: ReadonlyArray<MagpieHostInitialProps>;
   readonly embeddedMode: "magpie-omni";
   readonly hostId: string;
   readonly environmentId: string;
@@ -83,6 +84,7 @@ export interface MagpieBridgeEvents {
       readonly direction: "upload" | "download";
     };
   readonly hostStateChanged: MagpieHostInitialProps | null;
+  readonly collapseSessionSidebar: Record<string, never>;
   readonly wsOpen: MagpieBridgeSocketEvent;
   readonly wsMessage: MagpieBridgeSocketEvent & {
     readonly data: string;
@@ -93,7 +95,25 @@ export interface MagpieBridgeEvents {
   readonly dictationEvent: MagpieBridgeDictationEvent;
 }
 export interface MagpieOmniBridge {
+  updateTaskActivity?(
+    input: MagpieSessionHandle & {
+      readonly environmentId: string;
+      readonly threadId: string;
+      readonly runId: string;
+      readonly title: string;
+      readonly detail: string;
+      readonly model: string;
+      readonly startedAtMs: number;
+      readonly completed: number;
+      readonly total: number;
+      readonly phase: "running" | "completed" | "failed" | "waiting" | "cancelled";
+      readonly syncLost?: boolean;
+      readonly endedAtMs?: number;
+    },
+  ): Promise<void>;
   setVoiceOverlayVisible?(visible: boolean): Promise<void>;
+  setSessionSidebarEdge?(edge: number): Promise<void>;
+  setSessionWebPanelVisible?(visible: boolean): Promise<void>;
   getCachedMedia?(request: MagpieSessionHandle & { readonly cacheKey: string }): Promise<{
     readonly fileUri: string;
     readonly mimeType?: string;

@@ -9,6 +9,7 @@ type MockViewProps = {
   testID?: string;
   style?: object;
   panEnabled?: boolean;
+  accessibilityViewIsModal?: boolean;
 };
 vi.mock("./MagpiePanelIcon", () => ({ MagpiePanelIcon: () => null }));
 vi.mock("./thread-inspector-navigation", async () => ({
@@ -17,7 +18,11 @@ vi.mock("./thread-inspector-navigation", async () => ({
 vi.mock("./use-visible-second-clock", () => ({ useVisibleSecondClock: () => 1000 }));
 vi.mock("react-native", () => ({
   useWindowDimensions: () => ({ width: 400 }),
-  ScrollView: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  ScrollView: ({ children, horizontal, testID }: MockViewProps & { horizontal?: boolean }) => (
+    <div data-testid={testID} data-horizontal={horizontal}>
+      {children}
+    </div>
+  ),
   AccessibilityInfo: {
     isReduceMotionEnabled: async () => true,
     addEventListener: () => ({ remove() {} }),
@@ -27,8 +32,8 @@ vi.mock("react-native", () => ({
       setValue() {}
       stopAnimation() {}
     },
-    View: ({ children, testID, panEnabled }: MockViewProps) => (
-      <div data-testid={testID} data-pan={panEnabled}>
+    View: ({ children, testID, panEnabled, accessibilityViewIsModal }: MockViewProps) => (
+      <div data-testid={testID} data-pan={panEnabled} data-modal={accessibilityViewIsModal}>
         {children}
       </div>
     ),
@@ -54,18 +59,24 @@ vi.mock("react-native", () => ({
     children,
     testID,
     accessibilityLabel,
+    accessibilityRole,
+    accessibilityState,
     onPress,
     disabled,
   }: {
     children?: ReactNode;
     testID?: string;
     accessibilityLabel: string;
+    accessibilityRole?: string;
+    accessibilityState?: { selected?: boolean };
     onPress: () => void;
     disabled?: boolean;
   }) => (
     <button
       data-testid={testID}
       aria-label={accessibilityLabel}
+      role={accessibilityRole}
+      aria-selected={accessibilityState?.selected}
       onClick={onPress}
       disabled={disabled}
     >
@@ -117,9 +128,82 @@ const agent = (id: string, title: string) => ({
   completedAt: null,
   updatedAt: DateTime.makeUnsafe(0),
 });
-import { magpieSubagentGroups } from "./magpieSubagentNavigation";
+import {
+  closeSubagentTab,
+  emptySubagentTabs,
+  magpieSubagentGroups,
+  openSubagentTab,
+} from "./magpieSubagentNavigation";
+import { magpieSubagentPaneGeometry } from "../../lib/layout";
 import { MagpieSubagentSidePane, type MagpiePaneTerminal } from "./MagpieSubagentSidePane";
 describe("Magpie subagent side pane", () => {
+  it("keeps the wide parent accessible and selects the next, then previous, open tab on close", () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const close = vi.fn();
+    function Workspace() {
+      const [tabs, setTabs] = useState(emptySubagentTabs);
+      const open = (id: string) => setTabs((current) => openSubagentTab(current, id));
+      return (
+        <>
+          {["A", "B", "C"].map((id) => (
+            <button key={id} aria-label={`Open ${id}`} onClick={() => open(id)} />
+          ))}
+          {tabs.activeId && (
+            <MagpieSubagentSidePane
+              environmentId="env"
+              childThreadId={tabs.activeId}
+              tabIds={tabs.ids}
+              geometry={magpieSubagentPaneGeometry(1194, 874)}
+              subagents={[agent("A", "Alpha"), agent("B", "Beta"), agent("C", "Gamma")] as never}
+              onSelect={open}
+              onCloseTab={(id) => setTabs((current) => closeSubagentTab(current, id))}
+              onClose={close}
+              onMaximize={vi.fn()}
+              renderThread={(route) => <PreviewBody id={route.params.threadId} />}
+            />
+          )}
+        </>
+      );
+    }
+    try {
+      act(() => root.render(<Workspace />));
+      const press = (label: string) =>
+        act(() => container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click());
+      const active = () =>
+        container.querySelector('[role="tab"][aria-selected="true"]')?.textContent;
+      const tabTitles = () =>
+        Array.from(container.querySelectorAll('[role="tab"]'), (tab) => tab.textContent);
+      for (const label of ["Open A", "Open B", "Open C", "Open B"]) press(label);
+      expect(tabTitles()).toEqual(["Alpha", "Beta", "Gamma"]);
+      expect(active()).toBe("Beta");
+      expect(container.querySelector('[data-testid="magpie-subagent-backdrop"]')).toBeNull();
+      const panel = container.querySelector<HTMLElement>('[data-testid="magpie-subagent-panel"]')!;
+      expect(panel.dataset.modal).toBe("false");
+      expect(panel.parentElement?.style.width).toBe("358px");
+      const tabs = panel.querySelector<HTMLElement>('[data-testid="magpie-subagent-tabs"]');
+      expect(tabs?.dataset.horizontal).toBe("true");
+      press("Close Beta");
+      expect(active()).toBe("Gamma");
+      press("Close Gamma");
+      expect(active()).toBe("Alpha");
+      press("Open B");
+      press("Alpha");
+      press("Close Beta");
+      expect(active()).toBe("Alpha");
+      expect(tabTitles()).toEqual(["Alpha"]);
+      expect(close).not.toHaveBeenCalled();
+      press("Close subagent");
+      expect(close).toHaveBeenCalledOnce();
+      press("Close Alpha");
+      expect(container.querySelector('[data-testid="magpie-subagent-panel"]')).toBeNull();
+    } finally {
+      act(() => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("keeps the nested route in a visible flex body, reserves host tabs, switches and closes", () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     const container = document.createElement("div"),
@@ -188,6 +272,13 @@ describe("Magpie subagent side pane", () => {
       expect(container.querySelector('[data-testid="magpie-subagent-switcher"]')).toBeNull();
       expect(motion.handlers.onMoveShouldSetPanResponder?.({}, { dx: 30, dy: 2 })).toBe(true);
       expect(motion.handlers.onMoveShouldSetPanResponder?.({}, { dx: 3, dy: 30 })).toBe(false);
+      expect(motion.handlers.onMoveShouldSetPanResponder?.({}, { dx: -30, dy: 2 })).toBe(true);
+      expect(
+        motion.handlers.onMoveShouldSetPanResponder?.(
+          {},
+          { dx: -30, dy: 2, numberActiveTouches: 2 },
+        ),
+      ).toBe(false);
       press("Maximize thread");
       expect(onMaximize).toHaveBeenCalledOnce();
       press("Close subagent");
@@ -222,7 +313,7 @@ it("orders workflow phases and members using the official projection and dedupli
     "code",
   ]);
 });
-it.each(["backdrop", "gesture"])("closes the native pane through %s", (source) => {
+it.each(["backdrop", "right", "left"])("closes the native pane through %s", (source) => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const container = document.createElement("div"),
     root = createRoot(container);
@@ -241,8 +332,10 @@ it.each(["backdrop", "gesture"])("closes the native pane through %s", (source) =
         />,
       ),
     );
-    if (source === "gesture")
-      act(() => motion.handlers.onPanResponderRelease?.({}, { dx: 120, dy: 2, vx: 0.8 }));
+    if (source !== "backdrop")
+      act(() =>
+        motion.handlers.onPanResponderRelease?.({}, { dx: source === "left" ? -60 : 120, dy: 2 }),
+      );
     else
       act(() =>
         container

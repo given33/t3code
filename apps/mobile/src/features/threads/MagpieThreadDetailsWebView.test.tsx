@@ -1,4 +1,4 @@
-import { act, type ComponentProps, type ReactNode } from "react";
+import { act, type ComponentProps, type ReactNode, type Ref } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { mirrorHarness, testUnifiedMirrorMobile } from "./UnifiedMirrorMobile.test";
@@ -7,6 +7,8 @@ const mocks = vi.hoisted(() => ({
   surface: null as null | Record<string, unknown>,
   mask: null as null | import("react-native").ViewProps,
   inject: vi.fn(),
+  webPanel: vi.fn(async (_visible: boolean) => {}),
+  keyboardHeight: 0,
   open: vi.fn(),
   locale: "en",
   scheme: "light" as "light" | "dark",
@@ -16,14 +18,22 @@ const mocks = vi.hoisted(() => ({
   })),
 }));
 vi.mock("../../native/magpieBridge", () => ({
-  getMagpieOmniBridge: () => ({ prepareWebSurface: mocks.prepare }),
+  getMagpieOmniBridge: () => ({
+    prepareWebSurface: mocks.prepare,
+    setSessionWebPanelVisible: mocks.webPanel,
+  }),
 }));
 vi.mock("../../connection/magpieSession", () => ({
   requireMagpieSessionTransport: () => ({ getHostState: () => mocks.state, isActive: () => true }),
 }));
+vi.mock("react-native-keyboard-controller", () => ({
+  useKeyboardState: (select: (state: { height: number }) => number) =>
+    select({ height: mocks.keyboardHeight }),
+}));
 vi.mock("react-native", () => ({
+  useWindowDimensions: () => ({ width: 402, height: 874, fontScale: 1 }),
   AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
-  Platform: { OS: "ios" },
+  Platform: { OS: "ios", isPad: true },
   ScrollView: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   AccessibilityInfo: {
     isReduceMotionEnabled: async () => true,
@@ -55,14 +65,20 @@ vi.mock("react-native", () => ({
     View: ({
       children,
       style,
+      ref,
       ...props
     }: {
       children?: ReactNode;
       style?: object;
+      ref?: Ref<HTMLDivElement>;
       testID?: string;
     }) => {
       if (props.testID === "magpie-thread-details") mocks.surface = { style, ...props };
-      return <div style={{ ...style, transform: undefined }}>{children}</div>;
+      return (
+        <div ref={ref} style={{ ...style, transform: undefined }}>
+          {children}
+        </div>
+      );
     },
   },
   View: ({
@@ -103,7 +119,7 @@ vi.mock("react-native-webview", async () => ({
   }),
 }));
 vi.mock("react-native-safe-area-context", () => ({
-  useSafeAreaInsets: () => ({ top: 59, bottom: 34 }),
+  useSafeAreaInsets: () => ({ top: 59, bottom: 34, left: 0, right: 0 }),
 }));
 vi.mock("gt-react-native", async (importOriginal) => ({
   ...(await importOriginal<typeof import("gt-react-native")>()),
@@ -119,7 +135,19 @@ vi.mock("../../components/ui/AppSymbol", () => ({
   SymbolView: ({ name }: { name: string }) => (name === "arrow.right" ? <span>→</span> : null),
 }));
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
-  useAppearancePreferences: () => ({ themeAppearance: mocks.scheme }),
+  useAppearancePreferences: () => ({
+    themeAppearance: mocks.scheme,
+    appearance: { baseFontSize: 16 },
+  }),
+}));
+vi.mock("./thread-work-log", () => ({
+  CommandCodeText: ({ command }: { command: string }) => <code>{command}</code>,
+  ThreadDisclosureChevron: () => null,
+  ThreadWorkGroupToggle: ({ summary, onToggle }: { summary: string; onToggle: () => void }) => (
+    <button onClick={onToggle}>{summary}</button>
+  ),
+  WorkLogIcon: () => null,
+  workRowSymbolName: (name: string) => name,
 }));
 vi.mock("./MagpieEmbedContext", () => ({
   useMagpieEmbed: () => ({ ...mocks.state, bottomTabInset: 96, embeddedMode: "magpie-omni" }),
@@ -148,12 +176,14 @@ vi.mock("../../state/presentation", async () => {
     },
   };
 });
-vi.mock("@t3tools/client-runtime/state/peerLinks", () => ({
-  createPeerLinkEnvironmentAtoms: () => ({
-    mirroredCatalog: mirrorHarness.catalog,
-    mirroredThread: mirrorHarness.mirror,
-    threadItem: mirrorHarness.item,
-  }),
+vi.mock(import("@t3tools/client-runtime/state/peerLinks"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  createPeerLinkEnvironmentAtoms: () =>
+    ({
+      mirroredCatalog: mirrorHarness.catalog,
+      mirroredThread: mirrorHarness.mirror,
+      threadItem: mirrorHarness.item,
+    }) as never,
 }));
 vi.mock("../../state/environments", () => ({
   useEnvironments: () => ({
@@ -164,8 +194,14 @@ vi.mock("../../state/environments", () => ({
 vi.mock("../../state/threads", () => ({ startOpeningEnvironmentThread: mirrorHarness.warm }));
 vi.mock("../../state/server", () => ({}));
 vi.mock("../../state/relay", () => ({}));
+vi.mock("../../state/session", () => ({ useEnvironmentScope: () => true }));
 vi.mock("../../state/query", () => ({
-  useEnvironmentQuery: (data: unknown) => ({ data, error: null, isPending: false }),
+  useEnvironmentQuery: (data: unknown) => ({
+    data,
+    successResult: data ? { value: data } : null,
+    error: null,
+    isPending: false,
+  }),
 }));
 vi.mock("../../state/entities", () => ({ useThreadShell: mirrorHarness.shell }));
 vi.mock("../../state/linkedThread", () => ({
@@ -232,13 +268,11 @@ import {
   detailsThemeScript,
   prepareThreadDetailsSurface,
   threadDetailsPath,
+  threadDetailsTriggerId,
 } from "./magpieThreadDetailsWebViewBridge";
 type WebProps = ComponentProps<typeof import("react-native-webview").WebView>;
 const web = () => mocks.web as WebProps;
-async function render(
-  visible = true,
-  extra: Partial<ComponentProps<typeof MagpieThreadDetailsWebView>> = {},
-) {
+async function render(visible = true) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.clearAllMocks();
   mocks.scheme = "light";
@@ -250,12 +284,7 @@ async function render(
   let route = { environmentId: "env", threadId: "thread", visible };
   const draw = () =>
     root.render(
-      <MagpieThreadDetailsWebView
-        {...route}
-        onClose={close}
-        onOpenExternal={mocks.open}
-        {...extra}
-      />,
+      <MagpieThreadDetailsWebView {...route} onClose={close} onOpenExternal={mocks.open} />,
     );
   await act(async () => draw());
   return {
@@ -408,6 +437,28 @@ describe("Magpie thread details WebView", () => {
       });
     }
   });
+  it("measures the native trigger and its pane relative to the unscaled details host", async () => {
+    using screen = await render();
+    const header = document.createElement("header");
+    const button = document.createElement("button");
+    button.id = threadDetailsTriggerId("env", "thread");
+    header.appendChild(button);
+    document.body.appendChild(header);
+    using rootRect = vi.spyOn(document.documentElement, "getBoundingClientRect");
+    try {
+      rootRect.mockReturnValue(new DOMRect(0, 0, 1194, 834));
+      screen.container.getBoundingClientRect = () => new DOMRect(260, 0, 934, 834);
+      header.getBoundingClientRect = () => new DOMRect(280, 0, 610, 103);
+      button.getBoundingClientRect = () => new DOMRect(768, 65, 32, 32);
+      const onLayout = mocks.surface!.onLayout as () => void;
+      onLayout();
+      expect(mocks.inject).toHaveBeenLastCalledWith(
+        'window.__MAGPIE_WEB_DETAILS__?.setPlacement({"width":934,"pad":true,"panelWidth":358,"left":20,"right":304,"anchor":524});true;',
+      );
+    } finally {
+      header.remove();
+    }
+  });
   it("retains the same web document when hidden and changes thread routes without another native surface", async () => {
     using screen = await render();
     const mounted = screen.container.querySelector("[data-webview]");
@@ -451,7 +502,7 @@ describe("Magpie thread details WebView", () => {
     expect(web().source).toEqual(initialSource);
     expect(mocks.prepare).toHaveBeenCalledOnce();
     expect(mocks.inject).toHaveBeenLastCalledWith(
-      'window.__MAGPIE_WEB_DETAILS__?.refreshVisible("/env/second%3Achild",[]);true;',
+      'window.__MAGPIE_WEB_DETAILS__?.refreshVisible("/env/second%3Achild");true;',
     );
     mocks.state = { ...mocks.state, generation: 5 };
     await act(async () => screen.rerender());
@@ -460,6 +511,39 @@ describe("Magpie thread details WebView", () => {
     mocks.state = { ...mocks.state, hostId: "other" };
     await act(async () => screen.rerender());
     expect(mocks.prepare).toHaveBeenCalledTimes(3);
+  });
+  it("discards failed prewarms and recovers a stalled switch only once on the current route", async () => {
+    vi.useFakeTimers();
+    try {
+      using screen = await render(false);
+      act(() => web().onContentProcessDidTerminate?.({} as never));
+      await act(async () => screen.rerender({ threadId: "new", visible: true }));
+      expect(mocks.prepare).toHaveBeenLastCalledWith(
+        expect.objectContaining({ routePath: "/env/new" }),
+      );
+      expect(screen.container.querySelector("[data-webview]")).not.toBeNull();
+      await act(async () => screen.rerender({ threadId: "current" }));
+      act(() =>
+        web().onMessage?.({
+          nativeEvent: {
+            data: '{"type":"viewState","mode":"details","route":"/env/new","ready":true}',
+          },
+        } as never),
+      );
+      await act(async () => vi.advanceTimersByTimeAsync(5000));
+      expect(mocks.prepare).toHaveBeenLastCalledWith(
+        expect.objectContaining({ routePath: "/env/current" }),
+      );
+      await act(async () => vi.advanceTimersByTimeAsync(20000));
+      expect(mocks.prepare).toHaveBeenCalledTimes(3);
+      expect(screen.container.querySelector('[aria-label="Retry"]')).not.toBeNull();
+      await act(async () => screen.rerender({ visible: false }));
+      await act(async () => screen.rerender({ visible: true }));
+      expect(mocks.prepare).toHaveBeenCalledTimes(4);
+      expect(screen.container.querySelector("[data-webview]")).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
   it("only times out while visible and cancels the deadline when ready or hidden", async () => {
     vi.useFakeTimers();
@@ -749,6 +833,55 @@ describe("Magpie thread details WebView", () => {
     expect(page.messages.at(-1)?.mode).toBe("details");
     expect(getComputedStyle(card).pointerEvents).toBe("auto");
   });
+  it("corrects a panel-relative card against the visible viewport across resizes and reopening", async () => {
+    const viewport = new EventTarget();
+    vi.stubGlobal("visualViewport", viewport);
+    using _globals = { [Symbol.dispose]: () => vi.unstubAllGlobals() };
+    using page = coordinator();
+    await page.flush();
+    const card = document.querySelector<HTMLElement>("[data-thread-details-card]")!;
+    const style = document.documentElement.style;
+    using pageWidth = vi.spyOn(document.documentElement, "clientWidth", "get");
+    card.getBoundingClientRect = () => {
+      const width = Math.min(
+        296,
+        Number.parseFloat(style.getPropertyValue("--magpie-details-limit")),
+      );
+      const shift = Number.parseFloat(style.getPropertyValue("--magpie-details-shift")) || 0;
+      return new DOMRect(296 - 12 - width + shift, 6, width, 340);
+    };
+    const place = async (width: number, anchor: number, left = 0, right = 0) => {
+      pageWidth.mockReturnValue(width);
+      Object.assign(viewport, { width, offsetLeft: 0 });
+      page.run(
+        `window.__MAGPIE_WEB_DETAILS__.setPlacement(${JSON.stringify({ width, anchor, left, right })})`,
+      );
+      await page.flush();
+      return card.getBoundingClientRect();
+    };
+    expect((await place(402, 296)).right).toBe(390);
+    pageWidth.mockReturnValue(320);
+    window.dispatchEvent(new Event("resize"));
+    await page.flush();
+    expect(card.getBoundingClientRect().right).toBe(308);
+    expect((await place(320, 214)).left).toBe(12);
+    expect((await place(874, 768, 62, 62)).right).toBe(800);
+    expect((await place(834, 490, 210, 60)).left).toBe(342);
+    const narrow = await place(285, 179, 10, 15);
+    expect([narrow.left, narrow.right]).toEqual([22, 258]);
+    await place(402, 296);
+    Object.assign(viewport, { width: 280, offsetLeft: 36 });
+    viewport.dispatchEvent(new Event("resize"));
+    await page.flush();
+    const resized = card.getBoundingClientRect();
+    expect([resized.left, resized.right]).toEqual([48, 304]);
+    page.run("window.__MAGPIE_WEB_DETAILS__.pause()");
+    await place(402, 296);
+    expect(card.getBoundingClientRect().left).toBe(48);
+    page.run('window.__MAGPIE_WEB_DETAILS__.resume("/env/thread")');
+    await page.flush();
+    expect(card.getBoundingClientRect().left).toBe(94);
+  });
   it("layers Base UI overlays above details and hides duplicate chat only on the original route", async () => {
     using page = coordinator();
     await page.flush();
@@ -852,7 +985,7 @@ describe("Magpie thread details WebView", () => {
     expect(script).toContain("MutationObserver");
     expect(script).toContain("backToDetails");
     expect(script).not.toContain("pushState");
-    expect(script).toContain("openSubagent");
+    expect(script).not.toContain("openSubagent");
   });
 });
 
@@ -947,11 +1080,10 @@ it("dismisses blank space once and lets an open submenu close without dismissing
   document.body.removeEventListener("click", underlay);
 });
 
-it("intercepts a known local subagent row before web opens its sheet, leaving actions and remote rows alone", async () => {
+it("lets Web handle local subagents, actions and remote rows", async () => {
   using page = coordinator();
   await page.flush();
   await page.flush();
-  page.run('window.__MAGPIE_WEB_DETAILS__.refreshVisible("/env/thread",["child"])');
   const row = document.createElement("div");
   const trigger = document.createElement("button");
   const label = document.createElement("span");
@@ -968,15 +1100,11 @@ it("intercepts a known local subagent row before web opens its sheet, leaving ac
   expect(openWeb).toHaveBeenCalledTimes(2);
   delete trigger.dataset.subagentAction;
   label.click();
-  expect(openWeb).toHaveBeenCalledTimes(2);
-  expect(page.messages.at(-1)).toMatchObject({
-    type: "openSubagent",
-    environmentId: "env",
-    threadId: "child",
-  });
+  expect(openWeb).toHaveBeenCalledTimes(3);
+  expect(page.messages.at(-1)).toMatchObject({ type: "viewState", mode: "details" });
 });
 
-it("hands off only same-environment thread links and restores the retained route on reopen", async () => {
+it("leaves thread links to Web and returns from open-in-main to the retained details route", async () => {
   const { pushState, replaceState } = history;
   using page = coordinator();
   await page.flush();
@@ -999,29 +1127,18 @@ it("hands off only same-environment thread links and restores the retained route
     });
     link.addEventListener("click", follow);
     link.click();
-    if (value === "/env/child-c" || value.startsWith("thread:")) {
-      expect(follow).not.toHaveBeenCalled();
-      expect(page.messages.at(-1)).toMatchObject({
-        type: "openSubagent",
-        environmentId: "env",
-        threadId: value === "/env/child-c" ? "child-c" : "delegated-task:task-a",
-      });
-      page.run('window.__MAGPIE_WEB_DETAILS__.refreshVisible("/env/thread")');
-      await page.flush();
-    } else {
-      expect(follow).toHaveBeenCalledOnce();
-      expect(page.messages.at(-1)).toMatchObject({ type: "viewState", mode: "details" });
-    }
+    expect(follow).toHaveBeenCalledOnce();
+    expect(page.messages.at(-1)).toMatchObject({ type: "viewState", mode: "details" });
     expect(location.pathname).toBe("/env/thread");
     link.remove();
   }
   history.pushState(null, "", "/env/thread%3Adelegated-task%3Aworkflow");
   window.dispatchEvent(new PopStateEvent("popstate"));
   await page.flush();
-  expect(page.messages.at(-1)).toMatchObject({
-    type: "openSubagent",
-    threadId: "thread:delegated-task:workflow",
-  });
+  expect(page.messages.at(-1)).toMatchObject({ type: "viewState", mode: "feature" });
+  expect(location.pathname).toBe("/env/thread%3Adelegated-task%3Aworkflow");
+  page.run("window.__MAGPIE_WEB_DETAILS__.backToDetails()");
+  await page.flush();
   expect(location.pathname).toBe("/env/thread");
   const wake = vi.fn();
   window.addEventListener("focus", wake, { once: true });
@@ -1068,8 +1185,7 @@ it.each(["/cloud/thread%3Aimport%3Aab", "/linked/env/cloud/thread%3Aimport%3Aab"
 );
 
 it("closes only visible details for the originating handoff, including dialog mode", async () => {
-  const onOpenSubagent = vi.fn();
-  using screen = await render(true, { onOpenSubagent });
+  using screen = await render();
   const send = (message: object) =>
     act(() =>
       web().onMessage?.({
@@ -1084,44 +1200,68 @@ it("closes only visible details for the originating handoff, including dialog mo
   screen.rerender({ visible: false });
   send({ type: "handoff", route: "/env/thread" });
   expect(screen.close).toHaveBeenCalledOnce();
-  expect(onOpenSubagent).not.toHaveBeenCalled();
 });
 
-it("closes the Web child sheet and hands off its scoped active surface once", async () => {
+it("exposes the Web workspace and its detached iPad controls until the inline panel collapses", async () => {
   using page = coordinator();
   await page.flush();
   await page.flush();
-  const key = "t3code:right-panel-state:v2";
-  localStorage.setItem(
-    key,
-    JSON.stringify({
-      state: {
-        byThreadKey: { "env:thread": { activeSurfaceId: "thread:delegate:child", isOpen: true } },
-      },
-    }),
-  );
-  try {
-    const panel = document.createElement("div");
-    panel.setAttribute("data-right-panel-sheet", "");
-    panel.addEventListener("keydown", (event) => {
-      if (event.key === "Escape") panel.remove();
-    });
-    document.body.appendChild(panel);
-    await page.flush();
-    expect(panel.isConnected).toBe(false);
-    expect(page.messages.at(-1)).toMatchObject({
-      type: "openSubagent",
-      environmentId: "env",
-      threadId: "delegate:child",
-      route: "/env/thread",
-    });
-  } finally {
-    localStorage.removeItem(key);
-  }
+  const card = document.querySelector("[data-thread-details-card]")!;
+  card.innerHTML = '<div data-subagent-panel-row="child"><button>Open</button></div>';
+  const panel = document.createElement("aside");
+  panel.dataset.previewPanelMode = "inline";
+  panel.dataset.workspaceFocusKey = "panel:env:thread:child";
+  panel.dataset.workspaceUnavailable = "true";
+  panel.innerHTML =
+    "<div data-right-panel-tabbar></div><div data-right-panel-surface-content></div>";
+  document.body.appendChild(panel);
+  const toggle = document.createElement("button");
+  toggle.dataset.rightPanelToggle = "";
+  toggle.onclick = () => (panel.dataset.workspaceUnavailable = "true");
+  document.body.appendChild(toggle);
+  card.querySelector("button")!.onclick = () => delete panel.dataset.workspaceUnavailable;
+  await page.flush();
+  expect(page.messages.at(-1)?.mode).toBe("details");
+  card.querySelector("button")!.click();
+  await page.flush();
+  expect(page.messages.at(-1)).toMatchObject({ mode: "panel", ready: true });
+  expect(getComputedStyle(toggle).visibility).toBe("visible");
+  expect(getComputedStyle(panel.firstElementChild!).pointerEvents).toBe("auto");
+  panel.dataset.workspaceFocusKey = "panel:env:diff";
+  await page.flush();
+  expect(page.messages.at(-1)?.mode).toBe("panel");
+  toggle.click();
+  await page.flush();
+  expect(page.messages.at(-1)?.mode).toBe("details");
+  expect(getComputedStyle(document.body).visibility).toBe("hidden");
 });
-it("forwards a visible scoped child and rejects obsolete or hidden messages", async () => {
-  const onOpenSubagent = vi.fn();
-  using screen = await render(true, { onOpenSubagent });
+
+it("preserves the Web child sheet until Web closes it and restores a dismissed card", async () => {
+  using page = coordinator();
+  await page.flush();
+  await page.flush();
+  document.querySelector('[data-slot="popover-positioner"]')!.remove();
+  const sheet = document.createElement("div");
+  sheet.dataset.slot = "sheet-popup";
+  sheet.setAttribute("role", "dialog");
+  sheet.innerHTML = `<div data-preview-panel-mode="sheet"><div data-right-panel-tabbar><button>Close</button></div><div data-side-chat-pane="delegate:child"></div></div>`;
+  const escape = vi.fn();
+  sheet.addEventListener("keydown", escape);
+  sheet.querySelector("button")!.onclick = () => sheet.setAttribute("data-closed", "");
+  document.body.appendChild(sheet);
+  await page.flush();
+  expect(escape).not.toHaveBeenCalled();
+  expect(page.messages.at(-1)).toMatchObject({ mode: "panel", ready: true });
+  expect(getComputedStyle(sheet).position).not.toBe("fixed");
+  expect(page.click).toHaveBeenCalledOnce();
+  sheet.querySelector("button")!.click();
+  await page.flush();
+  await page.flush();
+  expect(page.click).toHaveBeenCalledTimes(2);
+  expect(page.messages.at(-1)).toMatchObject({ mode: "details", ready: true });
+});
+it("keeps Web in charge of panel chrome and ignores obsolete child messages", async () => {
+  using screen = await render();
   expect(screen.container.textContent).toBe("Loading");
   act(() =>
     web().onMessage?.({
@@ -1152,7 +1292,15 @@ it("forwards a visible scoped child and rejects obsolete or hidden messages", as
       } as never),
     );
   }
-  expect(onOpenSubagent).toHaveBeenCalledExactlyOnceWith("child");
+  act(() =>
+    web().onMessage?.({
+      nativeEvent: { data: '{"type":"viewState","mode":"panel","ready":true}' },
+    } as never),
+  );
+  expect(mocks.surface?.style).toMatchObject({ top: 0, paddingTop: 59, paddingBottom: 96 });
+  expect(web().scrollEnabled).toBe(true);
+  expect(screen.container.querySelector("button")).toBeNull();
+  expect(screen.close).not.toHaveBeenCalled();
   screen.rerender({ visible: false });
   act(() =>
     web().onMessage?.({
@@ -1160,7 +1308,66 @@ it("forwards a visible scoped child and rejects obsolete or hidden messages", as
     } as never),
   );
   expect(screen.close).not.toHaveBeenCalled();
-  expect(onOpenSubagent).toHaveBeenCalledTimes(1);
+});
+
+it("fits the Web side chat above the iOS keyboard without adding the tab inset twice", async () => {
+  using screen = await render();
+  const show = (mode: string) =>
+    act(() =>
+      web().onMessage?.({
+        nativeEvent: { data: JSON.stringify({ type: "viewState", mode, ready: true }) },
+      } as never),
+    );
+  try {
+    mocks.keyboardHeight = 380;
+    show("panel");
+    expect(mocks.surface?.style).toMatchObject({ paddingBottom: 380, backgroundColor: "#FFFFFF" });
+    expect(mocks.surface?.pointerEvents).toBe("auto");
+    expect(mocks.surface?.accessibilityViewIsModal).toBe(true);
+    show("details");
+    expect(mocks.surface?.style).toMatchObject({
+      paddingBottom: 96,
+      backgroundColor: "transparent",
+    });
+    mocks.keyboardHeight = 0;
+    mocks.scheme = "dark";
+    show("panel");
+    expect(mocks.surface?.style).toMatchObject({ paddingBottom: 96, backgroundColor: "#0A0A0A" });
+    expect(screen.close).not.toHaveBeenCalled();
+  } finally {
+    mocks.keyboardHeight = 0;
+  }
+});
+
+it("returns the native sidebar control on panel exit, failure and unmount", async () => {
+  {
+    using screen = await render();
+    const show = (mode: string) =>
+      act(() =>
+        web().onMessage?.({
+          nativeEvent: { data: JSON.stringify({ type: "viewState", mode, ready: true }) },
+        } as never),
+      );
+    show("details");
+    expect(mocks.webPanel).not.toHaveBeenCalled();
+    show("panel");
+    show("details");
+    show("panel");
+    act(() => web().onContentProcessDidTerminate?.({} as never));
+    expect(mocks.webPanel.mock.calls).toEqual([[true], [false], [true], [false]]);
+    expect(screen.close).not.toHaveBeenCalled();
+  }
+  {
+    using screen = await render();
+    act(() =>
+      web().onMessage?.({
+        nativeEvent: { data: '{"type":"viewState","mode":"panel","ready":true}' },
+      } as never),
+    );
+    expect(screen.close).not.toHaveBeenCalled();
+    expect(mocks.webPanel).toHaveBeenLastCalledWith(true);
+  }
+  expect(mocks.webPanel).toHaveBeenLastCalledWith(false);
 });
 
 it("keeps old web content covered until the new route is ready", async () => {

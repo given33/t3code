@@ -17,7 +17,6 @@ import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
-import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -79,7 +78,7 @@ const make = Effect.gen(function* () {
   const events = yield* OrchestrationEventStore.OrchestrationEventStore;
   const environment = yield* ServerEnvironment.ServerEnvironment;
   const links = yield* PeerLinks.PeerLinks;
-  const http = yield* HttpClient.HttpClient;
+  const http = links.withPeerTransport(yield* HttpClient.HttpClient);
   const sql = yield* SqlClient.SqlClient;
   const wake = yield* Queue.dropping<void>(1);
   const flushing = yield* Semaphore.make(1);
@@ -135,9 +134,7 @@ const make = Effect.gen(function* () {
         HttpClientRequest.setHeaders({ authorization: `Bearer ${resolved.token}` }),
         HttpClientRequest.bodyJsonUnsafe({ records: batch.map((entry) => entry.record) }),
       );
-      const response = yield* http
-        .execute(request)
-        .pipe(Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }));
+      const response = yield* http.execute(request);
       if (response.status !== 200) return null;
       const result = yield* response.json.pipe(Effect.flatMap(decodeAck));
       const expiry = Option.flatMap(

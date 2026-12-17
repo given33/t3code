@@ -1,14 +1,24 @@
 import { useMagpiePanelMotion } from "./magpiePanelMotion";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Animated, Pressable, View, type GestureResponderEvent } from "react-native";
+import {
+  Animated,
+  Platform,
+  Pressable,
+  View,
+  type GestureResponderEvent,
+  type ViewInstance,
+} from "react-native";
+import { useKeyboardState } from "react-native-keyboard-controller";
 import { WebView } from "react-native-webview";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useGT, useLocale } from "gt-react-native";
-import type { OrchestrationV2Subagent } from "@t3tools/contracts";
 import { AppText as Text } from "../../components/ui/AppText";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { SymbolView } from "../../components/ui/AppSymbol";
+import { magpieSubagentPaneGeometry } from "../../lib/layout";
 import { MAGPIE_THREAD_HEADER_HEIGHT } from "../../lib/layoutMetrics";
+import { useStableCallback } from "../../lib/useStableCallback";
+import { getMagpieOmniBridge } from "../../native/magpieBridge";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { useMagpieEmbed } from "./MagpieEmbedContext";
 import { useMagpieCanvasColor } from "./magpieTheme";
@@ -20,15 +30,14 @@ import {
   type DetailsViewMode,
   prepareThreadDetailsSurface,
   threadDetailsPath,
+  threadDetailsTriggerId,
 } from "./magpieThreadDetailsWebViewBridge";
 
 type DetailsProps = {
   readonly visible: boolean;
   readonly environmentId: string;
   readonly threadId: string;
-  readonly subagents?: readonly OrchestrationV2Subagent[] | undefined;
   readonly onClose: () => void;
-  readonly onOpenSubagent?: ((threadId: string) => void) | undefined;
   readonly onOpenExternal?: ((url: string) => void) | undefined;
 };
 
@@ -73,17 +82,41 @@ function DetailsLoadingMask({ onClose }: Pick<DetailsProps, "onClose">) {
 }
 
 export function MagpieThreadDetailsWebView(props: DetailsProps) {
-  const [revision, setRevision] = useState(0);
   const embed = useMagpieEmbed();
+  return <DetailsSession key={`${embed.hostId}:${embed.generation}`} {...props} />;
+}
+
+function DetailsSession(props: DetailsProps) {
+  const [revision, setRevision] = useState(0);
+  const [failure, setFailure] = useState<{ route: string | null } | null>(null);
+  const route = props.visible ? threadDetailsPath(props.environmentId, props.threadId) : null;
+  const fail = useStableCallback(() => setFailure({ route }));
+  const retry = useCallback(() => {
+    setFailure(null);
+    setRevision((value) => value + 1);
+  }, []);
+  if (failure && route !== failure.route) {
+    if (route === null) setFailure({ route: null });
+    else retry();
+  }
+  if (failure && route === null) return null;
   return (
     <ThreadDetailsSurface
-      key={`${embed.hostId}:${embed.generation}:${revision}`}
+      key={revision}
       {...props}
-      onRetry={() => setRevision((value) => value + 1)}
+      error={failure !== null}
+      onFailure={fail}
+      onRetry={retry}
     />
   );
 }
-function ThreadDetailsSurface(props: DetailsProps & { readonly onRetry: () => void }) {
+function ThreadDetailsSurface(
+  props: DetailsProps & {
+    readonly error: boolean;
+    readonly onFailure: () => void;
+    readonly onRetry: () => void;
+  },
+) {
   const gt = useGT();
   const locale = useLocale();
   const insets = useSafeAreaInsets();
@@ -91,6 +124,7 @@ function ThreadDetailsSurface(props: DetailsProps & { readonly onRetry: () => vo
   const canvas = useMagpieCanvasColor();
   const { themeAppearance } = useAppearancePreferences();
   const motion = useMagpiePanelMotion(props.visible, -12);
+  const surface = useRef<ViewInstance>(null);
   const web = useRef<WebView<object>>(null);
   const ready = useRef<string | null>(null);
   const loadingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -100,42 +134,86 @@ function ThreadDetailsSurface(props: DetailsProps & { readonly onRetry: () => vo
   }, []);
   const [url, setUrl] = useState<string | null>(null);
   const [readyRoute, setReadyRoute] = useState<string | null>(null);
-  const [error, setError] = useState(false);
+  const { error, onRetry, onFailure } = props;
   const [mode, setMode] = useState<DetailsViewMode>("details");
   const { environmentId, threadId, visible } = props;
+  const [initialRoute] = useState(() => ({ environmentId, threadId }));
   const routePath = threadDetailsPath(environmentId, threadId);
-  const childIds = JSON.stringify(
-    props.subagents?.flatMap((agent) => (agent.childThreadId ? [agent.childThreadId] : [])) ?? [],
-  );
+  const initialPath = threadDetailsPath(initialRoute.environmentId, initialRoute.threadId);
   if (readyRoute && readyRoute !== routePath) setReadyRoute(null);
   const loading = readyRoute !== routePath;
   const hidden = !motion.presented;
-  const fullPage = !loading && (mode === "sheet" || mode === "feature");
+  const fullPage = !loading && (mode === "sheet" || mode === "panel" || mode === "feature");
+  const ownsPage = visible && fullPage && !error;
+  const keyboardHeight = useKeyboardState((state) => state.height);
+  const syncPlacement = useCallback(() => {
+    if (!visible || !web.current) return;
+    const page = surface.current?.parentElement?.getBoundingClientRect();
+    const document = surface.current?.ownerDocument;
+    if (!document || !page || page.width <= 0) return;
+    const button = document.getElementById(threadDetailsTriggerId(environmentId, threadId));
+    const trigger = button?.getBoundingClientRect();
+    const header = button?.parentElement?.getBoundingClientRect();
+    const root = document.documentElement.getBoundingClientRect();
+    const left = Math.max(page.left, root.left + insets.left, header?.left ?? page.left);
+    const right = Math.min(page.right, root.right - insets.right, header?.right ?? page.right);
+    const panel =
+      Platform.OS === "ios" && Platform.isPad
+        ? magpieSubagentPaneGeometry(root.width || page.width, page.width)
+        : null;
+    const placement = {
+      width: page.width,
+      pad: panel ? true : undefined,
+      panelWidth: panel?.split ? panel.width : undefined,
+      left: right > left ? left - page.left : insets.left,
+      right: right > left ? page.right - right : insets.right,
+      anchor: trigger?.width ? trigger.left + trigger.width / 2 - page.left : undefined,
+    };
+    web.current.injectJavaScript(
+      `window.__MAGPIE_WEB_DETAILS__?.setPlacement(${JSON.stringify(placement)});true;`,
+    );
+  }, [visible, environmentId, threadId, insets.left, insets.right]);
   const syncVisibility = useCallback(() => {
     if (ready.current !== routePath) ready.current = null;
     if (visible) {
+      syncPlacement();
       web.current?.injectJavaScript(
-        `window.__MAGPIE_WEB_DETAILS__?.refreshVisible(${JSON.stringify(routePath)},${childIds});true;`,
+        `window.__MAGPIE_WEB_DETAILS__?.refreshVisible(${JSON.stringify(routePath)});true;`,
       );
     } else if (hidden) {
       web.current?.injectJavaScript("window.__MAGPIE_WEB_DETAILS__?.pause();true;");
     }
-  }, [routePath, childIds, hidden, visible]);
+  }, [routePath, hidden, visible, syncPlacement]);
+  const fail = () => {
+    clearLoadingTimer();
+    onFailure();
+  };
   const startLoadingTimer = useCallback(() => {
     clearLoadingTimer();
     if (visible && ready.current !== routePath && !error) {
-      loadingTimer.current = setTimeout(() => {
-        loadingTimer.current = null;
-        setError(true);
-      }, 20000);
+      const switched = routePath !== initialPath;
+      loadingTimer.current = setTimeout(
+        () => {
+          loadingTimer.current = null;
+          if (switched) onRetry();
+          else onFailure();
+        },
+        switched ? 5000 : 20000,
+      );
     }
-  }, [clearLoadingTimer, visible, error, routePath]);
+  }, [clearLoadingTimer, visible, error, routePath, initialPath, onRetry, onFailure]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Only a visible native surface owns a readiness deadline; background prewarming must not time out.
   useEffect(() => {
+    if (ownsPage) {
+      const bridge = getMagpieOmniBridge();
+      void bridge?.setSessionWebPanelVisible?.(true);
+      return () => {
+        void bridge?.setSessionWebPanelVisible?.(false);
+      };
+    }
     startLoadingTimer();
     return clearLoadingTimer;
-  }, [startLoadingTimer, clearLoadingTimer]);
-  const [initialRoute] = useState(() => ({ environmentId, threadId }));
+  }, [ownsPage, startLoadingTimer, clearLoadingTimer]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Acquires a native generation-scoped surface and ignores its response after unmount.
   useEffect(() => {
     let active = true;
@@ -145,7 +223,7 @@ function ThreadDetailsSurface(props: DetailsProps & { readonly onRetry: () => vo
       },
       () => {
         if (active) {
-          setError(true);
+          onFailure();
         }
       },
     );
@@ -153,7 +231,7 @@ function ThreadDetailsSurface(props: DetailsProps & { readonly onRetry: () => vo
       active = false;
       if (loadingTimer.current !== null) clearTimeout(loadingTimer.current);
     };
-  }, [initialRoute]);
+  }, [initialRoute, onFailure]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keeps the loaded web document theme synchronized with native appearance.
   useEffect(() => {
     web.current?.injectJavaScript(detailsThemeScript(themeAppearance, locale));
@@ -162,13 +240,10 @@ function ThreadDetailsSurface(props: DetailsProps & { readonly onRetry: () => vo
   useEffect(() => {
     syncVisibility();
   }, [syncVisibility]);
-  const fail = () => {
-    clearLoadingTimer();
-    setError(true);
-  };
-  const retry = props.onRetry;
   return (
     <Animated.View
+      ref={surface}
+      onLayout={syncPlacement}
       testID="magpie-thread-details"
       accessibilityViewIsModal={visible}
       pointerEvents={visible ? "auto" : "none"}
@@ -183,10 +258,14 @@ function ThreadDetailsSurface(props: DetailsProps & { readonly onRetry: () => vo
         left: 0,
         right: 0,
         bottom: 0,
-        paddingBottom: Math.max(insets.bottom, embed.bottomTabInset),
+        paddingBottom: Math.max(
+          insets.bottom,
+          embed.bottomTabInset,
+          ownsPage && mode === "panel" && Platform.OS === "ios" ? keyboardHeight : 0,
+        ),
         zIndex: motion.presented ? 25 : -1,
         paddingTop: fullPage ? insets.top : 0,
-        backgroundColor: "transparent",
+        backgroundColor: mode === "panel" && fullPage ? canvas : "transparent",
       }}
     >
       {!loading && mode === "feature" ? (
@@ -224,15 +303,17 @@ function ThreadDetailsSurface(props: DetailsProps & { readonly onRetry: () => vo
             containerStyle={{ backgroundColor: "transparent", opacity: loading ? 0 : 1 }}
             // Let our predicate inspect every scheme; the library otherwise opens rejected origins through Linking before invoking it.
             originWhitelist={["*"]}
+            automaticallyAdjustContentInsets={false}
+            contentInsetAdjustmentBehavior="never"
+            bounces={false}
+            allowsBackForwardNavigationGestures={false}
+            scrollEnabled={mode !== "details"}
             sharedCookiesEnabled={false}
             thirdPartyCookiesEnabled={false}
             javaScriptCanOpenWindowsAutomatically={false}
             setSupportMultipleWindows={false}
             injectedJavaScriptBeforeContentLoaded={
-              detailsThemeScript(themeAppearance, locale) +
-              detailsCoordinatorScript(
-                threadDetailsPath(initialRoute.environmentId, initialRoute.threadId),
-              )
+              detailsThemeScript(themeAppearance, locale) + detailsCoordinatorScript(initialPath)
             }
             onShouldStartLoadWithRequest={(request) => {
               if (allowsDetailsNavigation(request.url, url)) return true;
@@ -246,18 +327,6 @@ function ThreadDetailsSurface(props: DetailsProps & { readonly onRetry: () => vo
                   if (visible && state.route === routePath) {
                     clearLoadingTimer();
                     props.onClose();
-                  }
-                  return;
-                }
-                if (state.type === "openSubagent") {
-                  if (
-                    visible &&
-                    !loading &&
-                    state.environmentId === environmentId &&
-                    state.threadId !== threadId &&
-                    (!state.route || state.route === routePath)
-                  ) {
-                    props.onOpenSubagent?.(state.threadId);
                   }
                   return;
                 }
@@ -310,7 +379,7 @@ function ThreadDetailsSurface(props: DetailsProps & { readonly onRetry: () => vo
               >
                 <Text>{gt`无法加载会话详情，请重试`}</Text>
                 <View className="flex-row gap-4">
-                  <Pressable accessibilityLabel={gt`Retry`} onPress={retry}>
+                  <Pressable accessibilityLabel={gt`Retry`} onPress={onRetry}>
                     <Text>{gt`Retry`}</Text>
                   </Pressable>
                   <Pressable accessibilityLabel={gt`Close thread details`} onPress={props.onClose}>

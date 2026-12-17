@@ -33,6 +33,16 @@ const NativeControls = requireNativeModule<{
     identifier: string,
   ): Promise<void>;
   updateFile(identifier: string, index: number, uri: string | null): Promise<void>;
+  updateRemoteImage?(
+    identifier: string,
+    index: number,
+    uri: string | null,
+    message: string | null,
+  ): Promise<void>;
+  addListener(
+    event: "filePreviewRetry",
+    listener: (event: { identifier: string; index: number }) => void,
+  ): { remove(): void };
   dismissFile(identifier: string): Promise<void>;
   isFilePreviewFinished(identifier: string): boolean;
 }>("T3NativeControls");
@@ -47,6 +57,10 @@ function NativeFilePreview(props: FilePreviewViewerProps) {
   const [presented] = useState(props.source);
   const delivered = useRef<(string | null | undefined)[]>([]);
   const onRequestClose = useEffectEvent(props.onRequestClose);
+  const retry = useEffectEvent((index: number) => {
+    delivered.current[index] = undefined;
+    props.onRetryImage?.(index);
+  });
   const onPresent = useEffectEvent((isFinished: () => boolean) => props.onPresent?.(isFinished));
   const onOpenError = useEffectEvent((error: unknown) => {
     if (props.onOpenError) props.onOpenError(error);
@@ -57,13 +71,26 @@ function NativeFilePreview(props: FilePreviewViewerProps) {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- presents the native file preview and dismisses it on cleanup
   useEffect(() => {
     let canceled = false;
+    const subscription =
+      presented.kind === "image" && NativeControls.updateRemoteImage
+        ? NativeControls.addListener("filePreviewRetry", (event) => {
+            if (
+              !canceled &&
+              event.identifier === identifier &&
+              presented.images[event.index]?.remote
+            )
+              retry(event.index);
+          })
+        : null;
     let presentation: Promise<void>;
     // Images hand over before every URL resolves; other files must download first so Quick Look can refuse them.
     if (presented.kind === "image") {
       const { images, selectedIndex } = presented;
-      delivered.current = images.map((image) => image.uri);
+      delivered.current = images.map((image) =>
+        image.remote && NativeControls.updateRemoteImage ? undefined : image.uri,
+      );
       presentation = NativeControls.presentFiles(
-        images.map((image) => image.uri ?? null),
+        delivered.current.map((uri) => uri ?? null),
         images.map(
           (image) => image.name ?? m(msg({ context: "noun, preview window title" })`Preview`),
         ),
@@ -90,6 +117,7 @@ function NativeFilePreview(props: FilePreviewViewerProps) {
       });
     return () => {
       canceled = true;
+      subscription?.remove();
       void NativeControls.dismissFile(identifier).catch(() => undefined);
     };
   }, [presented, identifier]);
@@ -101,7 +129,11 @@ function NativeFilePreview(props: FilePreviewViewerProps) {
       const uri = nativeUri(image);
       if (uri === undefined || delivered.current[index] === uri) return;
       delivered.current[index] = uri;
-      void NativeControls.updateFile(identifier, index, uri).catch(() => undefined);
+      const update =
+        image.remote && NativeControls.updateRemoteImage
+          ? NativeControls.updateRemoteImage(identifier, index, uri, image.failureMessage ?? null)
+          : NativeControls.updateFile(identifier, index, uri);
+      void update.catch(onOpenError);
     });
   }, [images, identifier]);
 

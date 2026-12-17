@@ -33,6 +33,13 @@ it("keeps resumable work and unresolved prompts while bounding each tool output"
             { id: "step:3", text: "Test", status: "pending" },
           ],
         },
+        {
+          ...command,
+          id: TurnItemId.make("item:9"),
+          type: "reasoning",
+          text: "Reviewing results",
+          streaming: false,
+        },
       ],
     },
     9,
@@ -41,6 +48,7 @@ it("keeps resumable work and unresolved prompts while bounding each tool output"
   expect(record.turnItems[6]).toMatchObject({ truncated: true, exitCode: 1, status: "failed" });
   expect(record.turnItems[6]?.output?.length).toBeLessThanOrEqual(65536);
   expect(record.turnItems[6]?.output).toMatch(/failure$/);
+  expect(record.turnItems[8]).toMatchObject({ type: "reasoning", output: "Reviewing results" });
   expect(record.executionState).toMatchObject({
     activeCommandSummary: "build",
     activeCommandStatus: "unknown",

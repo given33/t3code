@@ -8,7 +8,11 @@ import {
 } from "./workspace/MagpieWorkspaceDrawerScope";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { useMagpieEmbed } from "../threads/MagpieEmbedContext";
-import { magpieDrawerGeometry, magpieDrawerSwipe } from "../../lib/layout";
+import { getMagpieOmniBridge } from "../../native/magpieBridge";
+import {
+  MagpieThreadSwipeContext,
+  type MagpieThreadSwipeTarget,
+} from "../threads/magpieSubagentSwipe";
 import { useGT } from "gt-react-native";
 import { AndroidHomeFabLayout } from "../home/AndroidHomeFab";
 import {
@@ -17,7 +21,11 @@ import {
   WorkspaceVisibleRouteContext,
 } from "./workspace-presentation-context";
 import { useAndroidFloatingTabs } from "../settings/appearance/AppearancePreferencesProvider";
-import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area-context";
+import {
+  SafeAreaFrameContext,
+  SafeAreaInsetsContext,
+  useSafeAreaInsets,
+} from "react-native-safe-area-context";
 import {
   AdaptiveWorkspaceContext,
   WorkspacePaneStateContext,
@@ -33,6 +41,7 @@ import {
   CommonActions,
   NavigationContext,
   NavigationRouteContext,
+  useFocusEffect,
   useNavigation,
 } from "@react-navigation/native";
 import {
@@ -76,6 +85,9 @@ import {
   deriveWorkspacePaneLayout,
   isPrimarySidebarPinned,
   isWorkspaceListPath,
+  magpieDrawerGeometry,
+  magpieDrawerSwipe,
+  magpiePadSidebarGeometry,
   nativeInspectorColumnWidth,
 } from "../../lib/layout";
 import type { ThreadListFilters } from "../../persistence/mobile-preferences";
@@ -133,7 +145,7 @@ import {
   NativeWorkspaceInspectorContext,
 } from "../../native/v5-workspace-context";
 
-import { useNativeLayoutMetrics } from "../../native/native-layout-metrics";
+import { useDeviceType, useNativeLayoutMetrics } from "../../native/native-layout-metrics";
 import { AndroidHingeObserver } from "../../native/AndroidHingeObserver";
 import { WindowHingeContext } from "../../native/window-hinge-context";
 import { useAndroidWorkspaceRoot } from "./workspace/AndroidWorkspaceTabsProvider";
@@ -167,8 +179,34 @@ const DRAWER_SPRING = {
   reduceMotion: ReduceMotion.System,
 };
 
+const THREAD_BACK_EDGE = 56;
+
 function createDrawerPan() {
   return Gesture.Pan().failOffsetY([-12, 12]).maxPointers(1);
+}
+
+function createThreadEdgeGesture(
+  drawerPan: ReturnType<typeof createDrawerPan>,
+  canDragDrawer: boolean,
+  action: (() => void) | null,
+) {
+  if (!action) return drawerPan;
+  const fromEdge = (direction: "open" | "close") =>
+    createDrawerPan()
+      .hitSlop(
+        direction === "open" ? { left: 0, width: THREAD_BACK_EDGE } : { right: 0, width: 24 },
+      )
+      .activeOffsetX(direction === "open" ? 7 : -10)
+      .onEnd((event, success) => {
+        "worklet";
+        if (
+          success &&
+          magpieDrawerSwipe(event.translationX, event.translationY, event.velocityX) === direction
+        ) {
+          runOnJS(action)();
+        }
+      });
+  return Gesture.Race(canDragDrawer ? drawerPan : fromEdge("open"), fromEdge("close"));
 }
 
 /**
@@ -310,6 +348,7 @@ function AdaptiveWorkspaceLayoutContent(
   const gt = useGT();
   const embed = useMagpieEmbed();
   const embedded = embed.embeddedMode === "magpie-omni";
+  const magpiePad = useDeviceType() === "pad" && embedded;
   const { themeAppearance } = useAppearancePreferences();
   const [magpieDrawerOpen, changeDrawerOpen] = useState(false);
   const setMagpieDrawerOpen = useCallback((open: boolean) => {
@@ -324,7 +363,9 @@ function AdaptiveWorkspaceLayoutContent(
   const usesPresentationHost = use(WorkspacePresentationHostContext);
   const windowDimensions = useWindowDimensions();
   const nativeMetrics = useNativeLayoutMetrics();
-  const { width: viewportWidth, height } = nativeMetrics ?? windowDimensions;
+  const hostFrame = use(SafeAreaFrameContext);
+  const { width: viewportWidth, height } =
+    nativeMetrics ?? (magpiePad ? hostFrame : null) ?? windowDimensions;
   const pathname = props.pathname;
   const workspace = useWorkspaceTabControls();
   const selectedTabUsesColumns = useWorkspaceTabsSelector((state) =>
@@ -358,11 +399,16 @@ function AdaptiveWorkspaceLayoutContent(
     [height, viewportWidth, nativeMetrics, nativeWorkspace, embedded],
   );
   const compactMagpie = embedded && !baseLayout.usesSplitView;
-  const drawerGeometry = magpieDrawerGeometry(viewportWidth, safeAreaInsets);
+  if (!compactMagpie && magpieDrawerOpen) changeDrawerOpen(false);
+  const padGeometry = magpiePad
+    ? magpiePadSidebarGeometry(viewportWidth, safeAreaInsets, embed.bottomTabInset)
+    : null;
+  const drawerGeometry = padGeometry?.drawer ?? magpieDrawerGeometry(viewportWidth, safeAreaInsets);
   const drawerReady = useWarmSurface(compactMagpie, magpieDrawerOpen, compactMagpie);
-  const drawerWidth = Math.min(viewportWidth * 0.86, 356);
+  const drawerWidth = padGeometry?.drawer.width ?? Math.min(viewportWidth * 0.86, 356);
   const drawerTravel = drawerWidth + drawerGeometry.left + 24;
   const drawerProgress = useSharedValue(0);
+  const drawerTarget = useSharedValue(0);
   const [drawerOnScreen, setDrawerOnScreen] = useState(false);
   useAnimatedReaction(
     () => drawerProgress.value > 0,
@@ -371,12 +417,22 @@ function AdaptiveWorkspaceLayoutContent(
     },
   );
   const dragStart = useSharedValue(0);
-  const drawerGesture = useMemo(
+  const [threadSwipe, setThreadSwipe] = useState<MagpieThreadSwipeTarget | null>(null);
+  const registerThreadSwipe = useCallback((target: MagpieThreadSwipeTarget) => {
+    setThreadSwipe(target);
+    return () => setThreadSwipe((current) => (current === target ? null : current));
+  }, []);
+  const canDragDrawer =
+    compactMagpie &&
+    drawerReady &&
+    (magpieDrawerOpen ||
+      (!threadSwipe?.back && (threadSwipe !== null || props.workspaceRouteName !== "Thread")));
+  const drawerPan = useMemo(
     () =>
       createDrawerPan()
-        .enabled(compactMagpie && drawerReady)
-        .hitSlop(magpieDrawerOpen ? 0 : { left: 0, width: 24 })
-        .activeOffsetX(magpieDrawerOpen ? -10 : 10)
+        .enabled(canDragDrawer)
+        .hitSlop(magpieDrawerOpen ? 0 : { left: 0, width: THREAD_BACK_EDGE })
+        .activeOffsetX(magpieDrawerOpen ? -10 : 7)
         .onStart(() => {
           "worklet";
           cancelAnimation(drawerProgress);
@@ -392,17 +448,22 @@ function AdaptiveWorkspaceLayoutContent(
         })
         .onEnd((event, success) => {
           "worklet";
-          const action = success ? magpieDrawerSwipe(event.translationX, event.translationY) : null;
+          const action = success
+            ? magpieDrawerSwipe(event.translationX, event.translationY, event.velocityX)
+            : null;
           const open = action === null ? magpieDrawerOpen : action === "open";
+          const target = open ? 1 : 0;
+          const velocity = success ? Math.max(-6, Math.min(6, event.velocityX / drawerTravel)) : 0;
+          drawerTarget.set(target);
+          drawerProgress.set(withSpring(target, { ...DRAWER_SPRING, velocity }));
           if (open !== magpieDrawerOpen) runOnJS(setMagpieDrawerOpen)(open);
-          else drawerProgress.set(withSpring(open ? 1 : 0, DRAWER_SPRING));
         }),
     [
-      compactMagpie,
-      drawerReady,
+      canDragDrawer,
       magpieDrawerOpen,
       drawerTravel,
       drawerProgress,
+      drawerTarget,
       dragStart,
       setMagpieDrawerOpen,
     ],
@@ -664,9 +725,9 @@ function AdaptiveWorkspaceLayoutContent(
     tab: WorkspaceTab | "settings",
     options?: { readonly columns?: boolean },
   ) => {
-    if (compactMagpie) {
+    if (embedded) {
       setMagpieDrawerTab(tab);
-      setMagpieDrawerOpen(true);
+      revealPrimarySidebar();
       return;
     }
     const state = rootStackState(navigation);
@@ -704,8 +765,10 @@ function AdaptiveWorkspaceLayoutContent(
 
   /** The one way to show a page in the detail column; see `selectWorkspaceDetail`. */
   function handleSelectDetail(detail: WorkspaceDetail, sheet?: WorkspaceDetailSheet) {
-    if (compactMagpie && magpieDrawerOpen) {
+    const closingDrawer = compactMagpie && magpieDrawerOpen;
+    if (closingDrawer) {
       setMagpieDrawerOpen(false);
+      startOpeningDetail(detail);
       threadSelectionDeferral.waitFor(
         new Promise<void>((resolve) => requestAnimationFrame(() => resolve())),
       );
@@ -718,7 +781,7 @@ function AdaptiveWorkspaceLayoutContent(
       workspace?.dispatch({ type: "select", tab: workspaceTabOf(detail.name) });
       // A chat the user selects is theirs, also when the app had reopened that same chat.
       if (detail.name === "Thread") markWorkspaceThreadReopened(undefined);
-      startOpeningDetail(detail);
+      if (!closingDrawer) startOpeningDetail(detail);
       if (compactMagpie) {
         const state = rootStackState(navigation);
         const top = state?.routes[state.index];
@@ -939,6 +1002,37 @@ function AdaptiveWorkspaceLayoutContent(
     panes.primarySidebarVisible ? (layout.listPaneWidth ?? 0) + (layout.listPaneGap ?? 0) : 0,
   );
   const renderedRailWidth = useSharedValue(navigationRailWidth);
+  const sessionSidebarEdge = compactMagpie
+    ? magpieDrawerOpen
+      ? drawerGeometry.left + drawerWidth
+      : 0
+    : panes.primarySidebarVisible
+      ? (layout.listPaneWidth ?? 0) + (layout.listPaneGap ?? 0)
+      : 0;
+  useFocusEffect(
+    useCallback(() => {
+      if (!magpiePad) return;
+      const bridge = getMagpieOmniBridge();
+      if (!bridge?.setSessionSidebarEdge) return;
+      const subscription = bridge.addListener("collapseSessionSidebar", () => {
+        Keyboard.dismiss();
+        renderedSidebarWidth.set(0);
+        drawerProgress.set(0);
+        changeDrawerOpen(false);
+        setPrimarySidebarPreferredVisible(false);
+        setOverlaySidebar((current) => ({ ...current, visible: false, keepOpenFor: null }));
+      });
+      return () => {
+        subscription.remove();
+        void bridge.setSessionSidebarEdge?.(0);
+      };
+    }, [magpiePad, renderedSidebarWidth, drawerProgress]),
+  );
+  useFocusEffect(
+    useCallback(() => {
+      if (magpiePad) void getMagpieOmniBridge()?.setSessionSidebarEdge?.(sessionSidebarEdge);
+    }, [magpiePad, sessionSidebarEdge]),
+  );
   const leavingWorkspacePage = useRef(false);
   // The slide starts after the commit that lays the pane out, not in the press handler: Reanimated
   // commits the shadow tree every frame, and that starves a large React commit until it stops.
@@ -990,8 +1084,16 @@ function AdaptiveWorkspaceLayoutContent(
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- animates the Reanimated scrim with the floating sidebar
   useEffect(() => {
     scrimOpacity.set(withTiming(floatingSidebarOpen ? 0.32 : 0, WORKSPACE_PANE_TIMING));
-    drawerProgress.set(withSpring(compactMagpie && magpieDrawerOpen ? 1 : 0, DRAWER_SPRING));
-  }, [floatingSidebarOpen, scrimOpacity, compactMagpie, magpieDrawerOpen, drawerProgress]);
+  }, [floatingSidebarOpen, scrimOpacity]);
+  useAnimatedReaction(
+    () => (compactMagpie && magpieDrawerOpen ? 1 : 0),
+    (target) => {
+      if (drawerTarget.get() === target) return;
+      drawerTarget.set(target);
+      drawerProgress.set(withSpring(target, DRAWER_SPRING));
+    },
+    [compactMagpie, magpieDrawerOpen, drawerProgress, drawerTarget],
+  );
   const scrimAnimatedStyle = useAnimatedStyle(() => ({ opacity: scrimOpacity.value }));
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Back closes a floating sidebar before it leaves the page
   useEffect(() => {
@@ -1115,6 +1217,17 @@ function AdaptiveWorkspaceLayoutContent(
     [actions, layout, nativeInspectorWidth, workspacePageWidth],
   );
   const sidebarToggleable = layout.usesSplitView && !primarySidebarPinned && !workspacePage;
+  const edgeAction =
+    !magpieDrawerOpen && threadSwipe
+      ? (threadSwipe.back ??
+        (compactMagpie || (sidebarToggleable && !panes.primarySidebarVisible)
+          ? actions.revealPrimarySidebar
+          : null))
+      : null;
+  const drawerGesture = useMemo(
+    () => createThreadEdgeGesture(drawerPan, canDragDrawer, edgeAction),
+    [drawerPan, canDragDrawer, edgeAction],
+  );
   const paneState = useMemo(
     () => ({
       panes,
@@ -1132,6 +1245,16 @@ function AdaptiveWorkspaceLayoutContent(
       onClose={dismissInspectorSheet}
       content={workspaceInspector?.content}
     />
+  );
+  const magpieSidebar = (
+    <MagpieWorkspaceDrawerScope
+      initialTab={magpieDrawerTab}
+      onClose={closeMagpieDrawer}
+      visible={compactMagpie ? magpieDrawerOpen : panes.primarySidebarVisible}
+      transitioning={compactMagpie && drawerOnScreen}
+    >
+      <WorkspaceRootScreen />
+    </MagpieWorkspaceDrawerScope>
   );
   const magpieDrawer =
     compactMagpie && drawerReady ? (
@@ -1171,16 +1294,7 @@ function AdaptiveWorkspaceLayoutContent(
           ]}
         >
           <View style={{ flex: 1, overflow: "hidden", borderRadius: 14 }}>
-            <PaneContext value="sidebar">
-              <MagpieWorkspaceDrawerScope
-                initialTab={magpieDrawerTab}
-                onClose={closeMagpieDrawer}
-                visible={magpieDrawerOpen}
-                transitioning={drawerOnScreen}
-              >
-                <WorkspaceRootScreen />
-              </MagpieWorkspaceDrawerScope>
-            </PaneContext>
+            <PaneContext value="sidebar">{magpieSidebar}</PaneContext>
           </View>
         </Animated.View>
       </View>
@@ -1202,7 +1316,9 @@ function AdaptiveWorkspaceLayoutContent(
             >
               <GestureDetector gesture={drawerGesture}>
                 <View style={{ flex: 1 }}>
-                  {props.children}
+                  <MagpieThreadSwipeContext value={registerThreadSwipe}>
+                    {props.children}
+                  </MagpieThreadSwipeContext>
                   {inspectorSheet}
                   {magpieDrawer}
                 </View>
@@ -1245,7 +1361,10 @@ function AdaptiveWorkspaceLayoutContent(
               sidebarAnimatedStyle,
             ]}
           >
-            <Animated.View className="flex-1" style={listPaneAnimatedStyle}>
+            <Animated.View
+              className="flex-1"
+              style={padGeometry ? { width: layout.listPaneWidth } : listPaneAnimatedStyle}
+            >
               <PaneContext value="sidebar">
                 <RenderErrorBoundary
                   renderFallback={(fallback) => (
@@ -1257,7 +1376,17 @@ function AdaptiveWorkspaceLayoutContent(
                   )}
                 >
                   {/* Without a sidebar route (iPadOS before 26) the columns draw the thread list. */}
-                  {sidebar ?? <WorkspaceThreadSidebar />}
+                  {padGeometry ? (
+                    <View
+                      testID="magpie-workspace-sidebar"
+                      className="flex-1 bg-drawer"
+                      style={padGeometry.column}
+                    >
+                      {magpieSidebar}
+                    </View>
+                  ) : (
+                    (sidebar ?? <WorkspaceThreadSidebar />)
+                  )}
                 </RenderErrorBoundary>
               </PaneContext>
               {/* Keep the pill under the content throughout the sidebar's clipping animation. */}
@@ -1405,15 +1534,17 @@ function AdaptiveWorkspaceLayoutContent(
     >
       <AdaptiveWorkspaceContext value={contextValue}>
         <WorkspacePaneStateContext value={paneState}>
-          <WindowHingeContext value={windowHinge}>
-            {usesPresentationHost ? (
-              <WorkspaceColumnsRendererContext value={renderColumns}>
-                {props.children}
-              </WorkspaceColumnsRendererContext>
-            ) : (
-              renderColumns(props.children)
-            )}
-          </WindowHingeContext>
+          <MagpieThreadSwipeContext value={registerThreadSwipe}>
+            <WindowHingeContext value={windowHinge}>
+              {usesPresentationHost ? (
+                <WorkspaceColumnsRendererContext value={renderColumns}>
+                  {props.children}
+                </WorkspaceColumnsRendererContext>
+              ) : (
+                renderColumns(props.children)
+              )}
+            </WindowHingeContext>
+          </MagpieThreadSwipeContext>
         </WorkspacePaneStateContext>
       </AdaptiveWorkspaceContext>
     </HomeListOptionsProvider>

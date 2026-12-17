@@ -10,6 +10,7 @@ import {
   useWindowDimensions,
   View,
 } from "react-native";
+import { useKeyboardState } from "react-native-keyboard-controller";
 import Animated, {
   cancelAnimation,
   Easing,
@@ -97,6 +98,7 @@ function Wing({
 }) {
   const gt = useGT();
   const left = side === "cancel";
+  const bounds = geometry[side];
   const style = useAnimatedStyle(() => ({
     opacity: opening.value * (1 - exit.value),
     transform: [
@@ -150,17 +152,26 @@ function Wing({
         onPress={() => complete(side)}
         style={[
           styles.wingButton,
-          { left: left ? "0%" : "55%", transform: [{ rotate: left ? "-10deg" : "10deg" }] },
+          {
+            left: bounds.left - geometry.left,
+            top: bounds.top - geometry.top,
+            width: bounds.right - bounds.left,
+            height: bounds.bottom - bounds.top,
+          },
         ]}
       >
         {!locked && (
           <Animated.View style={[styles.hint, hint]}>
-            <Text style={styles.hintText}>
+            <Text numberOfLines={1} adjustsFontSizeToFit style={styles.hintText}>
               {left ? gt`Release to cancel` : gt`Release to edit text`}
             </Text>
           </Animated.View>
         )}
-        <Animated.Text numberOfLines={1} adjustsFontSizeToFit style={[styles.label, label]}>
+        <Animated.Text
+          numberOfLines={1}
+          adjustsFontSizeToFit
+          style={[styles.label, label, { transform: [{ rotate: left ? "-10deg" : "10deg" }] }]}
+        >
           {title}
         </Animated.Text>
       </Pressable>
@@ -180,9 +191,9 @@ function VoiceStage({
   readonly reduced: boolean;
 }) {
   const gt = useGT();
-  const { geometry, recording, session, origin } = hud;
+  const { geometry, recording, session } = hud;
   const locale = useLocale();
-  const { stageWidth, stageHeight, editWidth, bubbleBottom, inset } = geometry;
+  const { stageWidth, stageHeight, editWidth, editHeight, bubbleBottom, centerOffset } = geometry;
   const container = useRef<ComponentRef<typeof View>>(null);
   const opening = useSharedValue(reduced ? 1 : 0);
   const exit = useSharedValue(0);
@@ -253,7 +264,7 @@ function VoiceStage({
   }));
   const dim = useAnimatedStyle(() => ({ opacity: cancel.value + edit.value }));
   const bubble = useAnimatedStyle(() => {
-    const frame = voiceBubbleFrame(stageWidth, editWidth, cancel.value, edit.value);
+    const frame = voiceBubbleFrame(stageWidth, editWidth, cancel.value, edit.value, editHeight);
     const progress = opening.value;
     const leaving = exit.value;
     return {
@@ -264,7 +275,10 @@ function VoiceStage({
         gamma: 1,
       }),
       transform: [
-        { translateX: frame.offset + (1 - cancel.value) * leaving * stageWidth * 0.22 },
+        {
+          translateX:
+            centerOffset + frame.offset + (1 - cancel.value) * leaving * stageWidth * 0.22,
+        },
         { translateY: (1 - progress) * 102 + leaving * (bubbleBottom - 42) * (1 - cancel.value) },
         {
           scale:
@@ -290,7 +304,7 @@ function VoiceStage({
     opacity: ready.value * Math.max(0, 1 - exit.value * 5),
     transform: [
       { translateX: edit.value * (editWidth / 2 - 39) },
-      { translateY: edit.value * 27 },
+      { translateY: edit.value * (editHeight / 2 - 24) },
       { scale: 1 - 0.56 * edit.value - 0.55 * cancel.value },
     ],
   }));
@@ -314,8 +328,8 @@ function VoiceStage({
     <View
       ref={container}
       onLayout={() =>
-        container.current?.measureInWindow((left, top) => {
-          origin.current = { x: left, y: top };
+        container.current?.measure((_left, _top, width, height, pageX, pageY) => {
+          if (width > 0 && height > 0) hud.setViewport({ width, height, pageX, pageY });
         })
       }
       pointerEvents={locked ? "auto" : "none"}
@@ -327,8 +341,15 @@ function VoiceStage({
       <Animated.View style={[styles.bubble, { bottom: bubbleBottom }, bubble]}>
         <Animated.View style={[styles.tail, tail]} />
         <Animated.View style={[styles.spinner, spinner]} />
-        <Animated.View style={[styles.transcript, { width: editWidth - 36 }, transcript]}>
-          <Text numberOfLines={2} ellipsizeMode="head" style={styles.text}>
+        <Animated.View
+          style={[styles.transcript, { width: Math.max(0, editWidth - 36) }, transcript]}
+        >
+          <Text
+            numberOfLines={editHeight < 102 ? 1 : 2}
+            adjustsFontSizeToFit
+            ellipsizeMode="head"
+            style={styles.text}
+          >
             {target === "edit" ? stage.text : null}
             <Animated.Text style={[styles.cursor, cursor]}>{"▏"}</Animated.Text>
           </Text>
@@ -344,10 +365,20 @@ function VoiceStage({
             />
           ))}
         </Animated.View>
-        {hud.remaining && <Text style={styles.countdown}>{hud.remaining}</Text>}
+        {hud.remaining && (
+          <Text numberOfLines={1} adjustsFontSizeToFit style={styles.countdown}>
+            {hud.remaining}
+          </Text>
+        )}
       </Animated.View>
       <View
-        style={{ position: "absolute", bottom: inset, width: stageWidth, height: stageHeight }}
+        style={{
+          position: "absolute",
+          top: geometry.top,
+          left: geometry.left,
+          width: stageWidth,
+          height: stageHeight,
+        }}
         pointerEvents="box-none"
       >
         <Wing
@@ -400,9 +431,16 @@ function VoiceStage({
             accessible={locked}
             disabled={!locked}
             onPress={() => complete("insert")}
-            style={styles.domeButton}
+            style={[
+              styles.domeButton,
+              { bottom: geometry.domeClearance, paddingTop: Math.min(19, stageHeight * 0.064) },
+            ]}
           >
-            <Text style={[styles.label, { color: target === "insert" ? "#141416" : "white" }]}>
+            <Text
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              style={[styles.label, { color: target === "insert" ? "#141416" : "white" }]}
+            >
               {domeLabel}
             </Text>
           </Pressable>
@@ -420,6 +458,8 @@ function VoiceHudSession(props: MagpieVoiceHudProps) {
   const window = useWindowDimensions();
   const metrics = useNativeLayoutMetrics();
   const insets = useSafeAreaInsets();
+  const safe = metrics?.safeArea ?? insets;
+  const keyboardHeight = useKeyboardState((keyboard) => keyboard.height);
   const gt = useGT();
   const reduced = useReducedMotion();
   const micScale = useSharedValue(1);
@@ -429,7 +469,9 @@ function VoiceHudSession(props: MagpieVoiceHudProps) {
   const hud = useVoiceHud(props, {
     width: metrics?.width ?? window.width,
     height: metrics?.height ?? window.height,
-    bottom: insets.bottom,
+    ...safe,
+    fontScale: window.fontScale,
+    keyboardHeight,
     hidesTabBar: typeof bridge?.setVoiceOverlayVisible === "function",
     reduced,
     sample: (samples) => levels.set(samples),
@@ -489,7 +531,13 @@ function VoiceHudSession(props: MagpieVoiceHudProps) {
       )}
       {hud.toast || (hud.state.phase === "finishing" && !hud.stage) ? (
         <OverlayPortal>
-          <View pointerEvents="none" style={[styles.stage, { justifyContent: "center" }]}>
+          <View
+            pointerEvents="none"
+            style={[
+              styles.stage,
+              { ...safe, bottom: Math.max(safe.bottom, keyboardHeight), justifyContent: "center" },
+            ]}
+          >
             <Text accessibilityRole="alert" style={styles.toast}>
               {hud.toast ?? gt`Converting to text...`}
             </Text>
@@ -523,12 +571,13 @@ const styles = StyleSheet.create({
     borderTopColor: "#2B5B1E",
     borderLeftColor: "#2B5B1E",
   },
-  transcript: { position: "absolute", top: 15, left: 18 },
+  transcript: { position: "absolute", top: 15, bottom: 36, left: 18 },
   text: { fontSize: 17, lineHeight: 24, color: "#141416" },
   cursor: { color: "#07C160" },
   countdown: {
     position: "absolute",
     bottom: 5,
+    maxWidth: "90%",
     fontSize: 12,
     fontVariant: ["tabular-nums"],
     color: "#173412",
@@ -536,28 +585,24 @@ const styles = StyleSheet.create({
   mirror: { transform: [{ scaleX: -1 }] },
   wingButton: {
     position: "absolute",
-    width: "45%",
-    top: "30%",
-    height: "26%",
     justifyContent: "center",
     alignItems: "center",
     paddingHorizontal: 9,
   },
-  hint: { position: "absolute", bottom: "95%" },
+  hint: { position: "absolute", bottom: "95%", maxWidth: "95%" },
   hintText: { fontSize: 13, color: "rgba(240,240,242,0.75)" },
   label: { fontSize: 15.5, fontWeight: "600", textAlign: "center" },
   domeButton: {
     position: "absolute",
     top: "64%",
-    bottom: 0,
     width: "100%",
-    paddingTop: 19,
     alignItems: "center",
   },
   toast: {
     color: "white",
     fontSize: 13,
-    maxWidth: "86%",
+    width: "86%",
+    maxWidth: 480,
     borderRadius: 24,
     overflow: "hidden",
     backgroundColor: "rgba(46,50,48,0.94)",

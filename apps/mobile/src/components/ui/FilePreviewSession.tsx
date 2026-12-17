@@ -1,4 +1,5 @@
 import {
+  AssetAttachmentNotFoundError,
   AssetSourceControlMediaUrlValidationError,
   AssetWorkspaceAssetNotFoundError,
   SOURCE_CONTROL_MEDIA_ASSET,
@@ -6,7 +7,7 @@ import {
 import * as Schema from "effect/Schema";
 import { msg, useGT } from "gt-react-native";
 import * as Dialog from "./Dialog";
-import { useContext, useEffect, useEffectEvent, useState, type ComponentType } from "react";
+import { useContext, useEffect, useEffectEvent, useRef, useState, type ComponentType } from "react";
 
 import { loadLocalAttachmentPreview } from "../../lib/localAttachmentPreview";
 import { isMagpiePreviewUrl, localizeMagpieAssetUrl } from "../../connection/magpieSession";
@@ -52,9 +53,11 @@ class PreviewResolutionError extends Schema.TaggedError<PreviewResolutionError>(
 
 const isPreviewResolutionError = Schema.is(PreviewResolutionError);
 const isAssetNotFoundError = Schema.is(AssetWorkspaceAssetNotFoundError);
+const isAttachmentNotFoundError = Schema.is(AssetAttachmentNotFoundError);
 const isUnproxiedMediaError = Schema.is(AssetSourceControlMediaUrlValidationError);
 
-function remotePreviewFailureMessage(error: unknown): string {
+function remotePreviewFailureMessage(error: unknown, name: string): string {
+  if (isAttachmentNotFoundError(error)) return m(msg`The file was not found at ${{ path: name }}.`);
   if (!isAssetNotFoundError(error)) {
     return m(
       msg("Reconnect to this environment and try again. The file may have been moved or deleted."),
@@ -73,6 +76,7 @@ async function resolvePreviewUri(
   item: FilePreviewItem,
   signal: AbortSignal,
   onProgress?: (progress: FileTransferProgress) => void,
+  reload = false,
 ): Promise<ResolvedPreviewUri | null> {
   if ("uri" in item)
     return {
@@ -98,6 +102,7 @@ async function resolvePreviewUri(
     signal,
     filePreviewName(item),
     onProgress,
+    reload,
   )
     .then((value) => {
       if (!value) throw new Error(m(msg("Reconnect to this environment and try again.")));
@@ -111,7 +116,7 @@ async function resolvePreviewUri(
       }
       throw new PreviewResolutionError({
         cause: error,
-        fallbackMessage: remotePreviewFailureMessage(error),
+        fallbackMessage: remotePreviewFailureMessage(error, filePreviewName(item)),
       });
     });
   return { uri: url.startsWith("file:") ? url : url + (item.srcFragment ?? "") };
@@ -149,6 +154,8 @@ function ResolvedFilePreview(
   const [uris, setUris] = useState<readonly (string | null | undefined)[]>(() =>
     items.map((item) => ("uri" in item && !isMagpiePreviewUrl(item.uri) ? item.uri : undefined)),
   );
+  const [failures, setFailures] = useState<ReadonlyMap<number, string>>(() => new Map());
+  const retry = useRef<(index: number) => void>(() => {});
   const onResolutionError = useEffectEvent((error: PreviewResolutionError) => {
     if (props.onOpenError) props.onOpenError(error.cause);
     else Dialog.alert(gt`Could not open preview`, error.fallbackMessage);
@@ -161,20 +168,40 @@ function ResolvedFilePreview(
     const leases: (() => void)[] = [];
     const settle = (index: number, uri: string | null) =>
       setUris((current) => current.map((value, at) => (at === index ? uri : value)));
-    items.forEach((item, index) => {
+    const pending = new Set<number>();
+    const load = (item: FilePreviewItem, index: number, reload: boolean) => {
       if ("uri" in item && !isMagpiePreviewUrl(item.uri)) return;
+      if (pending.has(index)) return;
+      pending.add(index);
+      if (reload)
+        setUris((current) => current.map((value, at) => (at === index ? undefined : value)));
       void resolvePreviewUri(
         item,
         controller.signal,
         index === selectedIndex ? setProgress : undefined,
+        reload,
       ).then(
         (resolved) => {
+          pending.delete(index);
           if (controller.signal.aborted) return resolved?.dispose?.();
           if (resolved?.dispose) leases.push(resolved.dispose);
           settle(index, resolved?.uri ?? null);
         },
         (error: unknown) => {
+          pending.delete(index);
           if (controller.signal.aborted) return;
+          if (
+            progressiveGallery &&
+            item.kind === "image" &&
+            "resource" in item &&
+            item.resource._tag === "attachment"
+          ) {
+            const message = isPreviewResolutionError(error)
+              ? error.fallbackMessage
+              : m(msg("This image could not be loaded."));
+            setFailures((current) => new Map(current).set(index, message));
+            return settle(index, null);
+          }
           if (index !== selectedIndex) return settle(index, null);
           controller.abort();
           onResolutionError(
@@ -184,12 +211,18 @@ function ResolvedFilePreview(
           );
         },
       );
-    });
+    };
+    retry.current = (index) => {
+      const item = items[index];
+      if (item && "resource" in item && item.kind === "image") load(item, index, true);
+    };
+    items.forEach((item, index) => load(item, index, false));
     return () => {
       controller.abort();
+      retry.current = () => {};
       for (const dispose of leases) dispose();
     };
-  }, [items, selectedIndex]);
+  }, [items, selectedIndex, progressiveGallery]);
   const selected = { ...items[selectedIndex]!, name: filePreviewName(items[selectedIndex]!) };
   if (selected.kind === "image") {
     // A viewer that resets image gestures when its sources change waits for every image.
@@ -202,12 +235,17 @@ function ResolvedFilePreview(
         ...metadata,
         name: filePreviewName(item),
         sourceIdentifier: filePreviewSourceIdentifier(item),
+        ...("resource" in item && item.resource._tag === "attachment" && progressiveGallery
+          ? { remote: true }
+          : {}),
+        ...(uri === null && failures.has(index) ? { failureMessage: failures.get(index)! } : {}),
         ...(uri ? { uri } : uri === null ? { failed: true } : {}),
       };
     });
     return (
       <Viewer
         source={{ kind: "image", images, selectedIndex }}
+        onRetryImage={(index) => retry.current(index)}
         onRequestClose={props.onRequestClose}
         onAttachFile={props.onAttachFile}
         onPresent={props.onPresent}

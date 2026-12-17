@@ -2,6 +2,7 @@ import { createContext, use, type ComponentProps } from "react";
 import { Platform } from "react-native";
 import { cn } from "../../lib/cn";
 import { NativeScrollView as ScrollView } from "../../native/NativeScrollViewMarker";
+import { READABLE_WIDTH_STYLE } from "./listMetrics";
 
 export const ScreenScrollViewBottomInset = createContext(0);
 /**
@@ -24,11 +25,7 @@ export function ScreenScrollView(props: ComponentProps<typeof ScrollView>) {
       }
       contentContainerStyle={[
         props.contentContainerStyle,
-        Platform.OS === "android" && {
-          width: "100%",
-          maxWidth: 720,
-          alignSelf: "center",
-        },
+        (Platform.OS === "android" || (surface && !props.horizontal)) && READABLE_WIDTH_STYLE,
       ]}
     />
   );

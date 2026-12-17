@@ -3,6 +3,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import type { MagpieHostInitialProps, MagpieOmniBridge } from "./native/magpieBridge";
 const mocks = vi.hoisted(() => ({
+  settings: new Map<string, string>(),
+  watchers: new Map<number, () => void>(),
   disposeRuntime: vi.fn(async () => {}),
   disposeRegistry: vi.fn(),
   unsubscribePrefetch: vi.fn(),
@@ -15,6 +17,8 @@ const mocks = vi.hoisted(() => ({
   hydrate: vi.fn<() => Promise<void>>(),
   open: vi.fn(),
   navigation: vi.fn(),
+  navigationReady: vi.fn(() => true),
+  getRootState: vi.fn(() => ({ index: 0, routes: [{ name: "Thread" }] })),
   appearance: vi.fn(),
   embed: vi.fn(),
   installs: Array.from({ length: 6 }, () => vi.fn()),
@@ -28,6 +32,18 @@ vi.mock("@effect/atom-react", () => ({
   RegistryContext: { Provider: ({ children }: { children?: ReactNode }) => children },
 }));
 vi.mock("react-native", () => ({
+  Settings: {
+    get: (key: string) => mocks.settings.get(key),
+    set: (values: Record<string, string>) => {
+      for (const [key, value] of Object.entries(values)) mocks.settings.set(key, value);
+    },
+    watchKeys: (_keys: string[], callback: () => void) => {
+      const id = mocks.watchers.size + 1;
+      mocks.watchers.set(id, callback);
+      return id;
+    },
+    clearWatch: (id: number) => mocks.watchers.delete(id),
+  },
   AppState: { addEventListener: mocks.listen },
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   StatusBar: () => null,
@@ -105,7 +121,7 @@ vi.mock("./features/threads/MagpieEmbedContext", () => ({
 vi.mock("./lib/rootNavigation", () => ({
   attachRootNavigation: vi.fn(),
   flushRootNavigationQueue: vi.fn(),
-  rootNavigationRef: { getRootState: () => ({ index: 0, routes: [{ name: "Thread" }] }) },
+  rootNavigationRef: { isReady: mocks.navigationReady, getRootState: mocks.getRootState },
 }));
 vi.mock("./Stack", () => ({
   RootStack: {},
@@ -156,6 +172,8 @@ const host: MagpieHostInitialProps = {
 let root: Root, element: HTMLDivElement;
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.settings.clear();
+  mocks.watchers.clear();
   mocks.currentRegistry = undefined;
   mocks.hydrate.mockResolvedValue(undefined);
   mocks.listen.mockReturnValue({ remove: mocks.removeListener });
@@ -243,6 +261,34 @@ it("opens the thread synchronously while storage is pending and cleans the gener
   expect(mocks.disposeRuntime).toHaveBeenCalledOnce();
   for (const install of mocks.installs) expect(install).toHaveBeenCalledOnce();
   for (const release of mocks.releases) expect(release).toHaveBeenCalledOnce();
+});
+it("waits for the navigator when a cached host becomes live before mount", async () => {
+  const bridge = {
+    notifyFirstPaint: mocks.notifyFirstPaint,
+    notifyRouteChanged: mocks.notifyRouteChanged,
+  } as unknown as MagpieOmniBridge;
+  const session = createMagpieSessionsSession(bridge, host, true);
+  const live = { ...host, generation: 2 };
+  try {
+    mocks.navigationReady.mockReturnValueOnce(false);
+    session.activateHost!(live);
+    expect(mocks.getRootState).not.toHaveBeenCalled();
+    expect(mocks.notifyFirstPaint).not.toHaveBeenCalled();
+    expect(mocks.notifyRouteChanged).not.toHaveBeenCalled();
+    await act(async () =>
+      root.render(<MagpieSessionsApp host={live} bridge={bridge} session={session} />),
+    );
+    expect(mocks.notifyRouteChanged).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ generation: 2, threadId: "thread" }),
+    );
+    await act(async () => mocks.frames.shift()!(0));
+    expect(mocks.notifyFirstPaint).toHaveBeenCalledExactlyOnceWith({
+      hostId: "host",
+      generation: 2,
+    });
+  } finally {
+    await act(async () => session.dispose());
+  }
 });
 it("restores the cached thread and reports only first paint for a direct-only launch", async () => {
   const bridge = {
@@ -343,6 +389,15 @@ it("updates embed layout and appearance props without rebuilding the session", a
     root.render(<MagpieSessionsApp host={updatedHost} bridge={bridge} session={session} />),
   );
   expect(mocks.embed).toHaveBeenLastCalledWith(expect.objectContaining({ bottomTabInset: 83 }));
+  await act(async () => {
+    mocks.settings.set("magpie.appearance.accent", "009688");
+    for (const callback of mocks.watchers.values()) callback();
+  });
+  const appearance = mocks.appearance.mock.lastCall?.[0].hostAppearance;
+  expect(appearance.accent).toBe("009688");
+  await act(async () => appearance.setMode("light"));
+  expect(mocks.settings.get("magpie.appearance.mode")).toBe("light");
+  expect(mocks.appearance.mock.lastCall?.[0].hostAppearance.mode).toBe("light");
   expect(mocks.appearance).toHaveBeenLastCalledWith(
     expect.objectContaining({ hostColorScheme: "dark" }),
   );

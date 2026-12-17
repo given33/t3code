@@ -514,6 +514,26 @@ function RootStackLayout(props: {
   const routeDraftId = Array.isArray(draftParams?.draftId)
     ? draftParams.draftId[0]
     : draftParams?.draftId;
+  const embedded = embed.embeddedMode === "magpie-omni";
+  const coverWorkspace = embedded && Platform.OS === "ios" && Platform.isPad;
+  const hostKey = `${embed.hostId}:${embed.generation}`;
+  const workspace = (
+    <AdaptiveWorkspaceLayout
+      pathname={workspaceLocation.pathname}
+      workspaceRouteKey={workspaceLocation.routeKey}
+      workspaceRouteName={workspaceLocation.routeName}
+    >
+      {embedded && !coverWorkspace ? (
+        <MagpieDetailsHost key={hostKey}>{props.children}</MagpieDetailsHost>
+      ) : (
+        props.children
+      )}
+      {embedded && embed.environmentId ? (
+        <MagpieEnvironmentFocus state={props.state} primary={embed.environmentId} />
+      ) : null}
+      <HardwareKeyboardCommandOverlay />
+    </AdaptiveWorkspaceLayout>
+  );
 
   return (
     <NewTaskFlowProvider
@@ -526,23 +546,11 @@ function RootStackLayout(props: {
         <SettingsEnvironmentFilterProvider open={settingsOpen}>
           <WorkspaceConnectionStatusProvider>
             <AndroidWorkspaceTabsProvider state={props.state}>
-              <AdaptiveWorkspaceLayout
-                pathname={workspaceLocation.pathname}
-                workspaceRouteKey={workspaceLocation.routeKey}
-                workspaceRouteName={workspaceLocation.routeName}
-              >
-                {embed.embeddedMode === "magpie-omni" ? (
-                  <MagpieDetailsHost key={`${embed.hostId}:${embed.generation}`}>
-                    {props.children}
-                  </MagpieDetailsHost>
-                ) : (
-                  props.children
-                )}
-                {embed.embeddedMode === "magpie-omni" && embed.environmentId ? (
-                  <MagpieEnvironmentFocus state={props.state} primary={embed.environmentId} />
-                ) : null}
-                <HardwareKeyboardCommandOverlay />
-              </AdaptiveWorkspaceLayout>
+              {coverWorkspace ? (
+                <MagpieDetailsHost key={hostKey}>{workspace}</MagpieDetailsHost>
+              ) : (
+                workspace
+              )}
             </AndroidWorkspaceTabsProvider>
           </WorkspaceConnectionStatusProvider>
         </SettingsEnvironmentFilterProvider>

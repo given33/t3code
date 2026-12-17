@@ -20,8 +20,12 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { FilePreviewModal, type FilePreviewSource } from "../../components/ui/FilePreviewModal";
 import { AppText as Text } from "../../components/ui/AppText";
 import { mobileHtmlRenderTheme } from "../../lib/htmlRenderTheme";
+import { useAttachmentDocument } from "../../lib/attachmentDocument";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
 import { useAssetUrlState, useRefreshAssetUrl } from "../../state/assets";
+import { StaticHtmlPreview } from "../files/StaticHtmlPreview";
+import { EmbeddedHtmlRender } from "./EmbeddedHtmlRender";
+import { useMagpieEmbed } from "./MagpieEmbedContext";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { webViewDecelerationRate } from "../../lib/webViewDecelerationRate";
 
@@ -201,6 +205,72 @@ export function HtmlRenderWebView(props: {
   );
 }
 
+function EmbeddedThreadHtml(props: {
+  readonly environmentId: EnvironmentId;
+  readonly render: HtmlRenderReference;
+  readonly onOpen: () => void;
+  readonly onContentHeight: (height: number) => void;
+}) {
+  const gt = useGT();
+  const theme = useHtmlRenderTheme();
+  const { attachmentId, title } = props.render;
+  const document = useAttachmentDocument({
+    environmentId: props.environmentId,
+    attachmentId,
+    name: htmlRenderFileName(title),
+    mimeType: "text/html",
+    sizeBytes: 0,
+    attachment: null,
+    staticHtml: true,
+    htmlRender: true,
+  });
+  if (document.error || document.content?.truncated) {
+    return (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={document.error ? gt`Reload ${{ title }}` : gt`Open ${{ title }}`}
+        className="flex-1 items-center justify-center"
+        onPress={document.error ? document.retry : props.onOpen}
+      >
+        <Text className="text-sm text-foreground-muted">
+          {document.error ? <T>Page unavailable</T> : gt`Partial file`}
+        </Text>
+        {document.error ? (
+          <Text className="mt-2 text-sm text-foreground">{gt`Try again`}</Text>
+        ) : null}
+      </Pressable>
+    );
+  }
+  if (!document.content) {
+    return (
+      <View className="flex-1 items-center justify-center">
+        <AppActivityIndicator />
+      </View>
+    );
+  }
+  if (document.publishedHtml) {
+    return (
+      <EmbeddedHtmlRender
+        key={document.revision}
+        text={document.content.text}
+        title={title}
+        theme={theme}
+        onRetry={document.retry}
+        onContentHeight={props.onContentHeight}
+      />
+    );
+  }
+  return (
+    <StaticHtmlPreview
+      key={document.revision}
+      text={document.content.text}
+      title={title}
+      nested
+      onFallback={props.onOpen}
+    />
+  );
+}
+
 export function ThreadHtmlRender(props: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
@@ -210,8 +280,11 @@ export function ThreadHtmlRender(props: {
 }) {
   const gt = useGT();
   const navigation = useNavigation();
+  const embed = useMagpieEmbed();
+  const embedded = embed.embeddedMode === "magpie-omni";
   const { attachmentId, title } = props.render;
-  const height = htmlRenderFrameHeight(props.render, props.frameWidth);
+  const [contentHeight, setContentHeight] = useState<number>();
+  const height = htmlRenderFrameHeight(props.render, props.frameWidth, contentHeight);
   const fileName = htmlRenderFileName(title);
   const resource = {
     _tag: "attachment" as const,
@@ -220,8 +293,8 @@ export function ThreadHtmlRender(props: {
     mimeType: "text/html",
     disposition: "inline" as const,
   };
-  const asset = useAssetUrlState(props.environmentId, resource);
-  const refresh = useRefreshAssetUrl(props.environmentId, resource);
+  const asset = useAssetUrlState(props.environmentId, embedded ? null : resource);
+  const refresh = useRefreshAssetUrl(props.environmentId, embedded ? null : resource);
   // Signed URLs are re-minted periodically; following them would reload the page.
   const [uri, setUri] = useState<string | null>(null);
   if (uri === null && asset._tag === "Success") setUri(asset.url);
@@ -241,26 +314,26 @@ export function ThreadHtmlRender(props: {
     });
   };
 
+  const open = () =>
+    navigation.navigate("ThreadAttachment", {
+      environmentId: String(props.environmentId),
+      threadId: String(props.threadId),
+      attachmentId,
+      name: fileName,
+      mimeType: "text/html",
+      sizeBytes: "0",
+      htmlRender: "1",
+    });
   return (
     <View style={{ marginBottom: ROW_BOTTOM_MARGIN }}>
       <View style={{ height: ACTION_ROW_HEIGHT }} className="flex-row items-start justify-end">
-        {uri !== null && !failed ? (
+        {embedded || (uri !== null && !failed) ? (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={gt`Open ${{ title }}`}
             hitSlop={8}
             className="h-7 w-7 items-center justify-center rounded-full border border-border/60 bg-card/80"
-            onPress={() =>
-              navigation.navigate("ThreadAttachment", {
-                environmentId: String(props.environmentId),
-                threadId: String(props.threadId),
-                attachmentId,
-                name: fileName,
-                mimeType: "text/html",
-                sizeBytes: "0",
-                htmlRender: "1",
-              })
-            }
+            onPress={open}
           >
             <SymbolView
               name="arrow.up.left.and.arrow.down.right"
@@ -272,7 +345,20 @@ export function ThreadHtmlRender(props: {
         ) : null}
       </View>
       <View style={{ height }}>
-        {uri !== null && !failed ? (
+        {embedded ? (
+          <EmbeddedThreadHtml
+            key={JSON.stringify([
+              embed.hostId,
+              embed.generation,
+              props.environmentId,
+              attachmentId,
+            ])}
+            environmentId={props.environmentId}
+            render={props.render}
+            onContentHeight={setContentHeight}
+            onOpen={open}
+          />
+        ) : uri !== null && !failed ? (
           <HtmlRenderWebView
             key={`${uri}:${attempt}`}
             uri={uri}

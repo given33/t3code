@@ -8,6 +8,7 @@ import {
 import { T, useGT, useLocale, useMessages, plural, part } from "gt-react-native";
 import * as Dialog from "../../components/ui/Dialog";
 import { createV5StackNavigator as createNativeStackNavigator } from "../../native/createV5StackNavigator";
+import { useDeviceType } from "../../native/native-layout-metrics";
 import { useSheetStackOptions } from "../layout/nested-stacks";
 import { DEFAULT_SERVER_SETTINGS, ProviderInstanceId } from "@t3tools/contracts";
 import {
@@ -183,11 +184,12 @@ function ProviderHeader(props: {
           <Text className="text-xs text-foreground-muted">{props.detail}</Text>
         </View>
       ) : (
-        <Text className="text-sm font-t3-medium text-foreground-muted">{props.label}</Text>
+        <Text className="min-w-0 flex-1 text-sm font-t3-medium text-foreground-muted">
+          {props.label}
+        </Text>
       )}
       {props.collapsible ? (
         <>
-          <View className="flex-1" />
           {props.collapsed ? (
             <Text className="text-2xs font-t3-medium text-foreground-muted">
               {props.modelCount}
@@ -251,13 +253,12 @@ function DisclosureRow(props: {
       )}
       style={{ minHeight: ROW_MIN_HEIGHT.item }}
     >
-      <Text className="text-sm font-t3-medium text-foreground">{props.label}</Text>
-      <View className="flex-1" />
-      {props.value ? (
-        <Text className="text-sm text-foreground-muted" numberOfLines={1}>
-          {props.value}
-        </Text>
-      ) : null}
+      <View className="min-w-0 flex-1 flex-row flex-wrap items-center justify-between gap-x-2 gap-y-1">
+        <Text className="max-w-full text-sm font-t3-medium text-foreground">{props.label}</Text>
+        {props.value ? (
+          <Text className="max-w-full text-sm text-foreground-muted">{props.value}</Text>
+        ) : null}
+      </View>
       <SymbolView
         name="chevron.right"
         size={12}
@@ -281,7 +282,9 @@ function SwitchRow(props: {
         !props.isLast && "border-b border-border-subtle",
       )}
     >
-      <Text className="text-sm font-t3-medium text-foreground">{props.label}</Text>
+      <Text className="min-w-0 flex-1 pr-2 text-sm font-t3-medium text-foreground">
+        {props.label}
+      </Text>
       <ThemedSwitch
         accessibilityLabel={props.label}
         onValueChange={props.onValueChange}
@@ -1321,6 +1324,7 @@ function ThreadSettingsMainContent(props: {
     // oxlint-disable-next-line t3code/require-registered-list-scroll -- Sheet content; sheets sit outside workspace columns and keep their own header handling.
     <AnimatedLegendList
       alwaysBounceVertical
+      automaticallyAdjustKeyboardInsets
       automaticallyAdjustsScrollIndicatorInsets
       className="flex-1 bg-sheet"
       style={READABLE_WIDTH_STYLE}
@@ -1360,7 +1364,6 @@ function ThreadSettingsChoiceContent(props: {
   const session = useThreadSettingsSession();
   const appearance = useAppearancePreferences();
   const embed = useMagpieEmbed(session.environmentId);
-  const embedded = embed.embeddedMode === "magpie-omni";
   const descriptorId = props.submenu.kind === "descriptor" ? props.submenu.id : null;
 
   const activeDescriptor =
@@ -1429,11 +1432,9 @@ function ThreadSettingsChoiceContent(props: {
   return (
     <ScrollView
       className="flex-1 bg-sheet"
-      style={
-        embedded
-          ? { width: "100%", maxWidth: 336, alignSelf: "center", borderRadius: 16 }
-          : READABLE_WIDTH_STYLE
-      }
+      style={READABLE_WIDTH_STYLE}
+      automaticallyAdjustKeyboardInsets
+      keyboardShouldPersistTaps="handled"
       contentContainerStyle={{
         paddingBottom: insets.bottom + 12,
         paddingHorizontal: 16,
@@ -1658,6 +1659,7 @@ export function ThreadSettingsPickerScreen(
   props: ThreadSettingsSessionProps & { readonly onClose: () => void },
 ) {
   const embedded = useMagpieEmbed().embeddedMode === "magpie-omni";
+  const deviceType = useDeviceType();
   return (
     <ThreadSettingsSessionProvider {...props}>
       <View
@@ -1665,9 +1667,8 @@ export function ThreadSettingsPickerScreen(
           embedded
             ? {
                 flex: 1,
-                width: "100%",
-                maxWidth: 336,
-                alignSelf: "center",
+                ...READABLE_WIDTH_STYLE,
+                maxWidth: deviceType === "phone" ? 336 : READABLE_WIDTH_STYLE.maxWidth,
                 borderRadius: 16,
                 overflow: "hidden",
               }

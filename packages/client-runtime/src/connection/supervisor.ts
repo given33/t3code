@@ -11,6 +11,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
+import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Random from "effect/Random";
 import * as Ref from "effect/Ref";
@@ -346,6 +347,7 @@ export class EnvironmentSupervisor extends Context.Service<
     readonly connect: Effect.Effect<void>;
     readonly disconnect: Effect.Effect<void>;
     readonly retryNow: Effect.Effect<void>;
+    readonly confirmedRetries?: Stream.Stream<RpcSession.RpcSession>;
     /** Verifies the live session's HTTP origin and switches to a ready alternate route if it stopped answering. */
     readonly checkHttpOrigin?: Effect.Effect<void>;
     readonly updateEntry?: (entry: ConnectionCatalogEntry) => Effect.Effect<void>;
@@ -387,6 +389,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   };
   const intent = yield* Ref.make(initialIntent);
   const signals = yield* Queue.unbounded<SupervisorSignal>();
+  const confirmedRetries = yield* PubSub.sliding<RpcSession.RpcSession>(1);
   const resetRetryState = yield* Ref.make(false);
   const probeUnanswered = yield* Ref.make(false);
   const state = yield* SubscriptionRef.make<SupervisorConnectionState>(
@@ -1247,6 +1250,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       let recheck = false;
       let longResume = isLongResume(next);
       let mobileResume = isMobileResume(next);
+      let explicitRetry = next._tag === "RetryRequested";
       const startSilentSocketCheck = Effect.gen(function* () {
         silentSocket = yield* Effect.forkChild(awaitSilentSocket(lease, routeKind, longResume));
         recheck = false;
@@ -1361,6 +1365,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
             yield* Ref.set(probeUnanswered, false);
             yield* dropReplacement;
             if (mobileResume) yield* confirmResume;
+            if (explicitRetry) yield* PubSub.publish(confirmedRetries, lease.session);
           }
           yield* probeEvent.exit;
           break;
@@ -1373,6 +1378,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
           return endDuringProbe === "reset";
         }
         mobileResume ||= isMobileResume(probeEvent.signal);
+        explicitRetry ||= probeEvent.signal._tag === "RetryRequested";
         const signalTimeout = probeTimeoutFor(probeEvent.signal, routeKind);
         if (signalTimeout !== undefined) {
           // A retry or network signal wants a definite answer, even when its
@@ -1817,7 +1823,11 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   // Registered before the fibers below so closing the scope interrupts them first.
   // A loop still running when the queue shuts down would report that as a failure.
   yield* Effect.addFinalizer(() =>
-    Queue.shutdown(signals).pipe(Effect.andThen(dropReplacement), Effect.andThen(clearLease)),
+    Queue.shutdown(signals).pipe(
+      Effect.andThen(PubSub.shutdown(confirmedRetries)),
+      Effect.andThen(dropReplacement),
+      Effect.andThen(clearLease),
+    ),
   );
   // A defect in a background listener would otherwise end it for good, silently.
   // Untraced: a span here would stay open for the supervisor's whole lifetime.
@@ -1960,6 +1970,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     connect,
     disconnect,
     retryNow,
+    confirmedRetries: Stream.fromPubSub(confirmedRetries),
     checkHttpOrigin,
     updateEntry,
   });

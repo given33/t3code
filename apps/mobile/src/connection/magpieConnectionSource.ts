@@ -17,10 +17,12 @@ import type { RemovableSubscription } from "./network-state";
 export function magpieConnectionTargets(
   primary: PrimaryConnectionTarget,
   directOnly: boolean,
-  transport?: Pick<MagpieNativeTransport, "directOnly" | "subscribeWakeups" | "primaryTarget">,
+  transport?: Pick<MagpieNativeTransport, "directOnly" | "subscribeWakeups" | "primaryTarget"> &
+    Partial<Pick<MagpieNativeTransport, "pairedTargets">>,
 ) {
   const includeSaved = (id: string) =>
-    (transport?.directOnly ?? directOnly) || id !== primary.environmentId;
+    ((transport?.directOnly ?? directOnly) || id !== primary.environmentId) &&
+    !transport?.pairedTargets?.().some((target) => target.environmentId === id);
   return Layer.merge(
     Layer.effect(
       Persistence.ConnectionTargetStore,
@@ -46,9 +48,10 @@ export function magpieConnectionTargets(
                 const publish = () =>
                   Queue.offerUnsafe(
                     queue,
-                    transport.directOnly
-                      ? []
-                      : [new PrimaryConnectionRegistration({ target: transport.primaryTarget() })],
+                    [
+                      ...(transport.directOnly ? [] : [transport.primaryTarget()]),
+                      ...(transport.pairedTargets?.() ?? []),
+                    ].map((target) => new PrimaryConnectionRegistration({ target })),
                   );
                 const unsubscribe = transport.subscribeWakeups(publish);
                 publish();

@@ -1,6 +1,10 @@
 import { msg } from "gt-i18n";
 import { translatableError } from "./errors/translatable.ts";
-import { decodeFilePreviewText, FILE_TEXT_PREVIEW_MAX_BYTES } from "@t3tools/shared/filePreview";
+import {
+  decodeFilePreviewText,
+  FILE_TEXT_PREVIEW_MAX_BYTES,
+  HTML_RENDER_PREVIEW_MAX_BYTES,
+} from "@t3tools/shared/filePreview";
 
 export function filePreviewResponseSize(
   response: Pick<Response, "ok" | "status" | "headers">,
@@ -35,6 +39,7 @@ export async function readFilePreviewSize(
 export async function readFilePreviewResponse(
   response: Pick<Response, "ok" | "body">,
   signal: AbortSignal,
+  mode?: "html-render",
 ) {
   if (!response.ok) {
     // A streamed error body holds the connection open until GC otherwise.
@@ -42,7 +47,8 @@ export async function readFilePreviewResponse(
     throw translatableError(msg("The file could not be loaded. Reconnect and try again."));
   }
   if (signal.aborted) throw translatableError(msg("Preview cancelled."));
-  const limit = FILE_TEXT_PREVIEW_MAX_BYTES + 1;
+  const limit =
+    (mode === "html-render" ? HTML_RENDER_PREVIEW_MAX_BYTES : FILE_TEXT_PREVIEW_MAX_BYTES) + 1;
   const reader = response.body?.getReader();
   if (!reader)
     throw translatableError(msg("Streaming file previews are unavailable in this runtime."));
@@ -72,5 +78,5 @@ export async function readFilePreviewResponse(
     bytes.set(chunk, offset);
     offset += chunk.length;
   }
-  return decodeFilePreviewText(bytes);
+  return decodeFilePreviewText(bytes, false, mode);
 }

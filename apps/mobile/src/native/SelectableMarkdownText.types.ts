@@ -38,6 +38,7 @@ export interface SelectableMarkdownModel {
 
 export interface MarkdownImageRequest {
   readonly href: string;
+  readonly viewedItemId?: import("@t3tools/contracts").TurnItemId | undefined;
   readonly alt: string | null;
   readonly title: string | null;
 }

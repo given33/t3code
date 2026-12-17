@@ -149,6 +149,7 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
   const observed = yield* Queue.unbounded<EnvironmentThreadState>();
   const latest = yield* Ref.make<EnvironmentThreadState>(EMPTY_ENVIRONMENT_THREAD_STATE);
   const retryCount = yield* Ref.make(0);
+  const confirmedRetries = yield* Queue.unbounded<RpcSession.RpcSession>();
   const subscriptionCount = yield* SubscriptionRef.make(0);
   const loaderCalls = yield* Ref.make(0);
   const lastSubscribeAfterSequence = yield* Ref.make<number | undefined>(undefined);
@@ -227,6 +228,7 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
     connect: Effect.void,
     disconnect: Effect.void,
     retryNow: Ref.update(retryCount, (count) => count + 1),
+    confirmedRetries: Stream.fromQueue(confirmedRetries),
   } satisfies EnvironmentSupervisor.EnvironmentSupervisor["Service"]);
   const cache = Persistence.EnvironmentCacheStore.of({
     loadShell: () => Effect.succeedNone,
@@ -320,6 +322,7 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
     observed,
     latest,
     retryCount,
+    confirmedRetries,
     subscriptionCount,
     loaderCalls,
     lastSubscribeAfterSequence,
@@ -522,6 +525,26 @@ describe("EnvironmentThreads", () => {
       }),
   );
 
+  it.effect("can open a connected thread even when its cache read never settles", () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>();
+      const loading = yield* makeHarness({
+        loadCached: Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)),
+        httpSnapshot: {
+          _tag: "present",
+          snapshot: { snapshotSequence: CACHED_SNAPSHOT_SEQUENCE, projection: BASE_PROJECTION },
+        },
+      }).pipe(Effect.forkChild);
+      yield* Deferred.await(started);
+      yield* TestClock.adjust(0);
+      yield* TestClock.adjust("5 seconds");
+      const harness = yield* Fiber.join(loading);
+      const live = yield* awaitThreadState(harness.observed, (state) => state.status === "live");
+      expect(Option.getOrThrow(live.data)).toEqual(BASE_PROJECTION);
+      expect(yield* Ref.get(harness.removedThreads)).toEqual([]);
+    }),
+  );
+
   it.effect("does not resume past a canceled event whose data was not applied", () =>
     Effect.gen(function* () {
       const resumeCache: NonNullable<Parameters<typeof makeEnvironmentThreadState>[1]> = {
@@ -717,6 +740,101 @@ describe("EnvironmentThreads", () => {
         );
         expect(settled.status).toBe(status);
         expect(yield* Ref.get(harness.loaderCalls)).toBe(after);
+      }),
+  );
+
+  it.effect("a confirmed retry resumes only a stalled read on the matching live session", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        cached: BASE_PROJECTION,
+        streamFor: (count) => (count <= 2 ? Stream.never : undefined),
+      });
+      yield* awaitSubscriptionCount(harness, 1);
+      const previous = Option.getOrThrow(yield* SubscriptionRef.get(harness.supervisorSession));
+      yield* harness.replaceSession;
+      yield* awaitSubscriptionCount(harness, 2);
+      yield* Queue.offer(harness.confirmedRetries, previous);
+      yield* Queue.offer(harness.wakeups, "application-active-probe");
+      yield* TestClock.adjust("1 second");
+      expect(yield* SubscriptionRef.get(harness.subscriptionCount)).toBe(2);
+      const current = Option.getOrThrow(yield* SubscriptionRef.get(harness.supervisorSession));
+      yield* Queue.offer(harness.confirmedRetries, current);
+      yield* awaitSubscriptionCount(harness, 3);
+      yield* awaitThreadState(harness.observed, (state) => state.status === "live");
+      yield* Queue.offer(harness.confirmedRetries, current);
+      yield* TestClock.adjust("1 minute");
+      expect(yield* SubscriptionRef.get(harness.subscriptionCount)).toBe(3);
+    }),
+  );
+
+  it.effect("does not resubscribe a denied thread on timeout or foregrounding", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({ socketSnapshots: true, completionMarker: true });
+      yield* awaitSubscriptionCount(harness, 1);
+      yield* Queue.offer(
+        harness.inputs,
+        new EnvironmentAuthorizationError({
+          message: "Not allowed",
+          requiredScope: "orchestration:read",
+        }),
+      );
+      yield* awaitThreadState(harness.observed, (state) => Option.isSome(state.error));
+      yield* Queue.offer(harness.wakeups, "application-active");
+      yield* TestClock.adjust("1 minute");
+      expect(yield* SubscriptionRef.get(harness.subscriptionCount)).toBe(1);
+      expect(yield* Ref.get(harness.loaderCalls)).toBe(0);
+    }),
+  );
+
+  it.effect.each(["silent", "closed"] as const)(
+    "recovers a %s thread stream before its completion marker on the same session",
+    (mode) =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness({
+          cached: BASE_PROJECTION,
+          streamFor: (count) =>
+            count === 1
+              ? Stream.make(titleUpdated("Uncommitted", CACHED_SNAPSHOT_SEQUENCE + 1)).pipe(
+                  Stream.concat(mode === "silent" ? Stream.never : Stream.empty),
+                )
+              : undefined,
+        });
+        yield* awaitSubscriptionCount(harness, 1);
+        yield* TestClock.adjust(mode === "silent" ? "31 seconds" : "1 second");
+        expect(yield* SubscriptionRef.get(harness.subscriptionCount)).toBe(2);
+        expect(yield* Ref.get(harness.lastSubscribeAfterSequence)).toBe(CACHED_SNAPSHOT_SEQUENCE);
+        const recovered = yield* SubscriptionRef.get(harness.threadState);
+        expect(recovered.status).toBe("live");
+        expect(Option.getOrThrow(recovered.data).thread.title).toBe("Cached thread");
+        yield* TestClock.adjust("1 minute");
+        expect(yield* SubscriptionRef.get(harness.subscriptionCount)).toBe(2);
+        expect(yield* Ref.get(harness.retryCount)).toBe(0);
+      }),
+  );
+
+  it.effect.each(["silent", "marker without data"] as const)(
+    "falls back to HTTP for an incomplete socket-only open on a live connection (%s)",
+    (mode) =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness({
+          socketSnapshots: true,
+          streamFor: (count) =>
+            count !== 1
+              ? undefined
+              : mode === "silent"
+                ? Stream.never
+                : Stream.make(synchronized()).pipe(Stream.concat(Stream.never)),
+          httpSnapshot: {
+            _tag: "present",
+            snapshot: { snapshotSequence: CACHED_SNAPSHOT_SEQUENCE, projection: BASE_PROJECTION },
+          },
+        });
+        yield* awaitSubscriptionCount(harness, 1);
+        expect(yield* Ref.get(harness.loaderCalls)).toBe(0);
+        yield* TestClock.adjust("31 seconds");
+        expect(yield* Ref.get(harness.loaderCalls)).toBe(1);
+        expect((yield* SubscriptionRef.get(harness.threadState)).status).toBe("live");
+        expect(yield* Ref.get(harness.retryCount)).toBe(0);
       }),
   );
 
@@ -2227,7 +2345,7 @@ describe("EnvironmentThreads", () => {
         expect(failed.status).toBe("empty");
         expect(Option.getOrThrow(failed.error)).toBe("Could not synchronize the thread.");
 
-        yield* TestClock.adjust("60 seconds");
+        yield* TestClock.adjust("250 millis");
         expect(yield* SubscriptionRef.get(harness.subscriptionCount)).toBe(2);
 
         yield* Queue.offer(
@@ -2245,6 +2363,8 @@ describe("EnvironmentThreads", () => {
             value.data.value.thread.title === "Recovered thread",
         );
         expect(Option.isNone(recovered.error)).toBe(true);
+        yield* TestClock.adjust("60 seconds");
+        expect(yield* SubscriptionRef.get(harness.subscriptionCount)).toBe(2);
       }),
   );
 

@@ -125,7 +125,20 @@ vi.mock("../layout/workspace/useAndroidWorkspaceNavigation", () => ({
 }));
 vi.mock("./ThreadGitControls", () => ({
   useThreadGitMenuDefinition: () => null,
-  threadTerminalMenu: () => null,
+  threadTerminalMenu: () => ({
+    items: [
+      {
+        id: "terminals",
+        inline: true,
+        items: [{ id: "shell", title: "Shell", onPress: mocks.terminal }],
+      },
+      {
+        id: "scripts",
+        inline: true,
+        items: [{ id: "script", title: "Test script", disabled: true, onPress: mocks.terminal }],
+      },
+    ],
+  }),
 }));
 
 function setup(previous: "Home" | "Thread" | null, onReturnToThread?: () => void, cwd = false) {
@@ -246,6 +259,15 @@ describe("Magpie thread navigation", () => {
     );
     act(() => menu.onPressAction({ nativeEvent: { event: "files-0" } }));
     expect(screen.props.onOpenFilesInspector).toHaveBeenCalledOnce();
+    expect(menu.actions.map((item: { title: string }) => item.title)).toEqual([
+      "Open files",
+      "Shell",
+      "Test script",
+    ]);
+    act(() => menu.onPressAction({ nativeEvent: { event: "script" } }));
+    expect(mocks.terminal).toHaveBeenCalledOnce();
+    act(() => menu.onPressAction({ nativeEvent: { event: "shell" } }));
+    expect(mocks.terminal).toHaveBeenCalledTimes(2);
   });
   it("only offers a way to restore hidden chats in the overflow menu after dismissal", () => {
     using screen = setup(null);

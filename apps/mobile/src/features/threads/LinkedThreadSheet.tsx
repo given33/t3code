@@ -9,6 +9,7 @@ import {
   isLinkedThreadWorking,
   linkedThreadFailure,
   projectMirroredThreadToProjection,
+  restoreHandoffTimeline,
   type LinkedThreadFailure,
   type LinkedThreadTarget,
 } from "@t3tools/client-runtime/linked-thread";
@@ -25,13 +26,14 @@ import {
 import {
   EnvironmentId,
   isThreadMoveMessage,
+  type RunId,
   ThreadId,
   type UnifiedMirrorHandoffHop,
 } from "@t3tools/contracts";
 import { T, useGT, useLocale, useMessages } from "gt-react-native";
 import { useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type * as React from "react";
-import { AppState, Pressable, ScrollView, View } from "react-native";
+import { AppState, Pressable, ScrollView, useWindowDimensions, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
@@ -43,7 +45,9 @@ import { useEnvironments } from "../../state/environments";
 import {
   buildThreadFeed,
   createThreadFeedCache,
+  deriveThreadFeedPresentation,
   formatItemFullDetail,
+  workEntryRowLabel,
   type ThreadFeedActivity,
   type ThreadFeedEntry,
 } from "@t3tools/client-runtime/work-log/thread-feed";
@@ -51,12 +55,35 @@ import { useConnectLinkedEnvironment, useLinkedThreadView } from "../../state/li
 import { peerLinkEnvironment } from "../../state/peerLinks";
 import { useEnvironmentQuery } from "../../state/query";
 import { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
+import { deriveThreadWorkLogSizing } from "../../lib/layout";
+import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
+import { resolveWorkEntryToolPresentation } from "@t3tools/client-runtime/work-log/presentation";
+import {
+  CommandCodeText,
+  ThreadDisclosureChevron,
+  ThreadWorkGroupToggle,
+  WorkLogIcon,
+  workRowSymbolName,
+} from "./thread-work-log";
+import {
+  WorkLogBlock,
+  WorkLogIconSlot,
+  WorkLogLabel,
+  WorkLogPressable,
+  WorkLogRows,
+} from "./work-log-layout";
 import type { LinkedThreadRouteParams } from "./linkedThreadRoute";
 import { ReadOnlyComposerBar } from "./ReadOnlyComposerBar";
 import { ResumableExecutionCard } from "./ResumableExecutionCard";
 import { ThreadMovedDivider } from "./thread-handoff-row";
 import { ThreadInspectorHeader, type ThreadInspectorPresentation } from "./thread-inspector-header";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
+
+function toggleExpanded<Key extends string>(previous: ReadonlySet<Key>, id: Key) {
+  const next = new Set(previous);
+  if (!next.delete(id)) next.add(id);
+  return next;
+}
 
 function ActivityRow(props: {
   readonly activity: ThreadFeedActivity;
@@ -65,11 +92,15 @@ function ActivityRow(props: {
 }) {
   const { activity, target } = props;
   const gt = useGT();
+  const messages = useMessages();
+  const { themeAppearance } = useAppearancePreferences();
+  const color = useMarkdownPreviewStyles().nativeTextStyle.mutedColor;
   const [open, setOpen] = useState(false);
   const row = activity.projectedItem;
+  const saved = props.mirrored || row.item.id.startsWith("thread-import:history:");
   // The stream leaves long output out; an open row reads its item in full through the link.
   const fetched = useEnvironmentQuery(
-    open && activity.fetchesDetail && !props.mirrored
+    open && activity.fetchesDetail && !saved
       ? peerLinkEnvironment.threadItem({
           environmentId: target.viaEnvironmentId,
           input: {
@@ -114,7 +145,7 @@ function ActivityRow(props: {
             : (activity.getFullDetail() ?? activity.detail);
   const output = !open
     ? null
-    : props.mirrored || !activity.fetchesDetail
+    : saved || !activity.fetchesDetail
       ? turnItemOutputText(row.item)
       : fetchedItem
         ? (turnItemOutputText(fetchedItem) ?? gt`No output.`)
@@ -123,43 +154,63 @@ function ActivityRow(props: {
           : fetched.data
             ? gt`Output is no longer available.`
             : gt`Loading output…`;
+  const expandable =
+    activity.canExpand || Boolean(saved && row.item.type === "dynamic_tool" && row.item.output);
+  const icon =
+    row.item.type === "reasoning"
+      ? "brain"
+      : (resolveWorkEntryToolPresentation(activity.workEntry, undefined, messages)?.icon ??
+        workRowSymbolName(activity.icon));
+  const label =
+    activity.groupStandIn?.label ?? workEntryRowLabel(activity.workEntry, open, messages);
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityState={{ expanded: open }}
-      disabled={
-        !activity.canExpand &&
-        !(props.mirrored && row.item.type === "dynamic_tool" && row.item.output)
-      }
-      onPress={() => setOpen(!open)}
-      className="active:opacity-70"
-    >
-      <Text
-        numberOfLines={open ? undefined : 1}
-        className={`font-mono text-xs ${activity.status === "failure" ? "text-danger-foreground" : "text-foreground-muted"}`}
+    <View>
+      <WorkLogPressable
+        accessibilityRole={expandable ? "button" : undefined}
+        accessibilityLabel={label}
+        accessibilityState={expandable ? { expanded: open } : undefined}
+        disabled={!expandable}
+        onPress={() => setOpen(!open)}
       >
-        {activity.summary}
-      </Text>
+        <WorkLogIconSlot>
+          <WorkLogIcon icon={icon} color={color} />
+        </WorkLogIconSlot>
+        <WorkLogLabel tone={activity.status === "failure" ? "danger" : "default"}>
+          {label}
+        </WorkLogLabel>
+        {expandable ? (
+          <ThreadDisclosureChevron
+            expanded={open}
+            collapsedDirection="down"
+            size={11}
+            tintColor={color}
+          />
+        ) : null}
+      </WorkLogPressable>
       {body ? (
-        <View className="mt-1 rounded-lg bg-subtle p-2">
-          <Text selectable className="font-mono text-xs text-foreground-muted">
-            {body}
-          </Text>
+        <View className="pb-1 pt-0.5">
+          {call?.command ? (
+            <CommandCodeText command={call.command} theme={themeAppearance} />
+          ) : (
+            <Text selectable className="font-mono text-xs text-foreground-muted">
+              {body}
+            </Text>
+          )}
         </View>
       ) : null}
-      {output ? (
-        <View className="mt-1 rounded-lg bg-subtle p-2">
-          <Text selectable className="font-mono text-xs text-foreground-muted">
+      {output && output !== body ? (
+        <ScrollView nestedScrollEnabled directionalLockEnabled className="max-h-60 pb-1">
+          <Text selectable className="font-mono text-2xs leading-normal text-foreground-muted">
             {output}
           </Text>
-        </View>
+        </ScrollView>
       ) : null}
       {open && fetched.error ? (
         <View className="mt-1.5 self-start">
           <Button size="compact" tone="secondary" label={gt`Try again`} onPress={fetched.refresh} />
         </View>
       ) : null}
-    </Pressable>
+    </View>
   );
 }
 
@@ -172,21 +223,64 @@ function LinkedThreadEntry(props: {
   readonly target: LinkedThreadTarget;
   readonly mirrored: boolean;
   readonly history: readonly UnifiedMirrorHandoffHop[] | undefined;
+  readonly toggleRun: (id: RunId) => void;
+  readonly toggleGroup: (id: string) => void;
+  readonly rowSizing: ReturnType<typeof deriveThreadWorkLogSizing>;
 }) {
   const { entry } = props;
   const styles = useMarkdownPreviewStyles();
+  const { themeAppearance } = useAppearancePreferences();
+  const iconColor = styles.nativeTextStyle.mutedColor;
+  if (entry.type === "run-fold") {
+    return (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: entry.expanded }}
+        hitSlop={4}
+        className="min-h-11 min-w-0 flex-row items-center gap-2"
+        onPress={() => props.toggleRun(entry.runId)}
+      >
+        <Text
+          numberOfLines={1}
+          className="shrink font-t3-medium text-sm tabular-nums text-foreground-muted"
+        >
+          {entry.label}
+        </Text>
+        <ThreadDisclosureChevron
+          expanded={entry.expanded}
+          collapsedDirection="right"
+          size={15}
+          tintColor={iconColor}
+        />
+      </Pressable>
+    );
+  }
+  if (entry.type === "work-toggle") {
+    return (
+      <ThreadWorkGroupToggle
+        {...entry}
+        environmentId={props.target.environmentId}
+        rowSizing={props.rowSizing}
+        iconSubtleColor={iconColor}
+        themeAppearance={themeAppearance}
+        onToggle={() => props.toggleGroup(entry.groupId)}
+      />
+    );
+  }
   if (entry.type === "activity-group") {
     return (
-      <View className="gap-1.5">
-        {entry.activities.map((activity) => (
-          <ActivityRow
-            key={activity.id}
-            activity={activity}
-            target={props.target}
-            mirrored={props.mirrored}
-          />
-        ))}
-      </View>
+      <WorkLogBlock continues={entry.continuesWorkLog}>
+        <WorkLogRows>
+          {entry.activities.map((activity) => (
+            <ActivityRow
+              key={activity.id}
+              activity={activity}
+              target={props.target}
+              mirrored={props.mirrored}
+            />
+          ))}
+        </WorkLogRows>
+      </WorkLogBlock>
     );
   }
   // A message the agent sent with a tool reads as its own words, as on the thread screen.
@@ -350,16 +444,40 @@ export function LinkedThreadView(props: {
       ? null
       : linkedThreadFailure(error, { via, label }, m);
   const [feedCache] = useState(() => createThreadFeedCache());
-  const feed =
-    projection === null
-      ? []
-      : buildThreadFeed(projection.visibleTurnItems, {
-          attempts: projection.attempts,
-          nodes: projection.nodes,
-          cache: feedCache,
-          resolve: m,
-          locale,
-        });
+  const [expandedRuns, setExpandedRuns] = useState<ReadonlySet<RunId>>(() => new Set());
+  const [expandedGroups, setExpandedGroups] = useState<ReadonlySet<string>>(() => new Set());
+  const { appearance } = useAppearancePreferences();
+  const { fontScale } = useWindowDimensions();
+  const rowSizing = deriveThreadWorkLogSizing({ baseFontSize: appearance.baseFontSize, fontScale });
+  const rawFeed = useMemo(
+    () =>
+      projection === null
+        ? []
+        : buildThreadFeed(restoreHandoffTimeline(projection.visibleTurnItems), {
+            attempts: projection.attempts,
+            nodes: projection.nodes,
+            cache: feedCache,
+            resolve: m,
+            locale,
+          }),
+    [projection, feedCache, m, locale],
+  );
+  const feed = useMemo(
+    () =>
+      deriveThreadFeedPresentation(
+        rawFeed,
+        null,
+        expandedRuns,
+        expandedGroups,
+        null,
+        false,
+        feedCache,
+        undefined,
+        m,
+        locale,
+      ),
+    [rawFeed, expandedRuns, expandedGroups, feedCache, m, locale],
+  );
   const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
   // Follows new items only while the reader is already at the end.
   const atEnd = useRef(true);
@@ -658,6 +776,11 @@ export function LinkedThreadView(props: {
                   target={target}
                   mirrored={record !== null}
                   history={projection.thread.handoffHistory}
+                  rowSizing={rowSizing}
+                  toggleRun={(id) => setExpandedRuns((previous) => toggleExpanded(previous, id))}
+                  toggleGroup={(id) =>
+                    setExpandedGroups((previous) => toggleExpanded(previous, id))
+                  }
                 />
               ))}
               {record ? (

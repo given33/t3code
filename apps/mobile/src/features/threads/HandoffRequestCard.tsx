@@ -10,6 +10,7 @@ import {
   linkRequestFailureMessage,
   type LinkableMachine,
 } from "@t3tools/client-runtime/link-request";
+import { handoffReason, isHandoffProbeTimeout } from "@t3tools/client-runtime/state/peerLinks";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -101,13 +102,13 @@ function PendingHandoffRequest(props: {
   const outboxWaiting = useQueuedThreadKeys().has(
     scopedThreadKey(props.environmentId, item.threadId),
   );
-  const options = targets.data?.options ?? [];
+  const options = targets.successResult?.value.options ?? [];
   // Machines this client is connected to that the thread's environment has no link to yet.
   // Linking is changed on this thread's machine too, which this session may not be allowed to.
   const mayLinkHere = useAtomValue(peerLinkEnvironment.link.permissionAtom(props.environmentId));
   const linkable = handoffLinkCandidates(useLinkableMachines(props.environmentId, true)).filter(
     (machine) =>
-      targets.data !== null &&
+      targets.successResult !== null &&
       mayLinkHere &&
       !options.some((option) => option.environmentId === machine.environmentId),
   );
@@ -125,7 +126,7 @@ function PendingHandoffRequest(props: {
     (toLink !== undefined || chosen?.projectSelectionRequired === true);
   const project = useHandoffProject(
     { environmentId: props.environmentId, threadId: item.threadId },
-    target?.environmentId,
+    target,
     needsProject,
     busy !== null || !canMove,
     chosen?.projectChoices,
@@ -156,7 +157,11 @@ function PendingHandoffRequest(props: {
     });
     if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
     const failure = squashAtomCommandFailure(result);
-    setError(failure instanceof Error ? failure.message : gt`The thread could not be moved.`);
+    setError(
+      failure instanceof Error
+        ? handoffReason(failure.message, m)
+        : gt`The thread could not be moved.`,
+    );
   };
 
   /** Links the thread's environment to `machine`; resolves to what went wrong, or null. */
@@ -212,8 +217,10 @@ function PendingHandoffRequest(props: {
         <Text className="font-sans text-xs text-foreground-muted">
           {outboxWaiting
             ? gt`A message is still waiting to send from this device. Send or discard it first.`
-            : targets.data === null
-              ? (targets.error ?? gt`Asking linked machines…`)
+            : !targets.successResult
+              ? targets.error && !targets.isPending
+                ? handoffReason(targets.error, m)
+                : gt`Asking linked machines…`
               : options.length === 0 && linkable.length === 0
                 ? gt`This machine has no linked machines.`
                 : gt`It moves with its conversation and its code, uncommitted changes included. This copy becomes read-only.`}
@@ -234,7 +241,7 @@ function PendingHandoffRequest(props: {
             <ListChoiceRow
               key={option.environmentId}
               label={option.label}
-              {...(option.reason === null ? {} : { description: option.reason })}
+              {...(option.reason === null ? {} : { description: handoffReason(option.reason, m) })}
               selected={chosen?.environmentId === option.environmentId}
               separated={index > 0}
               disabled={
@@ -287,10 +294,18 @@ function PendingHandoffRequest(props: {
         </>
       ) : null}
       {project.picker}
-      {needsProject && project.picker === null && project.clone === undefined ? (
-        <Text className="font-sans text-xs text-foreground-muted">
-          {chosen?.reason ?? gt`No project is available on this machine.`}
-        </Text>
+      {targets.error ||
+      options.some((option) => isHandoffProbeTimeout(option.reason)) ||
+      (needsProject && !project.projectId && !project.clone) ? (
+        <Button
+          label={targets.error ? gt`Retry` : gt`Refresh`}
+          disabled={busy !== null || targets.isPending}
+          onPress={() => {
+            setError(null);
+            project.refresh();
+            targets.refresh();
+          }}
+        />
       ) : null}
       <Button
         label={

@@ -16,12 +16,38 @@ export type MagpieVoiceHudProps = {
 
 export const SILENCE: readonly number[] = Array.from({ length: 13 }, () => 0);
 
-export function voiceStageGeometry(width: number, height: number, bottom: number, tabInset = 0) {
-  const stageWidth = Math.min(width, 520);
-  const stageHeight = Math.min(stageWidth * 0.76336, 350, height * 0.55);
-  const inset = Math.max(0, bottom - 34, tabInset);
-  const left = (width - stageWidth) / 2;
+type VoiceViewport = { width: number; height: number; pageX: number; pageY: number };
+
+type VoiceInsets = {
+  readonly top?: number;
+  readonly left?: number;
+  readonly right?: number;
+  readonly keyboardHeight?: number;
+  readonly fontScale?: number;
+};
+
+export function voiceStageGeometry(
+  width: number,
+  height: number,
+  bottom: number,
+  tabInset = 0,
+  safe: VoiceInsets = {},
+) {
+  const safeWidth = Math.max(0, width - (safe.left ?? 0) - (safe.right ?? 0));
+  const inset = Math.max(0, bottom - 34, tabInset, safe.keyboardHeight ?? 0);
+  const available = Math.max(0, height - (safe.top ?? 0) - inset);
+  const stageWidth = Math.min(safeWidth, 720, Math.max(320, available * 1.5));
+  const stageHeight = Math.min(stageWidth * 0.76336, 400, available * 0.55);
+  const left = (safe.left ?? 0) + (safeWidth - stageWidth) / 2;
   const top = height - inset - stageHeight;
+  const editHeight = Math.min(
+    102 + 48 * Math.max(0, (safe.fontScale ?? 1) - 1),
+    Math.max(0, available - stageHeight * 0.74 - 24),
+  );
+  const bubbleBottom = Math.min(
+    available - editHeight - 12,
+    Math.max(stageHeight + 25, Math.min(stageHeight + 80, available * 0.435)),
+  );
   const wing = (start: number, end: number) => ({
     left: left + stageWidth * start,
     right: left + stageWidth * end,
@@ -33,14 +59,24 @@ export function voiceStageGeometry(width: number, height: number, bottom: number
     stageHeight,
     inset,
     left,
+    top,
+    centerOffset: left + stageWidth / 2 - width / 2,
     cancel: wing(0, 0.45),
     edit: wing(0.55, 1),
-    bubbleBottom: Math.min(height - 124, Math.max(stageHeight + inset + 25, height * 0.435)),
-    editWidth: Math.min(width * 0.9, 420),
+    bubbleBottom: inset + Math.max(0, bubbleBottom),
+    editWidth: Math.min(safeWidth * 0.9, Math.max(420, stageWidth * 0.84)),
+    editHeight,
+    domeClearance: Math.max(0, bottom - inset),
   };
 }
 
-export function voiceBubbleFrame(width: number, editWidth: number, cancel: number, edit: number) {
+export function voiceBubbleFrame(
+  width: number,
+  editWidth: number,
+  cancel: number,
+  edit: number,
+  editHeight = 102,
+) {
   "worklet";
   const normal = Math.min(width * 0.42, 162);
   const bubbleWidth =
@@ -48,7 +84,7 @@ export function voiceBubbleFrame(width: number, editWidth: number, cancel: numbe
   const offset = (Math.max(53, width * 0.164) - width / 2) * cancel;
   return {
     width: bubbleWidth,
-    height: 78 + edit * 24,
+    height: Math.min(78, editHeight) + edit * Math.max(0, editHeight - 78),
     offset,
     tail: Math.min(editWidth * 0.32, width * 0.29) * edit,
   };
@@ -63,7 +99,7 @@ type Gesture = { dx: number; dy: number; x0: number; y0: number; moveX: number; 
 
 export function useVoiceHud(
   props: MagpieVoiceHudProps,
-  input: {
+  input: VoiceInsets & {
     readonly width: number;
     readonly height: number;
     readonly bottom: number;
@@ -89,6 +125,7 @@ export function useVoiceHud(
   const samples = useRef(SILENCE);
   const previousState = useRef(state);
   const [stage, setStage] = useState<MagpieVoiceState | null>(null);
+  const [viewport, setViewport] = useState<VoiceViewport | null>(null);
   const insertText = useEffectEvent((text: string, edit: boolean) => {
     props.onInsert(text, edit);
     if (edit) props.onFocus?.();
@@ -97,6 +134,7 @@ export function useVoiceHud(
     const previous = previousState.current;
     previousState.current = next;
     if (next.phase === "starting" && previous.phase !== "starting") {
+      setViewport(null);
       setElapsed(0);
       samples.current = SILENCE;
       input.sample(SILENCE);
@@ -178,12 +216,14 @@ export function useVoiceHud(
     return () => clearTimeout(timer);
   }, [recording]);
   const geometry = voiceStageGeometry(
-    input.width,
-    input.height,
+    viewport?.width ?? input.width,
+    viewport?.height ?? input.height,
     input.bottom,
     input.hidesTabBar ? 0 : bottomTabInset,
+    input,
   );
-  const origin = useRef({ x: 0, y: 0 });
+  const pageX = viewport?.pageX ?? 0;
+  const pageY = viewport?.pageY ?? 0;
   const shouldStart = useEffectEvent(() => !props.disabled);
   const press = useEffectEvent(() => {
     if (!input.reduced) input.scale(0.89);
@@ -194,8 +234,8 @@ export function useVoiceHud(
       event.dx,
       event.dy,
       magpieVoiceGesture(
-        { x: event.x0 - origin.current.x, y: event.y0 - origin.current.y },
-        { x: event.moveX - origin.current.x, y: event.moveY - origin.current.y },
+        { x: event.x0 - pageX, y: event.y0 - pageY },
+        { x: event.moveX - pageX, y: event.moveY - pageY },
         geometry.cancel,
         geometry.edit,
       ),
@@ -223,7 +263,7 @@ export function useVoiceHud(
   return {
     stage,
     geometry,
-    origin,
+    setViewport,
     exited,
     state,
     session,

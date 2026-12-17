@@ -22,6 +22,7 @@ const NativeSidebarTabBar = requireNativeView<
     showsCompose: boolean;
     composeLabel: string;
     compact?: boolean;
+    frosted?: boolean;
     onSelectionChange: (event: NativeSyntheticEvent<{ tab: string }>) => void;
     onCompose: () => void;
   }
@@ -85,12 +86,6 @@ export function WorkspaceTabDock(props: {
         ...(width === undefined ? { right: 0 } : { width }),
       }}
     >
-      {drawer ? (
-        <View
-          pointerEvents="none"
-          className="absolute inset-x-0 bottom-0 h-[80px] bg-linear-to-b from-screen/0 via-screen/80 to-screen"
-        />
-      ) : null}
       <NativeSidebarTabBar
         key={tabBarKey}
         tabs={tabs}
@@ -105,6 +100,7 @@ export function WorkspaceTabDock(props: {
         showsCompose={onCompose !== undefined}
         composeLabel={compose?.label ?? ""}
         compact={compact}
+        frosted={drawer}
         onCompose={() => onCompose?.()}
         onSelectionChange={({ nativeEvent }) => {
           const tab = tabs.find((candidate) => candidate === nativeEvent.tab);

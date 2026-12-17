@@ -69,7 +69,9 @@ function mountedFlag(label: string) {
     const { registry } = get;
     registry.set(flag, true);
     // `get` is closed before finalizers run, so it cannot clear the flag.
-    get.addFinalizer(() => registry.set(flag, false));
+    get.addFinalizer(() => {
+      if (registry.getNodes().has(flag)) registry.set(flag, false);
+    });
     return null;
   }).pipe(Atom.withLabel(`${label}-mount`));
   return { flag, mount };

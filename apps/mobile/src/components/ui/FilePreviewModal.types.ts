@@ -32,6 +32,8 @@ export interface ResolvedFilePreviewDocument extends FilePreviewMetadata {
 export interface FilePreviewImage extends FilePreviewMetadata {
   readonly uri?: string;
   readonly failed?: boolean;
+  readonly failureMessage?: string;
+  readonly remote?: boolean;
 }
 
 /** Opens before every URL resolves; images keep their slot as URLs arrive. */
@@ -53,6 +55,7 @@ export interface FilePreviewModalProps {
 /** A platform's viewer for one presentation, once FilePreviewSession has resolved it. */
 export interface FilePreviewViewerProps {
   readonly source: ResolvedFilePreviewSource;
+  readonly onRetryImage?: (index: number) => void;
   readonly onRequestClose: () => void;
   readonly onOpenError?: (error: unknown) => void;
   readonly onAttachFile?: AttachPreviewFile | undefined;

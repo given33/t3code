@@ -12,6 +12,7 @@ import {
   useNativeColumnLayoutMetrics,
 } from "../../native/native-layout-metrics";
 import { workspaceSearchBottomClearance } from "../layout/workspace/workspace-tabs-state";
+import { MagpieWorkspaceDrawerContext } from "../layout/workspace/MagpieWorkspaceDrawerScope";
 import {
   useWorkspaceTabControls,
   useWorkspaceTabsSelector,
@@ -45,6 +46,7 @@ export function ThreadUndoNotice(props: {
   const workspace = useWorkspaceTabControls();
   const threadsTab = useWorkspaceTabsSelector((state) => state.tabs.threads);
   const deviceType = useDeviceType();
+  const padDrawer = use(MagpieWorkspaceDrawerContext) && deviceType === "pad";
   const keyboardHeight = useKeyboardState((keyboard) => keyboard.height);
   const fabTop = use(FabTopContext);
   const horizontalInsets =
@@ -55,7 +57,7 @@ export function ThreadUndoNotice(props: {
       : { left: 12, right: 12 };
   // The Duo's native tab pill extends above the 48-point toolbar reservation.
   const workspacePadding =
-    useDuoBottomBarInset() === undefined
+    useDuoBottomBarInset() === undefined && !padDrawer
       ? deviceType === "phone" && keyboardHeight === 0
         ? 32
         : 16

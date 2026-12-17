@@ -29,12 +29,45 @@ const state = vi.hoisted(() => ({
   statusAtom: null as unknown,
   refsAtom: null as unknown,
   options: vi.fn(),
+  probe: false,
+  retry: vi.fn(),
   start: vi.fn(),
   running: false,
 }));
 
+vi.mock(import("~/state/presentation"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  useEnvironmentPresentation: () => ({
+    isReady: true,
+    presentation: {
+      connection: { phase: "connected" },
+      entry: { target: { label: "This Mac", routes: [] } },
+    } as never,
+  }),
+}));
+
 vi.mock(import("~/state/threadHandoff"), async (importOriginal) => {
   const actual = await importOriginal();
+  const checked = Atom.make(() => state.retry.mock.calls.length > 0);
+  const probe = Atom.readable(
+    (get) => {
+      const recovered = get(checked);
+      return AsyncResult.success({
+        options: [
+          {
+            environmentId: "other",
+            label: "Studio",
+            reason: recovered ? null : "Not answering right now.",
+            projectId: recovered ? "project" : null,
+          },
+        ],
+      });
+    },
+    (refresh) => {
+      state.retry();
+      refresh(checked);
+    },
+  );
   const options = Atom.make(
     AsyncResult.success({
       options: [
@@ -56,7 +89,7 @@ vi.mock(import("~/state/threadHandoff"), async (importOriginal) => {
       ...actual.threadHandoffEnvironment,
       options: ((target: unknown) => {
         state.options(target);
-        return options;
+        return state.probe ? probe : options;
       }) as never,
       start: {
         ...actual.threadHandoffEnvironment.start,
@@ -402,6 +435,41 @@ function Panel({
     </ChatCanvasContext>
   );
 }
+
+it("rechecks a timed-out machine in the Chinese menu without starting a handoff", async () => {
+  using fixture = setup({ workspaceRoot: "/work/plain", folder: "/work/plain" });
+  state.start.mockClear();
+  state.retry.mockClear();
+  state.probe = true;
+  const select = vi.fn();
+  try {
+    await using _screen = await render(
+      <Panel
+        fixture={fixture}
+        onMachines
+        onSelectHandoffTarget={select}
+        onThreadHandoff={vi.fn()}
+      />,
+      { locale: "zh" },
+    );
+    await page.getByRole("button", { name: /This Mac/ }).click();
+    await expect.element(page.getByText("当前机器")).toBeInTheDocument();
+    await expect.element(page.getByText("已关联的机器")).toBeInTheDocument();
+    await expect.element(page.getByText("在另一台机器上继续…")).toBeInTheDocument();
+    await expect
+      .element(page.getByRole("menuitem", { name: /Studio.*暂未响应/ }))
+      .toHaveAttribute("aria-disabled", "true");
+    await page.getByRole("menuitem", { name: /重新检查/ }).click();
+    expect(state.retry).toHaveBeenCalledOnce();
+    await expect
+      .element(page.getByRole("menuitem", { name: /Studio.*在线/ }))
+      .not.toHaveAttribute("aria-disabled", "true");
+    expect(state.start).not.toHaveBeenCalled();
+    expect(select).not.toHaveBeenCalled();
+  } finally {
+    state.probe = false;
+  }
+});
 
 it("offers only handoff on a locked machine and leaves drafts on their regular picker", async () => {
   using fixture = setup({ workspaceRoot: "/work/plain", folder: "/work/plain" });

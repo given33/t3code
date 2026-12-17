@@ -64,6 +64,8 @@ import {
 } from "../layout/AdaptiveWorkspaceLayout";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { ThreadRouteScreen } from "../threads/ThreadRouteScreen";
+import { useMagpieEmbed } from "../threads/MagpieEmbedContext";
+import { StaticHtmlPreview } from "./StaticHtmlPreview";
 import { FilePreviewLoading, FilePreviewNotice } from "./FilePreviewFeedback";
 import { FileMarkdownPreview } from "./FileMarkdownPreview";
 import { FileTreeBrowser } from "./FileTreeBrowser";
@@ -95,6 +97,7 @@ import {
   isSvgImagePreviewFile,
   isVideoPreviewFile,
   needsWorkspaceFileContents,
+  workspaceBrowserPreview,
 } from "./filePath";
 import { useWorkspaceFileAssetUrlState } from "./workspaceFileAssetUrl";
 import { MOBILE_FULL_FILE_MAX_BYTES, useFullFileText } from "./useFullFileText";
@@ -231,6 +234,8 @@ function defaultViewMode(path: string | null): FileViewMode {
 
 function FileContent(props: {
   readonly activeMode: FileViewMode;
+  readonly browserPreview: ReturnType<typeof workspaceBrowserPreview>;
+  readonly onShowSource: () => void;
   readonly cwd: string;
   readonly environmentId: EnvironmentId;
   readonly previewUri: string | null;
@@ -261,7 +266,7 @@ function FileContent(props: {
   const reservedHeaderInset = props.truncated ? barOverlap : 0;
   const isMarkdown = isMarkdownPreviewFile(props.relativePath);
   const delimiter = filePreviewDelimiter({ name: props.relativePath });
-  const isBrowserFile = isWorkspaceBrowserPreviewPath(props.relativePath);
+  const isBrowserFile = props.browserPreview === "asset";
   const isImageFile = isWorkspaceImagePreviewPath(props.relativePath);
   const isVideoFile = isVideoPreviewFile(props.relativePath);
   const isAudioFile = isAudioPreviewFile(props.relativePath);
@@ -325,13 +330,32 @@ function FileContent(props: {
   if (props.fileError && props.fileContents === null) {
     return (
       <View className="flex-1 items-center justify-center bg-sheet px-6">
-        <EmptyState title={gt`File unavailable`} detail={props.fileError} />
+        <EmptyState
+          title={gt`File unavailable`}
+          detail={
+            props.browserPreview === "static-html" ? gt`Could not read this file.` : props.fileError
+          }
+        />
       </View>
     );
   }
 
   if (props.fileContents === null) {
     return <FilePreviewLoading message={gt`Loading file...`} />;
+  }
+
+  if (
+    props.activeMode === "preview" &&
+    props.browserPreview === "static-html" &&
+    !props.truncated
+  ) {
+    return (
+      <StaticHtmlPreview
+        text={props.fileContents}
+        title={basename(props.relativePath)}
+        onFallback={props.onShowSource}
+      />
+    );
   }
 
   return (
@@ -744,14 +768,17 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
   const isVideoFile = relativePath !== null && isVideoPreviewFile(relativePath);
   const isAudioFile = relativePath !== null && !isVideoFile && isAudioPreviewFile(relativePath);
   const isEpubFile = relativePath !== null && filePreviewKind({ name: relativePath }) === "epub";
-  const isBrowserFile =
-    relativePath !== null && !isVideoFile && isWorkspaceBrowserPreviewPath(relativePath);
+  const browserPreview = workspaceBrowserPreview(
+    relativePath,
+    useMagpieEmbed().embeddedMode === "magpie-omni",
+  );
+  const staticHtml = browserPreview === "static-html";
   const isImageFile =
     relativePath !== null && !isVideoFile && isWorkspaceImagePreviewPath(relativePath);
   const canPreview =
     relativePath !== null &&
     (isMarkdownPreviewFile(relativePath) ||
-      isBrowserFile ||
+      browserPreview !== null ||
       isImageFile ||
       isVideoFile ||
       isAudioFile ||
@@ -773,6 +800,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
       relativePath,
       metadataKind: metadata.data?.kind,
       activeMode: resolvedActiveMode,
+      browserPreview,
     });
   const readPath =
     relativePath && isAbsolutePath(relativePath)
@@ -792,7 +820,9 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
     environmentId,
     threadId,
     absolutePath:
-      fileData?.truncated === true && fileData.byteLength <= MOBILE_FULL_FILE_MAX_BYTES
+      !staticHtml &&
+      fileData?.truncated === true &&
+      fileData.byteLength <= MOBILE_FULL_FILE_MAX_BYTES
         ? targetPath
         : null,
     revision: `${fileData?.byteLength ?? 0}:${fileRefreshCount}`,
@@ -801,7 +831,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
     !nativeDocument &&
     !metadataPending &&
     directoryPath === null &&
-    (isBrowserFile || isImageFile || isVideoFile || isAudioFile || isEpubFile)
+    (browserPreview === "asset" || isImageFile || isVideoFile || isAudioFile || isEpubFile)
       ? relativePath
       : null;
   const assetPreview = useWorkspaceFileAssetUrlState({
@@ -821,7 +851,11 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
     presentation !== "download" &&
     (metadata.data?.byteLength ?? Infinity) <= MOBILE_FULL_FILE_MAX_BYTES;
   const decodedTextResource = needsDecodedText ? fileResource : null;
-  const decodedTextUrlResult = useFreshAssetUrl(environmentId, decodedTextResource, 0);
+  const decodedTextUrlResult = useFreshAssetUrl(
+    environmentId,
+    decodedTextResource,
+    staticHtml ? fileRefreshCount : 0,
+  );
   const decodedTextUrl =
     AsyncResult.isSuccess(decodedTextUrlResult) && !decodedTextUrlResult.waiting
       ? decodedTextUrlResult.value
@@ -835,6 +869,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
           resource: decodedTextResource,
           sizeBytes: metadata.data?.byteLength ?? 0,
           revision: fileRefreshCount,
+          staticHtml,
         })
       : noAttachmentText,
   );
@@ -1108,7 +1143,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
               }),
           } as const)
         : null,
-      isBrowserFile && typeof assetPreviewUri === "string"
+      browserPreview === "asset" && typeof assetPreviewUri === "string"
         ? ({
             id: "open-browser",
             title: Platform.OS === "ios" ? gt`Open in Safari` : gt`Open in browser`,
@@ -1118,13 +1153,17 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
           } as const)
         : null,
       resolvedActiveMode === "preview" &&
-      (isBrowserFile || isImageFile || isVideoFile || isAudioFile || isEpubFile)
+      (browserPreview !== null || isImageFile || isVideoFile || isAudioFile || isEpubFile)
         ? ({
             id: "refresh",
             title: gt({ context: "verb, reloads the file" })`Refresh`,
             icon: "arrow.clockwise",
             inline: false,
             onPress: async () => {
+              if (staticHtml) {
+                setFileRefreshCount((count) => count + 1);
+                await fileQuery.refresh();
+              }
               if (isVideoFile || isAudioFile || isEpubFile) await assetPreview.refresh();
               setPreviewRevision((current) => current + 1);
             },
@@ -1256,6 +1295,8 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
           <FileContent
             key={previewKey}
             activeMode={resolvedActiveMode}
+            browserPreview={browserPreview}
+            onShowSource={() => setModeOverride({ path: relativePath, mode: "source" })}
             cwd={cwd ?? ""}
             environmentId={environmentId}
             previewUri={previewUri}

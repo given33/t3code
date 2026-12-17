@@ -3192,90 +3192,111 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
-  it.effect("samples a next-prompt suggestion after a completed root turn", () =>
-    Effect.gen(function* () {
-      const nativeThreadId = "suggest-thread";
-      const nativeTurnId = "suggest-turn";
-      const prompt = "Add a subtract function.";
-      const transcript = makeCodexReplayTranscript({
-        scenario: "prompt-suggestion",
-        entries: [
-          ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }),
-          {
-            type: "emit_inbound",
-            label: "turn/completed",
-            frame: {
-              method: "turn/completed",
-              params: {
-                threadId: nativeThreadId,
-                turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
-              },
+  it.effect.each([false, true])(
+    "samples a next-prompt suggestion after a completed root turn (transient timeout: %s)",
+    (timeout) =>
+      Effect.gen(function* () {
+        const nativeThreadId = "suggest-thread";
+        const nativeTurnId = "suggest-turn";
+        const prompt = "Add a subtract function.";
+        const timeoutReply = yield* Deferred.make<void>();
+        const sampleRequest = (id: number) => ({
+          type: "expect_outbound" as const,
+          label: "thread/sample",
+          frame: {
+            id,
+            method: "thread/sample",
+            params: {
+              threadId: nativeThreadId,
+              expectedTurnId: nativeTurnId,
+              prompt: CodexAdapterV2.CODEX_PROMPT_SUGGESTION_PROMPT,
+              effort: "low",
             },
           },
-          {
-            type: "expect_outbound",
-            label: "thread/sample",
-            frame: {
-              id: 4,
-              method: "thread/sample",
-              params: {
-                threadId: nativeThreadId,
-                expectedTurnId: nativeTurnId,
-                prompt: CodexAdapterV2.CODEX_PROMPT_SUGGESTION_PROMPT,
-                effort: "low",
+        });
+        const transcript = makeCodexReplayTranscript({
+          scenario: "prompt-suggestion",
+          entries: [
+            ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }),
+            {
+              type: "emit_inbound",
+              label: "turn/completed",
+              frame: {
+                method: "turn/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+                },
               },
             },
-          },
-          {
-            type: "emit_inbound",
-            label: "thread/sample",
-            frame: {
-              id: 4,
-              result: {
-                sourceTurnId: nativeTurnId,
-                responseId: "resp-suggest",
-                text: "  add tests for subtract\n",
-                inputTokens: 11448,
-                cachedInputTokens: 11264,
-                outputTokens: 16,
+            sampleRequest(4),
+            ...(timeout
+              ? [
+                  {
+                    type: "emit_inbound" as const,
+                    label: "sample timeout",
+                    frame: { id: 4, error: { code: -32603, message: "sample timed out" } },
+                  },
+                  sampleRequest(5),
+                ]
+              : []),
+            {
+              type: "emit_inbound",
+              label: "thread/sample",
+              frame: {
+                id: timeout ? 5 : 4,
+                result: {
+                  sourceTurnId: nativeTurnId,
+                  responseId: "resp-suggest",
+                  text: "  add tests for subtract\n",
+                  inputTokens: 11448,
+                  cachedInputTokens: 11264,
+                  outputTokens: 16,
+                },
               },
             },
-          },
-        ],
-      });
-      const harness = yield* makeCodexReplayHarness(
-        transcript,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        Effect.succeed(true),
-      );
-      const turnInput = makeCodexTestTurnInput({
-        threadId: harness.threadId,
-        providerThread: harness.providerThread,
-        now: yield* DateTime.now,
-        attemptId: RunAttemptId.make("suggest-attempt"),
-        text: prompt,
-      });
-      yield* harness.runtime.startTurn(turnInput);
-      yield* harness.until(() =>
-        harness.events.some((event) => event.type === "prompt_suggestion.updated"),
-      );
-      assert.deepEqual(
-        harness.events.filter((event) => event.type === "prompt_suggestion.updated"),
-        [
-          {
-            type: "prompt_suggestion.updated",
-            driver: CodexAdapterV2.CODEX_DRIVER_KIND,
-            threadId: harness.threadId,
-            runId: turnInput.runId,
-            text: "add tests for subtract",
-          },
-        ],
-      );
-    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+          ],
+        });
+        const harness = yield* makeCodexReplayHarness(
+          transcript,
+          undefined,
+          undefined,
+          undefined,
+          (entry) =>
+            entry.label === "sample timeout"
+              ? Deferred.succeed(timeoutReply, undefined).pipe(Effect.asVoid)
+              : Effect.void,
+          undefined,
+          Effect.succeed(true),
+        );
+        const turnInput = makeCodexTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("suggest-attempt"),
+          text: prompt,
+        });
+        yield* harness.runtime.startTurn(turnInput);
+        if (timeout) {
+          yield* Deferred.await(timeoutReply);
+          yield* TestClock.adjust("2 seconds");
+        }
+        yield* harness.until(() =>
+          harness.events.some((event) => event.type === "prompt_suggestion.updated"),
+        );
+        assert.deepEqual(
+          harness.events.filter((event) => event.type === "prompt_suggestion.updated"),
+          [
+            {
+              type: "prompt_suggestion.updated",
+              driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+              threadId: harness.threadId,
+              runId: turnInput.runId,
+              text: "add tests for subtract",
+            },
+          ],
+        );
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
   const assistantMessages = (events: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>) =>

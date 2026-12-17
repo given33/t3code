@@ -9,6 +9,7 @@ import {
 import { historyResponseItems } from "@t3tools/provider-core/server/handoffBudget";
 import { makeProviderTextDeltaCoalescer } from "./ProviderTextDeltaCoalescer.ts";
 import { repeatsAttachmentPrompt } from "./promptSuggestion.ts";
+import * as CodexPromptSuggestion from "./CodexPromptSuggestion.ts";
 import {
   mcpToolPresentation,
   type McpToolPresentation,
@@ -360,10 +361,12 @@ const decodeCodexBackgroundTerminalsListResponse = Schema.decodeUnknownEffect(
 );
 // Initialize normally answers in under a second; leave room for a slow first launch.
 const CODEX_INITIALIZE_TIMEOUT = "30 seconds";
-const CodexThreadSampleResponse = Schema.Struct({ text: Schema.NullOr(Schema.String) });
+const CodexThreadSampleResponse = Schema.Struct({
+  sourceTurnId: Schema.String,
+  text: Schema.NullOr(Schema.String),
+});
 const decodeCodexThreadSampleResponse = Schema.decodeUnknownEffect(CodexThreadSampleResponse);
-export const CODEX_PROMPT_SUGGESTION_PROMPT =
-  "Predict the next message the user will send in this conversation. Reply with only that message, written as the user would type it, in under 20 words. Do not use tools. If there is no clear next step, reply with nothing.";
+export const CODEX_PROMPT_SUGGESTION_PROMPT = CodexPromptSuggestion.prompt;
 const CODEX_CLIENT_CAPABILITIES = {
   experimentalApi: true,
   optOutNotificationMethods: ["turn/diff/updated"],
@@ -1560,6 +1563,7 @@ type CodexSteerUpdate = Extract<
 >;
 
 interface ActiveCodexTurnContext {
+  suggestionAnswer?: string;
   promptPending?: boolean;
   /**
    * Steers Codex acknowledged but has not recorded, by the client id sent with each.
@@ -2977,47 +2981,129 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           );
 
         const promptSuggestionsEnabled = input.promptSuggestions ?? Effect.succeed(false);
-        // Best effort: older Codex lacks thread/sample, and a sample fails once the user sends again.
-        // Delegated threads share this session but have no one typing, so they never sample.
+        const suggestionRoutes = new WeakMap<
+          ProviderAdapter.ProviderAdapterV2TurnInput,
+          ReturnType<typeof CodexPromptSuggestion.localRoute>
+        >();
+        const pendingSuggestions = new Map<ThreadId, Deferred.Deferred<void>>();
+        const cancelSuggestion = (threadId: ThreadId) =>
+          Effect.suspend(() => {
+            const pending = pendingSuggestions.get(threadId);
+            pendingSuggestions.delete(threadId);
+            return pending ? Deferred.succeed(pending, undefined).pipe(Effect.asVoid) : Effect.void;
+          });
+        if (Option.isSome(serverSettings)) {
+          yield* serverSettings.value.streamChanges.pipe(
+            Stream.runForEach((settings) =>
+              settings.promptSuggestionsEnabled
+                ? Effect.void
+                : Effect.forEach([...pendingSuggestions.keys()], cancelSuggestion, {
+                    discard: true,
+                  }),
+            ),
+            Effect.forkScoped,
+          );
+        }
         const samplePromptSuggestion = Effect.fn("CodexAdapterV2.samplePromptSuggestion")(
           function* (
             context: ActiveCodexTurnContext,
             nativeThreadId: string,
             nativeTurnId: string,
           ) {
-            if (
-              isDelegatedAppThread(context.input.appThread) ||
-              !(yield* promptSuggestionsEnabled)
-            ) {
+            const threadId = context.projectionThreadId;
+            if (isDelegatedAppThread(context.input.appThread) || pendingSuggestions.has(threadId))
               return;
-            }
-            const response = yield* client.raw.request("thread/sample", {
-              threadId: nativeThreadId,
-              expectedTurnId: nativeTurnId,
-              prompt: CODEX_PROMPT_SUGGESTION_PROMPT,
-              effort: "low",
+            const cancelled = yield* Deferred.make<void>();
+            pendingSuggestions.set(threadId, cancelled);
+            const run = Effect.gen(function* () {
+              if (!(yield* promptSuggestionsEnabled)) return;
+              const route = suggestionRoutes.get(context.input);
+              const user = context.input.message.text
+                .slice(context.input.inlineContextLength)
+                .trim();
+              const answer = context.suggestionAnswer;
+              const sample =
+                route && user && answer
+                  ? CodexPromptSuggestion.sample({
+                      route,
+                      user,
+                      answer,
+                      model: context.input.modelSelection.model,
+                      requestId: `t3-suggestion-${nativeTurnId}`,
+                    })
+                  : client.raw
+                      .request("thread/sample", {
+                        threadId: nativeThreadId,
+                        expectedTurnId: nativeTurnId,
+                        prompt: CODEX_PROMPT_SUGGESTION_PROMPT,
+                        effort: "low",
+                      })
+                      .pipe(
+                        Effect.timeout("55 seconds"),
+                        Effect.flatMap(decodeCodexThreadSampleResponse),
+                        Effect.map((response) =>
+                          response.sourceTurnId === nativeTurnId ? response.text : null,
+                        ),
+                        Effect.mapError(
+                          (error) =>
+                            new CodexPromptSuggestion.SampleError({
+                              cause: error,
+                              retryable:
+                                isCodexAppServerRequestError(error) &&
+                                error.code === -32603 &&
+                                /sample timed out|temporarily unavailable|connection reset|overloaded/iu.test(
+                                  error.errorMessage,
+                                ),
+                            }),
+                        ),
+                      );
+              const text = yield* sample.pipe(
+                Effect.catch((error) =>
+                  Effect.gen(function* () {
+                    if (!error.retryable) return yield* error;
+                    yield* Effect.sleep(Math.max(2, error.retryAfterSeconds ?? 0) * 1000);
+                    if (
+                      pendingSuggestions.get(threadId) !== cancelled ||
+                      !(yield* promptSuggestionsEnabled)
+                    )
+                      return null;
+                    return yield* sample;
+                  }),
+                ),
+              );
+              const suggestion = text?.trim() ?? "";
+              if (
+                suggestion.length === 0 ||
+                suggestion.length > 240 ||
+                /[\r\n]/u.test(suggestion) ||
+                CodexPromptSuggestion.isUnsafeSuggestion(suggestion) ||
+                repeatsAttachmentPrompt(context.input, suggestion) ||
+                !(yield* promptSuggestionsEnabled) ||
+                pendingSuggestions.get(threadId) !== cancelled
+              )
+                return;
+              yield* emitProviderEvent({
+                type: "prompt_suggestion.updated",
+                driver: CODEX_PROVIDER,
+                threadId,
+                runId: context.input.runId,
+                text: suggestion,
+              });
             });
-            const suggestion =
-              (yield* decodeCodexThreadSampleResponse(response)).text?.trim() ?? "";
-            // Delegated completion wakes arrive as user input, so samples can imitate one.
-            if (
-              suggestion.length === 0 ||
-              suggestion.startsWith("Delegated task") ||
-              repeatsAttachmentPrompt(context.input, suggestion)
-            ) {
-              return;
-            }
-            yield* emitProviderEvent({
-              type: "prompt_suggestion.updated",
-              driver: CODEX_PROVIDER,
-              threadId: context.projectionThreadId,
-              runId: context.input.runId,
-              text: suggestion,
-            });
+            yield* run.pipe(
+              Effect.raceFirst(Deferred.await(cancelled)),
+              Effect.catch(() =>
+                Effect.logDebug("orchestration-v2.codex-prompt-suggestion-failed"),
+              ),
+              Effect.ensuring(
+                Effect.sync(() => {
+                  if (pendingSuggestions.get(threadId) === cancelled)
+                    pendingSuggestions.delete(threadId);
+                }),
+              ),
+              Effect.forkIn(scope),
+            );
           },
-          Effect.catchCause((cause) =>
-            Effect.logDebug("orchestration-v2.codex-prompt-suggestion-failed", { cause }),
-          ),
         );
 
         const emitImageWorkState =
@@ -3192,6 +3278,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             return existing;
           }
           const openingNativeThreadId = input.turnInput.providerThread.nativeThreadRef?.nativeId;
+          yield* cancelSuggestion(input.turnInput.threadId);
           if (openingNativeThreadId != null && startingMcpServers.delete(openingNativeThreadId)) {
             yield* reportStartupPhase();
           }
@@ -4873,6 +4960,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 turnItem: artifacts.turnItem,
               });
               if (finalAnswerItem && update.completed && !update.discarded) {
+                if (context.subagent === null) context.suggestionAnswer = update.text.slice(-6000);
                 imageTurn(update.turnId).answer = message;
                 yield* Ref.update(completedFinalAnswerTextsByTurn, (current) => {
                   const updated = new Map(current);
@@ -7811,11 +7899,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           yield* Deferred.succeed(hold.next, undefined);
           const nativeThreadId = hold.context.providerThread.nativeThreadRef?.nativeId;
           if (status === "completed" && nativeThreadId != null) {
-            yield* samplePromptSuggestion(
-              hold.context,
-              nativeThreadId,
-              hold.context.nativeTurnId,
-            ).pipe(Effect.forkIn(scope));
+            yield* samplePromptSuggestion(hold.context, nativeThreadId, hold.context.nativeTurnId);
           }
         });
 
@@ -8233,11 +8317,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 !holdsForGoal &&
                 nativeThreadId != null
               ) {
-                yield* samplePromptSuggestion(
-                  input.context,
-                  nativeThreadId,
-                  input.nativeTurnId,
-                ).pipe(Effect.forkIn(scope));
+                yield* samplePromptSuggestion(input.context, nativeThreadId, input.nativeTurnId);
               }
               if (retainSettledContext) {
                 yield* Ref.update(settledTurns, (current) => {
@@ -8828,6 +8908,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             const config = yield* client
               .request("config/read", { cwd: turnInput.runtimePolicy.cwd, includeLayers: false })
               .pipe(
+                Effect.tap((response) =>
+                  Effect.sync(() => {
+                    if (!resolvedRuntime)
+                      suggestionRoutes.set(turnInput, CodexPromptSuggestion.localRoute(response));
+                  }),
+                ),
                 Effect.map((response) => response.config),
                 Effect.catch(() =>
                   Effect.logDebug("Codex config read failed.").pipe(Effect.as(undefined)),
@@ -9707,9 +9793,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             const continuation =
               turnInput.restartContinuationOfRunId !== undefined || turnInput.resume === true;
             const goalCommand = !continuation ? parseGoalCommand(turnInput.message) : null;
-            if (goalCommand !== null) return runGoalCommand(turnInput, goalCommand);
+            if (goalCommand !== null)
+              return cancelSuggestion(turnInput.threadId).pipe(
+                Effect.andThen(runGoalCommand(turnInput, goalCommand)),
+              );
             const nativeThreadId = turnInput.providerThread.nativeThreadRef?.nativeId;
             return Effect.gen(function* () {
+              yield* cancelSuggestion(turnInput.threadId);
               yield* rejectIfRetired;
               const continuesRestartGoal =
                 nativeThreadId != null && (yield* continuesRestartLoad(turnInput, nativeThreadId));
@@ -9891,6 +9981,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           unloadThread: Effect.fn("CodexAdapterV2.unloadThread")(
             function* (unloadInput) {
               const nativeThreadId = yield* getNativeThreadId(unloadInput.providerThread);
+              const threadId = unloadInput.providerThread.appThreadId;
+              if (threadId !== null) yield* cancelSuggestion(threadId);
               sessionApprovals.delete(nativeThreadId);
               // Another writer can take an unloaded thread, so its goal is no longer T3's to pause.
               restartLoads.delete(nativeThreadId);

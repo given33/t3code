@@ -1,7 +1,7 @@
-import { useGT, plural, part } from "gt-react-native";
+import { useGT, useMessages, plural, part } from "gt-react-native";
 import { RegistryContext } from "@effect/atom-react";
 import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
-import { peerLinkHealth } from "@t3tools/client-runtime/state/peerLinks";
+import { handoffReason, peerLinkHealth } from "@t3tools/client-runtime/state/peerLinks";
 import { useFocusEffect } from "@react-navigation/native";
 import { AuthAccessReadScope, type EnvironmentId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -9,6 +9,7 @@ import { useCallback, useContext, useState, type ReactNode } from "react";
 import { AppState, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
+import { Button } from "../../components/ui/Button";
 import { useEnvironmentServerConfig } from "../../state/entities";
 import { peerLinkEnvironment } from "../../state/peerLinks";
 import { useEnvironmentQuery } from "../../state/query";
@@ -24,6 +25,7 @@ export function LinkedEnvironmentsSection(props: {
   }) => ReactNode;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const config = useEnvironmentServerConfig(props.environmentId);
   const canRead = useEnvironmentScope(props.environmentId, AuthAccessReadScope);
   const supported = canRead && offersLinkedEnvironments(config);
@@ -64,20 +66,27 @@ export function LinkedEnvironmentsSection(props: {
       };
     }, [hasLinks]),
   );
-  if (!supported || links.error || !links.data || links.data.links.length === 0) return null;
+  if (!supported || links.successResult?.value.links.length === 0) return null;
   const now = DateTime.makeUnsafe(nowMs);
   return (
     <View className="mt-5 gap-3">
       <SettingsSection title={gt`Linked from ${{ environment: props.environmentLabel }}`}>
-        {links.data.links.map((link) => {
+        {!links.successResult ? (
+          <Text accessibilityLiveRegion="polite" className="p-4 text-sm text-foreground-secondary">
+            {links.error && !links.isPending
+              ? gt`Could not load linked machines.` + " " + handoffReason(links.error, m)
+              : gt`Asking linked machines…`}
+          </Text>
+        ) : null}
+        {links.successResult?.value.links.map((link) => {
           const health = peerLinkHealth(link, now);
           const status =
             health.kind === "expired"
               ? gt`Expired. Link it again with a new pairing code.`
               : health.kind === "unreachable"
-                ? (health.detail ?? gt`Not answering right now.`)
+                ? gt`No response yet. Check the connection and retry.`
                 : health.kind === "failing"
-                  ? health.detail
+                  ? handoffReason(health.detail, m)
                   : health.expiresInDays !== null
                     ? gt`${plural(
                         { count: health.expiresInDays },
@@ -96,15 +105,24 @@ export function LinkedEnvironmentsSection(props: {
                     ? "text-xs text-foreground-muted"
                     : "text-xs text-danger-foreground"
                 }
-                numberOfLines={2}
               >
                 {status}
               </Text>
+              {health.kind === "unreachable" && health.detail ? (
+                <Text className="text-xs text-foreground-muted">
+                  {gt`Last error:`} {handoffReason(health.detail, m)}
+                </Text>
+              ) : null}
               {props.renderAction?.({ environmentId: link.environmentId, label: link.label })}
             </View>
           );
         })}
       </SettingsSection>
+      <Button
+        label={links.error ? gt`Retry` : gt`Refresh`}
+        disabled={links.isPending}
+        onPress={links.refresh}
+      />
     </View>
   );
 }

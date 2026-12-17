@@ -22,6 +22,7 @@ import {
   prepareDesktopSshEnvironment,
   provisionDesktopSshEnvironment,
   secondaryRegistrationsToRetainAfterTopologyRead,
+  subscribeWebForeground,
 } from "./platform.ts";
 import { APP_VERSION } from "../branding.ts";
 
@@ -52,6 +53,41 @@ function pendingSetup() {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+it("wakes a restored page or a long-unfocused visible window once and keeps brief focus cheap", () => {
+  const page = Object.assign(new EventTarget(), { visibilityState: "visible" });
+  const target = new EventTarget();
+  vi.stubGlobal("document", page);
+  vi.stubGlobal("window", target);
+  let now = 0;
+  const wakeups: string[] = [];
+  const unsubscribe = subscribeWebForeground(
+    () => now,
+    (reason) => wakeups.push(reason),
+  );
+  target.dispatchEvent(new Event("blur"));
+  now += 1_000;
+  target.dispatchEvent(new Event("focus"));
+  target.dispatchEvent(new Event("blur"));
+  now += 60_000;
+  target.dispatchEvent(new Event("focus"));
+  expect(wakeups).toEqual(["application-focused", "application-active"]);
+
+  const restore = () =>
+    target.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: true }));
+  target.dispatchEvent(new Event("pagehide"));
+  restore();
+  target.dispatchEvent(new Event("pagehide"));
+  page.visibilityState = "hidden";
+  target.dispatchEvent(new Event("focus"));
+  page.visibilityState = "visible";
+  page.dispatchEvent(new Event("visibilitychange"));
+  restore();
+  unsubscribe();
+  target.dispatchEvent(new Event("focus"));
+  page.dispatchEvent(new Event("visibilitychange"));
+  expect(wakeups.slice(2)).toEqual(["application-active", "application-active"]);
 });
 
 function makeBridge(

@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Platform, useWindowDimensions, View } from "react-native";
+import { Platform, Pressable, useWindowDimensions, View } from "react-native";
 
 import { cn } from "../../lib/cn";
 import { AppText } from "./AppText";
@@ -15,6 +15,7 @@ export interface ListRowContentProps {
   /** Rich secondary content under the description, such as scores with emphasized values. */
   readonly meta?: ReactNode;
   readonly disabled?: boolean;
+  readonly onLabelPress?: (() => void) | undefined;
 }
 
 export function ListRowLayout({
@@ -25,6 +26,7 @@ export function ListRowLayout({
   detail,
   meta,
   disabled,
+  onLabelPress,
   accessory,
   tone = "default",
 }: ListRowContentProps & { readonly accessory?: ReactNode; readonly tone?: "default" | "danger" }) {
@@ -52,6 +54,15 @@ export function ListRowLayout({
         <View className="size-6 items-center justify-center">{leading}</View>
       ) : null}
       <View className="min-w-0 flex-1 gap-1">
+        {onLabelPress ? (
+          <Pressable
+            accessible={false}
+            disabled={disabled}
+            onPress={onLabelPress}
+            hitSlop={10}
+            className="absolute inset-0 z-10"
+          />
+        ) : null}
         <AppText
           textRole="body"
           className={tone === "danger" ? "text-danger-foreground" : "text-foreground"}

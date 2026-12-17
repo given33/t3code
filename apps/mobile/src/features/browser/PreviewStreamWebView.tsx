@@ -33,6 +33,7 @@ import { Sheet } from "../../components/ui/Sheet";
 import { PdfPreview } from "../../components/PdfPreview";
 import { m } from "../../i18n/messages";
 import { downloadAndShareAttachment } from "../../lib/attachmentDownload";
+import { useDeadlinePassed } from "../../lib/clock";
 import { removeDocumentPickerCacheFiles } from "../../lib/composerImages";
 import { beginForegroundHandoff } from "../../lib/foreground-handoff";
 import { previewSurfaceAtom, usePreviewStreamAccess } from "../../state/preview";
@@ -71,6 +72,7 @@ type NativeStreamBridge = {
   /** The direction a drag scrolls the page, every few dozen pixels of it. */
   readonly onScrollDirection?: (direction: "up" | "down") => void;
   readonly onControl?: (control: PreviewStreamControl | null) => void;
+  readonly onRequestControl?: () => void;
   readonly onPictureInPicture?: (state: PreviewPictureInPictureState, detail?: string) => void;
   /** True while frames show, so commands reach the page. */
   readonly onStreamingChange?: (streaming: boolean) => void;
@@ -198,6 +200,61 @@ function offerDownload(download: PreviewStreamDownload, surface: PreviewSurface 
 }
 
 const MAX_REFUSALS = 3;
+const PREVIEW_TIMEOUT_MS = 15_000;
+
+export function previewWatchingLabel(
+  control: PreviewStreamControl,
+  mayOperate: boolean,
+  resolve: ReturnType<typeof useMessages>,
+) {
+  if (control.controller === "agent") return resolve(msg("Agent has control"));
+  if (control.controller === "another-viewer") return resolve(msg("Another viewer has control"));
+  return mayOperate
+    ? resolve(msg({ context: "preview stream status, viewing without control" })`Watching`)
+    : resolve(msg("Read-only"));
+}
+
+function PreviewConnectionWait({
+  compact,
+  error,
+  refresh,
+}: {
+  readonly compact: boolean;
+  readonly error: string | null;
+  readonly refresh: () => void;
+}) {
+  const gt = useGT();
+  const [deadline, setDeadline] = useState(() => Date.now() + PREVIEW_TIMEOUT_MS);
+  const expired = useDeadlinePassed(deadline);
+  const detail =
+    error ?? (expired ? gt`Browser viewer could not start. Reconnect to try again.` : null);
+  return (
+    <View className="flex-1 items-center justify-center gap-3 px-3">
+      {!detail ? <AppActivityIndicator colorClassName="accent-icon" /> : null}
+      {compact ? (
+        detail ? (
+          <AppText className="text-center text-xs text-foreground-muted">{gt`Reconnect`}</AppText>
+        ) : null
+      ) : (
+        <>
+          <AppText selectable={!!detail} className="text-center text-sm text-foreground-muted">
+            {detail ?? gt`Connecting to browser...`}
+          </AppText>
+          {detail ? (
+            <Button
+              label={gt`Retry`}
+              tone="secondary"
+              onPress={() => {
+                setDeadline(Date.now() + PREVIEW_TIMEOUT_MS);
+                refresh();
+              }}
+            />
+          ) : null}
+        </>
+      )}
+    </View>
+  );
+}
 
 export function PreviewStreamWebView(
   props: Omit<PreviewStreamConfiguration, "access" | "labels"> &
@@ -207,10 +264,16 @@ export function PreviewStreamWebView(
     },
 ) {
   const { access, error, refresh, retryAfter } = usePreviewStreamAccess(props.environmentId);
-  const gt = useGT();
-  if (access && !props.paused) {
+  if (props.paused) return null;
+  if (access) {
     return (
       <AuthorizedPreviewStream
+        key={JSON.stringify([
+          props.environmentId,
+          props.threadId,
+          props.tabId,
+          access.nativeSession,
+        ])}
         {...props}
         access={access}
         onUnauthorized={refresh}
@@ -219,32 +282,12 @@ export function PreviewStreamWebView(
     );
   }
   return (
-    <View
-      className={
-        props.compact
-          ? "flex-1 items-center justify-center"
-          : "flex-1 items-center justify-center gap-4 px-6"
-      }
-    >
-      {props.compact || !error ? <AppActivityIndicator colorClassName="accent-icon" /> : null}
-      {!props.compact && (
-        <>
-          <AppText
-            selectable={!!error}
-            className={
-              error ? "text-center text-sm text-foreground-muted" : "text-sm text-foreground-muted"
-            }
-          >
-            {error || gt`Connecting to browser...`}
-          </AppText>
-          {error && (
-            <View className="items-center">
-              <Button label={gt`Retry`} tone="secondary" onPress={refresh} />
-            </View>
-          )}
-        </>
-      )}
-    </View>
+    <PreviewConnectionWait
+      key={props.environmentId}
+      compact={!!props.compact}
+      error={error}
+      refresh={refresh}
+    />
   );
 }
 
@@ -256,7 +299,7 @@ function AuthorizedPreviewStream({
   const [attempt, setAttempt] = useState(0);
   const [previousAccess, setPreviousAccess] = useState(props.access);
   // Wait for refreshed access, including cookie credentials with unchanged JSON.
-  if (props.access !== previousAccess) {
+  if (!props.access.nativeSession && props.access !== previousAccess) {
     setPreviousAccess(props.access);
     setAttempt((current) => current + 1);
   }
@@ -284,13 +327,15 @@ function AuthorizedPreviewStream({
       onUnauthorized={() => {
         const refusals = ++unauthorized.current;
         if (refusals >= MAX_REFUSALS) return false;
-        props.onRefused(refusals === 1 ? 0 : 1_000 * 2 ** (refusals - 1));
+        if (props.access.nativeSession) setAttempt((current) => current + 1);
+        else props.onRefused(refusals === 1 ? 0 : 1_000 * 2 ** (refusals - 1));
         return true;
       }}
       onRetry={() => {
         processRetried.current = false;
         unauthorized.current = 0;
-        props.onUnauthorized();
+        if (props.access.nativeSession) setAttempt((current) => current + 1);
+        else props.onUnauthorized();
       }}
       onStreaming={() => {
         processRetried.current = false;
@@ -322,13 +367,11 @@ function PreviewStreamSurface(props: StreamDocumentProps) {
   const surface = useEnvironmentQuery(surfaceAtom);
   if (session && !surface.data) {
     return (
-      <View className="flex-1 items-center justify-center gap-4">
-        {surface.error ? (
-          <Button label={gt`Reconnect`} tone="secondary" onPress={surface.refresh} />
-        ) : (
-          <AppActivityIndicator colorClassName="accent-icon" />
-        )}
-      </View>
+      <PreviewConnectionWait
+        compact={!!props.compact}
+        error={surface.error ? gt`Browser viewer could not load. Reconnect to try again.` : null}
+        refresh={surface.refresh}
+      />
     );
   }
   return <PreviewStreamDocumentView {...props} surface={surface.data} />;
@@ -346,6 +389,7 @@ function PreviewStreamDocumentView({
   onViewport,
   onScrollDirection,
   onControl,
+  onRequestControl,
   onPictureInPicture,
   onStreamingChange,
   onRetry,
@@ -429,7 +473,7 @@ function PreviewStreamDocumentView({
   useLayoutEffect(() => {
     active.current = true;
     const view = webView.current;
-    bootstrapTimer.current = setTimeout(bootstrapTimedOut, 15_000);
+    bootstrapTimer.current = setTimeout(bootstrapTimedOut, PREVIEW_TIMEOUT_MS);
     return () => {
       if (bootstrapTimer.current !== null) clearTimeout(bootstrapTimer.current);
       bootstrapTimer.current = null;
@@ -456,18 +500,25 @@ function PreviewStreamDocumentView({
   };
   return (
     <View className="flex-1" style={{ backgroundColor: background }}>
-      {/* With control, the bar's menu offers releasing it, so the row would only take space. */}
-      {!compact && control?.controller !== "you" ? (
+      {!compact && control && status === "streaming" ? (
         <View className="flex-row items-center justify-between gap-2 border-b border-secondary-border px-3 py-2">
           <AppText className="text-xs text-foreground-muted">
-            {previewStreamControlLabel(control, messages)}
+            {configuration.interactive
+              ? previewStreamControlLabel(control, messages)
+              : previewWatchingLabel(control, !!onRequestControl, messages)}
           </AppText>
-          {control?.canOperate ? (
+          {control.canOperate || onRequestControl ? (
             <Button
-              label={gt`Take control`}
+              label={control.controller === "you" ? gt`Release control` : gt`Take control`}
               tone="secondary"
               disabled={control.controller === "another-viewer"}
-              onPress={() => command({ type: "takeControl" })}
+              onPress={
+                onRequestControl ??
+                (() =>
+                  command({
+                    type: control.controller === "you" ? "releaseControl" : "takeControl",
+                  }))
+              }
             />
           ) : null}
         </View>
@@ -562,9 +613,14 @@ function PreviewStreamDocumentView({
                 }
                 setStatus(message.status);
                 if (message.status === "connecting") {
+                  if (bootstrapTimer.current === null) {
+                    bootstrapTimer.current = setTimeout(bootstrapTimedOut, PREVIEW_TIMEOUT_MS);
+                  }
                   // Dialogs may have closed and reopened while this viewer was disconnected.
                   dialogRef.current = null;
                   setControl(null);
+                  setFileChooser(null);
+                  setSelectMenu(null);
                   onControl?.(null);
                 }
                 onStreamingChange?.(message.status === "streaming");
@@ -720,7 +776,11 @@ function PreviewStreamDocumentView({
           style={{ backgroundColor: background }}
         >
           {status === "connecting" ? <AppActivityIndicator colorClassName="accent-icon" /> : null}
-          {compact ? null : (
+          {compact ? (
+            status === "error" ? (
+              <AppText className="text-center text-xs text-foreground-muted">{gt`Reconnect`}</AppText>
+            ) : null
+          ) : (
             <AppText
               accessibilityLiveRegion="polite"
               className="text-center text-sm text-foreground-muted"

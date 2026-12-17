@@ -4,6 +4,7 @@ import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { fitSheetBottomInset, type FitSheetProps } from "./FitSheet.types";
+import { READABLE_WIDTH_STYLE } from "./listMetrics";
 import { ScreenContent } from "./ScreenContent";
 export type { FitSheetProps } from "./FitSheet.types";
 
@@ -28,6 +29,7 @@ export function FitSheet({
           contentInsetAdjustmentBehavior="automatic"
           className="flex-1"
           contentContainerStyle={[
+            READABLE_WIDTH_STYLE,
             footer ? undefined : { paddingBottom: fitSheetBottomInset(insets.bottom) },
             contentContainerStyle,
           ]}
@@ -37,7 +39,7 @@ export function FitSheet({
         {footer ? (
           <View
             className="bg-sheet px-4 pt-3"
-            style={{ paddingBottom: Math.max(insets.bottom, 16) }}
+            style={{ ...READABLE_WIDTH_STYLE, paddingBottom: Math.max(insets.bottom, 16) }}
           >
             {footer}
           </View>

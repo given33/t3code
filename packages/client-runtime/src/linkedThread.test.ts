@@ -25,11 +25,13 @@ import {
   connectLinkedEnvironment,
   dedupeMirroredCatalogEntries,
   projectMirroredThreadToProjection,
+  restoreHandoffTimeline,
   followLinkedThread,
   LINKED_THREAD_RETRY_MS,
   type LinkedThreadView,
 } from "./linkedThread.ts";
 import { v2Now, v2Projection } from "./state/orchestrationV2TestFixtures.ts";
+import { buildThreadFeed, deriveThreadFeedPresentation } from "./work-log/threadFeed.ts";
 
 const isProjection = Schema.is(OrchestrationV2ThreadProjection);
 
@@ -125,6 +127,106 @@ describe("unified mirror", () => {
     ],
   };
   const mirror = { viaEnvironmentId: cloud, entry: record };
+  it("folds imported commands and approvals into the original mobile turn before the handoff", () => {
+    const prompt = projectMirroredThreadToProjection(record).visibleTurnItems[0]!;
+    const originalPrompt = prompt.item;
+    if (originalPrompt.type !== "user_message") throw new Error("Missing prompt fixture");
+    const history = (position: number, item: typeof prompt.item) => ({
+      ...prompt,
+      position,
+      sourceItemId: item.id,
+      item,
+    });
+    const message = (position: number, second: number, role: "user" | "assistant") => {
+      const timestamp = DateTime.makeUnsafe(DateTime.toEpochMillis(v2Now) + second * 1000);
+      const common = {
+        ...originalPrompt,
+        id: TurnItemId.make(`thread-import:v1:turn-item:test:${position}`),
+        messageId: MessageId.make(`message-${position}`),
+        text: role,
+        startedAt: timestamp,
+        updatedAt: timestamp,
+        completedAt: timestamp,
+      };
+      return history(
+        position,
+        role === "user"
+          ? {
+              ...common,
+              type: "user_message",
+              createdBy: "user",
+              creationSource: "server",
+              inputIntent: "turn_start",
+              attachments: [],
+            }
+          : { ...common, type: "assistant_message", streaming: false },
+      );
+    };
+    const work = (position: number, type: string, exitCode?: number) =>
+      history(position, {
+        ...originalPrompt,
+        id: TurnItemId.make(`thread-import:history:test:${position}`),
+        type: "system_notice",
+        message: `${type} (completed)`,
+        importedItem: {
+          ...record.turnItems[0]!,
+          type,
+          ordinal: position,
+          runId: RunId.make("old"),
+          startedAt: DateTime.formatIso(
+            DateTime.makeUnsafe(DateTime.toEpochMillis(v2Now) + position * 1000),
+          ),
+          input: "echo example",
+          output: "example",
+          ...(exitCode === undefined ? {} : { exitCode }),
+        },
+      });
+    const rows = [
+      message(0, 0, "user"),
+      message(1, 8, "assistant"),
+      message(2, 9, "user"),
+      work(3, "approval_request"),
+      work(4, "command_execution", 0),
+      work(5, "checkpoint"),
+      work(6, "reasoning"),
+      work(7, "dynamic_tool"),
+      work(10, "command_execution", 1),
+      prompt,
+    ];
+    const restored = restoreHandoffTimeline(rows);
+    expect(restored.at(-1)).toBe(prompt);
+    expect(restored.map(({ item }) => item.type)).toEqual([
+      "user_message",
+      "approval_request",
+      "command_execution",
+      "reasoning",
+      "dynamic_tool",
+      "assistant_message",
+      "user_message",
+      "command_execution",
+      "user_message",
+    ]);
+    const feed = buildThreadFeed(restored);
+    const activities = feed.flatMap((entry) =>
+      entry.type === "activity-group" ? entry.activities : [],
+    );
+    expect(activities).toMatchObject([
+      { icon: "lock", status: "success" },
+      {
+        icon: "command",
+        status: "success",
+        runId: null,
+        projectedItem: { item: { exitCode: 0, output: "example" } },
+      },
+      { projectedItem: { item: { type: "reasoning", text: "example" } } },
+      { projectedItem: { item: { type: "dynamic_tool", output: "example" } } },
+      { icon: "command", status: "failure" },
+    ]);
+    const folded = deriveThreadFeedPresentation(feed, null, new Set());
+    expect(folded.some((entry) => entry.type === "run-fold")).toBe(true);
+    expect(restoreHandoffTimeline([prompt])[0]).toBe(prompt);
+    expect(restoreHandoffTimeline(rows)[2]).toBe(restored[2]);
+  });
   it("rejects tombstones, live source pairs and equal or newer owners, then ranks epochs before sequences", () => {
     const older = {
       viaEnvironmentId: source,

@@ -8,7 +8,9 @@ import {
   resolvePathLinkTarget,
 } from "@t3tools/shared/fileLinks";
 import {
+  filePreviewKind,
   isWorkspaceAudioPreviewPath,
+  isWorkspaceBrowserPreviewPath,
   isWorkspaceVideoPreviewPath,
 } from "@t3tools/shared/filePreview";
 
@@ -136,10 +138,16 @@ export function isMarkdownPreviewFile(path: string): boolean {
   return /\.(?:md|mdx|markdown|mdown|mkd)$/i.test(path);
 }
 
+export function workspaceBrowserPreview(path: string | null, embedded: boolean) {
+  if (!path || !isWorkspaceBrowserPreviewPath(path)) return null;
+  return embedded && filePreviewKind({ name: path }) === "html" ? "static-html" : "asset";
+}
+
 export function needsWorkspaceFileContents(input: {
   readonly relativePath: string | null;
   readonly metadataKind: FilesystemEntryMetadata["kind"] | undefined;
   readonly activeMode: "preview" | "source";
+  readonly browserPreview?: ReturnType<typeof workspaceBrowserPreview>;
 }): boolean {
   const path = input.relativePath;
   return (
@@ -148,6 +156,7 @@ export function needsWorkspaceFileContents(input: {
     !isVideoPreviewFile(path) &&
     !isAudioPreviewFile(path) &&
     (input.activeMode === "source" ||
+      input.browserPreview === "static-html" ||
       isMarkdownPreviewFile(path) ||
       filePreviewDelimiter({ name: path }) !== null)
   );

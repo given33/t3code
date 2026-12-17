@@ -177,7 +177,15 @@ function MagpieSessionsApp(props: MagpieHostInitialProps) {
       try {
         if (current && sameIdentity && current.session.activateHost) {
           current.session.activateHost(host);
-          current = { ...current, host, directOnly: false };
+          current = {
+            ...current,
+            host,
+            directOnly:
+              host.generation === 1 &&
+              host.permissions.readOnly &&
+              !host.permissions.actions &&
+              !host.permissions.terminal,
+          };
           setActive(current);
           return;
         }

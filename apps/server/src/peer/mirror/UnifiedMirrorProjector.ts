@@ -39,6 +39,8 @@ const planStep = (step: OrchestrationV2PlanStep): ResumableExecutionStep => ({
 
 function itemDetails(item: OrchestrationV2TurnItem) {
   switch (item.type) {
+    case "reasoning":
+      return toolBody(undefined, item.text);
     case "command_execution":
       return {
         ...toolBody(item.input, item.output),

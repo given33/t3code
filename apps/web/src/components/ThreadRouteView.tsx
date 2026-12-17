@@ -15,6 +15,7 @@ import { Button } from "./ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "./ui/empty";
 import { SidebarInset } from "./ui/sidebar";
 import { useComposerDraftStore } from "../composerDraftStore";
+import { environmentCatalog } from "../connection/catalog";
 import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
 import { useThreadPopout } from "../threadPopoutStore";
 import { useAnyEnvironmentHiding, useQuietThreadShell } from "../state/entities";
@@ -22,6 +23,7 @@ import { environmentUnreachableAtom } from "../state/presentation";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { useEnvironmentShellStatus } from "../state/shell";
 import { environmentThreadShells, threadFamilies, useEnvironmentThread } from "../state/threads";
+import { useAtomCommand } from "../state/use-atom-command";
 import {
   buildThreadRouteParams,
   isThreadRouteSnapshotAuthoritative,
@@ -248,7 +250,7 @@ export function ThreadRouteView({
   } else if (hiddenByTagFilter) {
     redirect = <Navigate to="/" replace />;
   } else if (loadFailure !== null) {
-    view = <ThreadLoadFailedState error={loadFailure} />;
+    view = <ThreadLoadFailedState error={loadFailure} threadRef={target.threadRef} />;
   } else if (offShellBlocked) {
     // Before the shell bootstraps, a listed visible thread can still look off-shell.
     if (bootstrapComplete && unlistedThread !== null) redirect = <Navigate to="/" replace />;
@@ -278,8 +280,15 @@ export function ThreadRouteView({
   );
 }
 
-function ThreadLoadFailedState({ error }: { error: string }) {
+function ThreadLoadFailedState({
+  error,
+  threadRef,
+}: {
+  error: string;
+  threadRef: ScopedThreadRef;
+}) {
   const messages = useMessages();
+  const retry = useAtomCommand(environmentCatalog.retryNow);
   return (
     <Empty className="flex-1">
       <EmptyHeader>
@@ -288,6 +297,11 @@ function ThreadLoadFailedState({ error }: { error: string }) {
         </EmptyTitle>
         <EmptyDescription>{threadErrorText(error, messages)}</EmptyDescription>
       </EmptyHeader>
+      <EmptyContent>
+        <Button size="sm" onClick={() => void retry(threadRef.environmentId)}>
+          <T>Retry</T>
+        </Button>
+      </EmptyContent>
     </Empty>
   );
 }

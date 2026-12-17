@@ -101,6 +101,64 @@ const settle = async () => {
 };
 
 describe("Magpie native transport", () => {
+  const peer = {
+    ...initial,
+    hostId: "paired-cloud",
+    environmentId: "cloud-env",
+    hostLabel: "Cloud",
+    httpBaseUrl: "https://cloud.invalid/t3-local/",
+    wsUrl: "wss://cloud.invalid/t3-local/ws",
+    generation: 3,
+  };
+  it("keeps paired requests isolated from a primary preview and cancels them on removal", async () => {
+    const { bridge, calls } = harness();
+    const preview = {
+      ...initial,
+      permissions: { readOnly: true, actions: false, terminal: false },
+      pairedHosts: [peer, peer, { ...peer, hostId: "duplicate" }],
+    };
+    const transport = createMagpieNativeTransport(bridge, preview, undefined, true);
+    expect(transport.pairedTargets().map((target) => target.environmentId)).toEqual([
+      peer.environmentId,
+    ]);
+    const url = peer.httpBaseUrl + "api/assets/sample";
+    const wrongSession: MagpieNativeRequestInit = {
+      magpieNativeSession: transport.primaryTarget().nativeSession!,
+    };
+    await expect(transport.fetchEnvironment(url, wrongSession)).rejects.toMatchObject({
+      name: "AbortError",
+    });
+    expect(calls).toHaveLength(0);
+    const pending = transport.fetchEnvironment(url);
+    await settle();
+    expect(calls[0]).toMatchObject({ hostId: peer.hostId, generation: peer.generation });
+    transport.activateHost({ ...preview, pairedHosts: [] });
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    await expect(transport.fetchEnvironment(url)).rejects.toMatchObject({ name: "AbortError" });
+    expect(bridge.cancelFetch).toHaveBeenCalledOnce();
+    transport.dispose();
+  });
+  it("routes only a live paired generation to the preview proxy", async () => {
+    const { bridge, transport } = harness();
+    transport.activateHost({ ...initial, pairedHosts: [peer] });
+    const session = transport.pairedTargets()[0]!.nativeSession!;
+    bridge.prepareWebSurface.mockResolvedValueOnce({
+      url: `http://127.0.0.1:4567/__magpie_enter/${"a".repeat(43)}?to=/__magpie_preview_stream`,
+    });
+    await expect(transport.preparePreviewSurface(session)).resolves.toMatchObject({
+      documentUrl: "http://127.0.0.1:4567/__magpie_preview_stream",
+    });
+    expect(bridge.prepareWebSurface).toHaveBeenCalledWith({
+      ...session,
+      routePath: "/__magpie_preview_stream",
+    });
+    transport.activateHost({ ...initial, pairedHosts: [{ ...peer, generation: 4 }] });
+    await expect(transport.preparePreviewSurface(session)).rejects.toMatchObject({
+      name: "AbortError",
+    });
+    expect(bridge.prepareWebSurface).toHaveBeenCalledOnce();
+    transport.dispose();
+  });
   it("passes stable media keys and discards lookups after a host change", async () => {
     const { transport, bridge } = harness();
     const cacheKey = "t3-attachment:fixture";

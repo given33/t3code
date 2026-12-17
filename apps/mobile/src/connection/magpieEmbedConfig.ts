@@ -21,6 +21,9 @@ export function createMagpieEmbedConfig(
     generation: host.generation,
     bottomTabInset: host.bottomTabInset,
     permissions: host.permissions,
+    pairedPermissions: new Map(
+      host.pairedHosts?.map((peer) => [peer.environmentId, peer.permissions]),
+    ),
     initialThreadId: host.initialThreadId ?? null,
     dictationAdapter: {
       start: ({ requestId, locale }) => transport.dictation.start(requestId, locale),

@@ -16,9 +16,14 @@ const server = vi.hoisted(() => ({
 vi.mock("../../state/entities", () => ({
   useEnvironmentServerConfig: () => ({ environment: { capabilities: server.capabilities } }),
 }));
+vi.mock("../../state/session", () => ({ useEnvironmentSessionId: () => null }));
 vi.mock("../../state/assets", () => ({
   useRefreshAssetUrl: () => server.refresh,
-  useFreshAssetUrl: () => AsyncResult.success({ url: "file:///first.zip", authorizedAt: 0 }),
+  useFreshAssetUrl: (_environment: unknown, resource: { fileName: string } | null) =>
+    AsyncResult.success({
+      url: resource?.fileName === "report.HTM" ? "file:///report.bin" : "file:///first.zip",
+      authorizedAt: 0,
+    }),
 }));
 
 vi.mock("react-native", () => {
@@ -87,6 +92,11 @@ vi.mock("expo-file-system", () => ({
     get size() {
       return files.get(this.uri)?.byteLength ?? null;
     }
+    readableStream() {
+      const bytes = files.get(this.uri);
+      if (!bytes) throw new Error("Missing file fixture");
+      return new Response(Uint8Array.from(bytes)).body;
+    }
     async arrayBuffer() {
       const bytes = files.get(this.uri);
       if (!bytes) throw new Error(`Missing ZIP fixture: ${this.uri}`);
@@ -95,6 +105,9 @@ vi.mock("expo-file-system", () => ({
   },
 }));
 vi.mock("expo/fetch", () => ({ fetch: vi.fn() }));
+vi.mock("react-native-webview", () => ({
+  WebView: ({ source }: { source: { html: string } }) => <div data-preview={source.html} />,
+}));
 vi.mock("expo-crypto", () => ({ randomUUID: vi.fn() }));
 vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ canGoBack: () => false }),
@@ -154,6 +167,7 @@ vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
 
 import { ZipArchiveView } from "./ZipArchiveView";
 import { AttachmentFileScreen } from "./AttachmentFileScreen";
+import { MagpieEmbedProvider } from "../threads/MagpieEmbedContext";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { composerDraftsAtom } from "../../state/use-composer-drafts";
 
@@ -210,6 +224,39 @@ function setup() {
     },
   };
 }
+
+it("previews a localized HTM attachment and keeps its original source available", async () => {
+  const screen = setup();
+  const html = "<h1>Report</h1><script>document.title='changed'</script>";
+  files.set("file:///report.bin", new TextEncoder().encode(html));
+  await act(async () =>
+    screen.root.render(
+      <MagpieEmbedProvider value={{ embeddedMode: "magpie-omni", bottomTabInset: 0 }}>
+        <AttachmentFileScreen
+          route={{
+            params: {
+              environmentId: "fixture",
+              threadId: "task",
+              attachmentId: "report",
+              name: "report.HTM",
+              mimeType: "application/octet-stream",
+              sizeBytes: String(html.length),
+            },
+          }}
+        />
+      </MagpieEmbedProvider>,
+    ),
+  );
+  await screen.settle(() => {
+    const preview = screen.container.querySelector("[data-preview]")?.getAttribute("data-preview");
+    expect(preview).toContain("<h1>Report</h1>");
+    expect(preview).not.toContain("<script");
+  });
+  const actions = Array.from(screen.container.querySelectorAll("button"));
+  expect(actions.some((button) => button.textContent === "Open in file viewer")).toBe(false);
+  act(() => actions.find((button) => button.textContent === "Source")!.click());
+  expect(screen.container.querySelector("pre")?.textContent).toBe(html);
+});
 
 it("opens an oversized ZIP chat attachment after the user confirms", async () => {
   const screen = setup();

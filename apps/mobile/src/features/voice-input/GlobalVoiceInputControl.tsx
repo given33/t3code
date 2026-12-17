@@ -2,6 +2,7 @@ import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { useGT, useMessages } from "gt-react-native";
 import type { ReactNode } from "react";
 import { Linking, Platform, Pressable, useWindowDimensions, View } from "react-native";
+import { useKeyboardState } from "react-native-keyboard-controller";
 import Animated, { FadeIn, ReduceMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { FullWindowOverlay } from "react-native-screens";
@@ -14,7 +15,6 @@ import { useGlobalVoiceInput } from "./VoiceInputProvider";
 import { resolveVoiceComposerPresentation } from "./voiceInputPresentation";
 
 const PILL_HEIGHT = 36;
-const ERROR_MAX_WIDTH = 280;
 const IOS_BOTTOM_CHROME_CLEARANCE = 64;
 const ENTERING = FadeIn.duration(180).reduceMotion(ReduceMotion.System);
 
@@ -42,6 +42,9 @@ function EdgeDictationPill() {
   const voice = useGlobalVoiceInput();
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
+  const keyboardHeight = useKeyboardState((keyboard) => keyboard.height);
+  const availableWidth = Math.max(0, width - insets.left - insets.right - 32);
+  const errorWidth = Math.min(availableWidth, Math.max(280, Math.min(480, availableWidth * 0.6)));
   const { fabClearance } = useAndroidControlSizing();
   const gt = useGT();
   const resolveMessage = useMessages();
@@ -54,17 +57,23 @@ function EdgeDictationPill() {
   const bottom =
     Platform.OS === "android"
       ? insets.bottom + fabClearance + 16
-      : Math.max(insets.bottom, 12) + IOS_BOTTOM_CHROME_CLEARANCE;
+      : Math.max(Math.max(insets.bottom, 12) + IOS_BOTTOM_CHROME_CLEARANCE, keyboardHeight + 12);
 
   if (isError && voice.state.errorCode === "no-speech") {
     return (
-      <View pointerEvents="none" className="absolute inset-x-4 items-center" style={{ bottom }}>
-        <ComposerDictationError
-          floating
-          error={voice.state.error}
-          code={voice.state.errorCode}
-          onDismiss={voice.cancel}
-        />
+      <View
+        pointerEvents="none"
+        className="absolute items-center"
+        style={{ bottom, left: insets.left + 16, right: insets.right + 16 }}
+      >
+        <View style={{ width: "100%", maxWidth: 480 }}>
+          <ComposerDictationError
+            floating
+            error={voice.state.error}
+            code={voice.state.errorCode}
+            onDismiss={voice.cancel}
+          />
+        </View>
       </View>
     );
   }
@@ -77,10 +86,8 @@ function EdgeDictationPill() {
         style={{
           bottom,
           right: insets.right,
-          height: PILL_HEIGHT,
-          ...(isError
-            ? { width: Math.min(width - insets.left - insets.right - 32, ERROR_MAX_WIDTH) }
-            : null),
+          minHeight: PILL_HEIGHT,
+          width: isError ? errorWidth : undefined,
         }}
       >
         <Pressable
@@ -104,7 +111,7 @@ function EdgeDictationPill() {
               className="min-w-0 flex-1 justify-center self-stretch active:opacity-70"
               onPress={() => voice.session.openDraft()}
             >
-              <Text className="text-xs text-danger-foreground" numberOfLines={1}>
+              <Text className="py-1 text-xs text-danger-foreground" numberOfLines={2}>
                 {presentation.statusLabel}
               </Text>
             </Pressable>

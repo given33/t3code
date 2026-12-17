@@ -12,6 +12,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
+import { msg, type M } from "gt-i18n";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import {
@@ -52,6 +53,7 @@ export function createPeerLinkEnvironmentAtoms<R, E>(
     label: "environment-data:peer-links:names",
     tag: WS_METHODS.peerLinksNames,
     staleTimeMs: 10_000,
+    refreshIntervalMs: 15_000,
   });
   const refreshLinks = (registry: AtomRegistry.AtomRegistry, environmentId: EnvironmentId) =>
     Effect.sync(() => {
@@ -209,7 +211,7 @@ export function createThreadHandoffEnvironmentAtoms<R, E>(
       label: "environment-data:thread-handoff:options",
       tag: WS_METHODS.threadHandoffOptions,
       // Each read asks every linked environment for a matching project.
-      staleTimeMs: 15_000,
+      staleTimeMs: 0,
     }),
     start: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:thread-handoff:start",
@@ -233,6 +235,61 @@ export function createThreadHandoffEnvironmentAtoms<R, E>(
       concurrency: sameThread,
     }),
   };
+}
+
+export function isHandoffProbeTimeout(reason: string | null) {
+  return reason === "Not answering right now.";
+}
+
+export function handoffReason(reason: string, resolve: M): string {
+  if (isHandoffProbeTimeout(reason)) {
+    return resolve(msg("No response yet. Check the connection and retry."));
+  }
+  switch (reason) {
+    case "Choose the destination project for this thread.":
+      return resolve(msg("Choose a project"));
+    case "The link expired.":
+      return resolve(msg("Expired. Link it again with a new pairing code."));
+    case "This link is read-only, so nothing can be moved over it.":
+      return resolve(msg("This link is read-only. It cannot be used to move threads."));
+    case "This thread's folder is not available. Restore it before moving the thread.":
+      return resolve(msg("Restore this thread's folder before moving it."));
+    case "The linked environment no longer accepts this link. It may have been revoked there; link it again.":
+      return resolve(msg("The destination rejected this link. Link the machines again."));
+    case "The thread was not found.":
+      return resolve(msg("The thread was not found."));
+  }
+  if (
+    reason.startsWith("No project there has this repository (") &&
+    reason.endsWith("). Add it there first.")
+  ) {
+    return resolve(msg("Add this repository to the destination first, then choose a project."));
+  }
+  if (reason.startsWith("Several projects there have this repository; pick one: ")) {
+    return resolve(msg("Several projects match this repository. Choose one."));
+  }
+  if (
+    reason.startsWith(
+      "The linked environment answered a reachability check, then did not start a session.",
+    )
+  ) {
+    return resolve(msg("The machine responded, but could not start a session. Try again later."));
+  }
+  if (
+    reason.startsWith("The connection to the linked environment dropped before its reply arrived.")
+  ) {
+    return resolve(
+      msg("Connection lost before the reply arrived. Check the result before retrying."),
+    );
+  }
+  if (
+    reason.includes(
+      "It may be offline or asleep, or its address may have changed, and the call did not run there.",
+    )
+  ) {
+    return resolve(msg("The machine did not respond. Check its address and try again later."));
+  }
+  return reason;
 }
 
 type ThreadHandoff = NonNullable<OrchestrationV2ThreadShell["handoff"]>;

@@ -21,7 +21,11 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { peerLinkHealth, type PeerLinkHealth } from "@t3tools/client-runtime/state/peerLinks";
+import {
+  handoffReason,
+  peerLinkHealth,
+  type PeerLinkHealth,
+} from "@t3tools/client-runtime/state/peerLinks";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
@@ -136,21 +140,25 @@ export function LinkedEnvironmentsSettings({
       {...(isSearchTarget ? { id: search.id } : {})}
       title={environmentLabel === null ? search.title : `${search.title} · ${environmentLabel}`}
       headerAction={
-        canLink ? (
-          <div className="flex items-center gap-2">
-            {otherMachines > 1 ? (
-              <LinkSeveralEnvironmentsAction environmentId={environmentId} />
-            ) : null}
-            <LinkEnvironmentAction environmentId={environmentId} />
-          </div>
-        ) : null
+        <div className="flex items-center gap-2">
+          <Button size="xs" variant="outline" disabled={links.isPending} onClick={links.refresh}>
+            {gt`Check again`}
+          </Button>
+          {canLink && otherMachines > 1 ? (
+            <LinkSeveralEnvironmentsAction environmentId={environmentId} />
+          ) : null}
+          {canLink ? <LinkEnvironmentAction environmentId={environmentId} /> : null}
+        </div>
       }
     >
-      {links.error ? (
-        <SettingsRow title={gt`Could not load linked environments`} description={links.error} />
-      ) : !links.data ? (
+      {links.isPending || (!links.data && !links.error) ? (
         <SettingsRow title={gt`Loading linked environments…`} role="status" />
-      ) : links.data.links.length === 0 ? (
+      ) : links.error ? (
+        <SettingsRow
+          title={gt`Could not load linked environments`}
+          description={handoffReason(links.error, resolveMessage)}
+        />
+      ) : !links.data?.links.length ? (
         <SettingsRow
           title={gt`No linked environments`}
           description={gt`Link another machine running T3 Code, such as a VPS, so agents here can launch and drive threads there.`}
@@ -181,7 +189,7 @@ function LinkedEnvironmentRow({
   const health = peerLinkHealth(link, DateTime.makeUnsafe(nowMinute));
   const canUnlink = useAtomValue(peerLinkEnvironment.unlink.permissionAtom(environmentId));
   const { busy, forget } = useForgetPeerLink(environmentId, link);
-  const status = peerLinkStatusText(health, gt);
+  const status = peerLinkStatusText(health, gt, m);
   return (
     <div className={ITEM_ROW_CLASSNAME}>
       <div className={ITEM_ROW_INNER_CLASSNAME}>
@@ -725,13 +733,23 @@ export function LinkEnvironmentDialog({
 }
 
 /** What a link's health means for the user, in a sentence. */
-export function peerLinkStatusText(health: PeerLinkHealth, gt: ReturnType<typeof useGT>): string {
+export function peerLinkStatusText(
+  health: PeerLinkHealth,
+  gt: ReturnType<typeof useGT>,
+  resolve: ReturnType<typeof useMessages>,
+): string {
   return health.kind === "expired"
     ? gt`Expired. Link it again with a new pairing code.`
     : health.kind === "unreachable"
-      ? (health.detail ?? gt`Not answering right now.`)
+      ? health.detail
+        ? gt`No response yet. Check the connection and retry.` +
+          " " +
+          gt`Last error:` +
+          " " +
+          handoffReason(health.detail, resolve)
+        : gt`No response yet. Check the connection and retry.`
       : health.kind === "failing"
-        ? health.detail
+        ? handoffReason(health.detail, resolve)
         : health.expiresInDays !== null
           ? gt`${plural(
               { days: health.expiresInDays },

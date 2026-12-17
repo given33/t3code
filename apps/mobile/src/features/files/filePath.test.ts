@@ -9,11 +9,13 @@ import { formatEnvironmentQueryError } from "../../state/query";
 
 import {
   fileRoutePathSegments,
+  needsWorkspaceFileContents,
   normalizeFileRoutePath,
   resolveFileLinkPath,
   resolveMarkdownFileLinkPath,
   resolveWorkspaceRelativeFilePath,
   resolveWorkspaceFilePath,
+  workspaceBrowserPreview,
 } from "./filePath";
 
 describe("resolveFileLinkPath", () => {
@@ -27,6 +29,21 @@ describe("resolveFileLinkPath", () => {
 });
 
 describe("Markdown file navigation", () => {
+  it("reads Magpie HTML links as scoped file contents without changing PDF or standalone previews", () => {
+    for (const href of ["file:///D:/reports/test%20chart.HTM", "artifacts/report.html"]) {
+      const link = resolveMarkdownLinkPresentation(href);
+      if (link.kind !== "file") throw new Error("Expected a file link");
+      const relativePath = normalizeFileRoutePath(fileRoutePathSegments(link.path));
+      const browserPreview = workspaceBrowserPreview(relativePath, true);
+      expect(browserPreview).toBe("static-html");
+      const input = { relativePath, browserPreview, activeMode: "preview" } as const;
+      expect(needsWorkspaceFileContents({ ...input, metadataKind: "file" })).toBe(true);
+      expect(needsWorkspaceFileContents({ ...input, metadataKind: "directory" })).toBe(false);
+      expect(workspaceBrowserPreview(relativePath, false)).toBe("asset");
+    }
+    expect(workspaceBrowserPreview("report.pdf", true)).toBe("asset");
+  });
+
   const file = "apps/mobile/R100-MOBILE-SPEED-SUBAGENT-evidence.md";
   it.each([
     [`file:///D:/t3code/${file}`, `D:/t3code/${file}`],

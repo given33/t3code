@@ -28,6 +28,7 @@ export function ListToggleRow(
       label={props.label}
       description={props.description}
       disabled={props.disabled}
+      onLabelPress={() => pick(props.value === null ? !picked : !props.value)}
       accessory={
         props.value === null ? (
           <Pressable

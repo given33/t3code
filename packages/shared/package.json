@@ -432,6 +432,14 @@
       "types": "./src/chatList.ts",
       "import": "./src/chatList.ts"
     },
+    "./timelineMinimap": {
+      "types": "./src/timelineMinimap.ts",
+      "import": "./src/timelineMinimap.ts"
+    },
+    "./timelineMinimapMarkdown": {
+      "types": "./src/timelineMinimapMarkdown.ts",
+      "import": "./src/timelineMinimapMarkdown.ts"
+    },
     "./nodeRuntime": {
       "types": "./src/nodeRuntime.ts",
       "import": "./src/nodeRuntime.ts"

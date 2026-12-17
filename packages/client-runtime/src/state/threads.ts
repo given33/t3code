@@ -46,6 +46,7 @@ import {
   subscribeDynamicWithInput,
   subscriptionRetryDelay,
 } from "../rpc/client.ts";
+import type { RpcSession } from "../rpc/session.ts";
 import { parseThreadKey, threadKey } from "./entities.ts";
 import {
   applyOrchestrationV2ProjectionEvent,
@@ -81,6 +82,8 @@ import {
 } from "./threadState.ts";
 
 const THREAD_SUBSCRIPTION_RETRY_DELAY = "250 millis";
+const THREAD_SYNC_COMPLETION_TIMEOUT = "30 seconds";
+const CONNECTED_THREAD_CACHE_TIMEOUT = "3 seconds";
 const MAX_TEXT_DELTA_RESYNCS = 2;
 
 function statusWithoutLiveData(
@@ -287,6 +290,17 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   const loaded =
     retained === undefined
       ? yield* cache.loadThread(environmentId, threadId).pipe(
+          Effect.raceFirst(
+            SubscriptionRef.changes(supervisor.session).pipe(
+              Stream.switchMap((session) =>
+                Option.isSome(session)
+                  ? Stream.fromEffect(Effect.sleep(CONNECTED_THREAD_CACHE_TIMEOUT))
+                  : Stream.empty,
+              ),
+              Stream.runHead,
+              Effect.as(Option.none<OrchestrationV2ThreadDetailSnapshot>()),
+            ),
+          ),
           Effect.catch((error) =>
             Effect.logWarning("Could not load cached thread.").pipe(
               Effect.annotateLogs({
@@ -336,6 +350,21 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   };
   if (resumeCache?.owner === owner) resumeCache.snapshot = committed;
   const awaitingCompletion = yield* Ref.make(false);
+  const incompleteSync = Effect.gen(function* () {
+    const current = yield* SubscriptionRef.get(state);
+    return (
+      current.status !== "deleted" &&
+      Option.isNone(current.error) &&
+      (Option.isNone(current.data) || (yield* Ref.get(awaitingCompletion)))
+    );
+  });
+  const scope = yield* Scope.Scope;
+  let syncDeadline: Fiber.Fiber<void> | undefined;
+  const cancelSyncDeadline = Effect.suspend(() => {
+    const pending = syncDeadline;
+    syncDeadline = undefined;
+    return pending === undefined ? Effect.void : Fiber.interrupt(pending);
+  });
   const applyLock = yield* Semaphore.make(1);
   // Save only completed data/cursor updates. A canceled scope must not cache
   // a cursor whose event has not reached the data yet.
@@ -471,6 +500,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         },
   );
   const setDisconnected = Effect.gen(function* () {
+    yield* cancelSyncDeadline;
     yield* Ref.set(awaitingCompletion, false);
     yield* SubscriptionRef.update(state, (current) => ({
       ...current,
@@ -897,8 +927,10 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   // replays them). Both run under applyLock: each batch lands wholly before or after an attempt.
   let attempt: unknown;
   let catchUp: OrchestrationV2ThreadStreamItem[] = [];
+  let defectRetries = 0;
   const startAttempt = applyLock.withPermits(1)(
-    Effect.sync(() => {
+    Effect.gen(function* () {
+      yield* cancelSyncDeadline;
       attempt = undefined;
       catchUp = [];
     }),
@@ -956,6 +988,10 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         if (resyncing) {
           attempt = undefined;
           yield* Ref.set(awaitingCompletion, true);
+        }
+        if (syncDeadline !== undefined && !(yield* incompleteSync)) {
+          yield* cancelSyncDeadline;
+          defectRetries = 0;
         }
         yield* remember;
       }),
@@ -1411,7 +1447,6 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   );
 
   if (Option.isSome(historyController)) {
-    const scope = yield* Scope.Scope;
     const registration = yield* historyController.value.register(environmentId, threadId, {
       loadEarlier: (throughEntryId, workAnchorId, range) =>
         loadEarlier(throughEntryId, workAnchorId, range).pipe(
@@ -1442,11 +1477,29 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     Effect.forkScoped,
   );
 
+  let authorizationDenied = false;
   const foregroundResubscriptions = Option.match(wakeups, {
     onNone: () => Stream.never,
     onSome: (service) =>
-      service.changes.pipe(Stream.filter(ConnectionWakeups.shouldResubscribeAfterWakeup)),
+      service.changes.pipe(
+        Stream.filter(
+          (reason) =>
+            !authorizationDenied && ConnectionWakeups.shouldResubscribeAfterWakeup(reason),
+        ),
+      ),
   });
+  const explicitResubscriptions = (supervisor.confirmedRetries ?? Stream.never).pipe(
+    Stream.filterEffect((session) =>
+      Effect.gen(function* () {
+        const current = yield* SubscriptionRef.get(state);
+        return (
+          current.status !== "deleted" &&
+          (current.status !== "live" || (yield* Ref.get(awaitingCompletion))) &&
+          Option.getOrNull(yield* SubscriptionRef.get(supervisor.session)) === session
+        );
+      }),
+    ),
+  );
 
   // Only the first subscription after a warm live resume keeps the retained
   // status. A replacement session or foreground resubscribe on the same scope
@@ -1486,12 +1539,28 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   });
 
   yield* markSynchronizing;
-  let defectRetries = 0;
   const backOffAfterDefect = Effect.suspend(() => {
     const retryDelay = subscriptionRetryDelay(THREAD_SUBSCRIPTION_RETRY_DELAY, defectRetries);
     defectRetries += 1;
     return setStreamError(THREAD_SYNC_ERROR).pipe(Effect.andThen(Effect.sleep(retryDelay)));
   });
+  const retryIncompleteSync = (session: RpcSession, input: unknown) =>
+    applyLock.withPermits(1)(
+      Effect.gen(function* () {
+        if (
+          input === undefined ||
+          input !== attempt ||
+          !(yield* incompleteSync) ||
+          Option.getOrNull(yield* SubscriptionRef.get(supervisor.session)) !== session
+        ) {
+          return;
+        }
+        attempt = undefined;
+        catchUp = [];
+        if (!(yield* failedSocketOnlyOpen)) yield* setStreamError(THREAD_SYNC_ERROR);
+        yield* Queue.offer(resubscribes, undefined);
+      }),
+    );
   const followThread = (): Effect.Effect<
     void,
     never,
@@ -1501,6 +1570,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       ORCHESTRATION_V2_WS_METHODS.subscribeThread,
       Effect.fn("EnvironmentThreadState.makeSubscribeInput")(function* (session) {
         yield* startAttempt;
+        authorizationDenied = false;
         const deltaRetryDelay = yield* Ref.getAndSet(pendingDeltaResyncDelay, undefined);
         if (deltaRetryDelay !== undefined) {
           yield* setStreamError(THREAD_SYNC_ERROR);
@@ -1617,6 +1687,10 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
               acceptCompactItemBodies: true as const,
             };
             attempt = input;
+            syncDeadline = yield* Effect.sleep(THREAD_SYNC_COMPLETION_TIMEOUT).pipe(
+              Effect.andThen(retryIncompleteSync(session, input)),
+              Effect.forkIn(scope),
+            );
             return input;
           }),
         );
@@ -1625,6 +1699,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         // A socket-only open that fails retries over HTTP, which tells a
         // missing thread apart from a failure, before showing an error.
         onDefect: Effect.fn("EnvironmentThreadState.onDefect")(function* (cause) {
+          yield* cancelSyncDeadline;
           if (yield* failedSocketOnlyOpen) {
             yield* Ref.set(socketOnlyOpen, false);
             return yield* Queue.offer(resubscribes, undefined);
@@ -1640,22 +1715,26 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           yield* Queue.offer(resubscribes, undefined);
         }),
         onExpectedFailure: Effect.fn("EnvironmentThreadState.onExpectedFailure")(function* (cause) {
-          const retryOverHttp = !isAuthorizationFailure(cause) && (yield* failedSocketOnlyOpen);
+          yield* cancelSyncDeadline;
+          authorizationDenied = isAuthorizationFailure(cause);
+          const retryOverHttp = !authorizationDenied && (yield* failedSocketOnlyOpen);
           if (!retryOverHttp) yield* setStreamError(formatThreadError(cause));
         }),
+        onComplete: Effect.fn("EnvironmentThreadState.onComplete")(function* (session) {
+          const input = attempt;
+          yield* Effect.sleep(
+            subscriptionRetryDelay(THREAD_SUBSCRIPTION_RETRY_DELAY, defectRetries++),
+          );
+          yield* retryIncompleteSync(session, input);
+        }),
         retryExpectedFailureAfter: THREAD_SUBSCRIPTION_RETRY_DELAY,
-        resubscribe: Stream.merge(foregroundResubscriptions, Stream.fromQueue(resubscribes)),
+        resubscribe: Stream.merge(
+          Stream.merge(foregroundResubscriptions, explicitResubscriptions),
+          Stream.fromQueue(resubscribes),
+        ),
       },
     ).pipe(
-      Stream.runForEachArray((items) =>
-        receiveItems(items).pipe(
-          Effect.andThen(
-            Effect.sync(() => {
-              defectRetries = 0;
-            }),
-          ),
-        ),
-      ),
+      Stream.runForEachArray(receiveItems),
       // A defect while applying items ends the stream; resubscribe for a fresh snapshot.
       Effect.catchCause((cause) =>
         Cause.hasInterrupts(cause)

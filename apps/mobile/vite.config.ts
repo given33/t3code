@@ -12,6 +12,7 @@ const reactTests = [
   "src/features/threads/ThreadAgentsSheet.test.tsx",
   "src/features/layout/workspace/MagpieWorkspaceDrawer.test.tsx",
   "src/features/threads/MagpieThreadPanels.test.tsx",
+  "src/features/threads/MagpieTaskProvider.test.tsx",
   "src/MagpieSessionsApp.test.tsx",
   "src/MagpieSessionsRoot.test.tsx",
   "src/components/ComposerSurface.test.tsx",

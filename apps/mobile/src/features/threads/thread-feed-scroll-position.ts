@@ -21,9 +21,11 @@ export function resolveThreadFeedKeyboardStart(input: {
 
 export function shouldScrollThreadFeedOnInput(
   state: ThreadFeedEndState,
-  reason: "keyboard-start" | "keyboard-end" | "edit",
+  reason: "keyboard-start" | "keyboard-end" | "composer-focus" | "edit",
 ) {
   const awayFromEnd = state.distanceFromEnd > 2;
+  // The iOS chat scroll view owns the entire lift when already following the tail.
+  if (reason === "composer-focus") return awayFromEnd && !state.isFollowingEnd;
   if (reason === "keyboard-start") return !state.isAtEnd || awayFromEnd;
   if (reason === "keyboard-end") return awayFromEnd;
   return awayFromEnd && !state.isAtEnd && !state.isFollowingEnd;

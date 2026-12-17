@@ -2,6 +2,7 @@ import { act, useEffect, useState, type ComponentType, type ReactNode } from "re
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 import {
+  AssetAttachmentNotFoundError,
   AuthFilesystemReadScope,
   EnvironmentId,
   SOURCE_CONTROL_MEDIA_ASSET,
@@ -19,6 +20,7 @@ const harness = vi.hoisted(() => ({
   share: vi.fn<typeof downloadAndShareAttachment>(),
   download: vi.fn<typeof downloadAttachmentForPreview>(),
   previews: [] as unknown[],
+  retries: [] as FilePreviewViewerProps["onRetryImage"][],
   mounts: 0,
   presentationFinished: false,
 }));
@@ -129,6 +131,7 @@ import type { FilePreviewItem, FilePreviewViewerProps } from "./FilePreviewModal
 import { FilePreviewSession } from "./FilePreviewSession";
 
 function Viewer(props: FilePreviewViewerProps) {
+  harness.retries.push(props.onRetryImage);
   useState(() => harness.mounts++);
   harness.previews.push(props.source);
   const { onPresent } = props;
@@ -259,6 +262,57 @@ it("closes the preview when the selected image cannot be resolved", async () => 
 
   expect(preview.onRequestClose).toHaveBeenCalledOnce();
   expect(harness.alert).toHaveBeenCalledOnce();
+});
+
+it("identifies the missing historical original and keeps its page retryable", async () => {
+  const resource = { _tag: "attachment", attachmentId: "old" } as const;
+  harness.refreshAssetUrl
+    .mockReset()
+    .mockRejectedValue(new AssetAttachmentNotFoundError({ resource }));
+  await using preview = await openGallery(
+    { kind: "image", environmentId, name: "photo.png", resource },
+    [],
+    true,
+  );
+  expect(harness.previews.at(-1)).toMatchObject({
+    images: [
+      { failed: true, remote: true, failureMessage: "The file was not found at photo.png." },
+    ],
+  });
+  expect(preview.onRequestClose).not.toHaveBeenCalled();
+});
+
+it("retries a failed historical attachment in place and ignores repeated taps while fetching", async () => {
+  const wait = Promise.withResolvers<string>();
+  harness.refreshAssetUrl
+    .mockReset()
+    .mockRejectedValueOnce(new Error("disconnected"))
+    .mockReturnValueOnce(wait.promise);
+  const selected = {
+    kind: "image",
+    environmentId,
+    name: "photo.png",
+    resource: { _tag: "attachment", attachmentId: "old" },
+  } as const;
+  await using preview = await openGallery(selected, [], true);
+  expect(harness.previews.at(-1)).toMatchObject({ images: [{ failed: true, remote: true }] });
+  expect(preview.onRequestClose).not.toHaveBeenCalled();
+  await act(async () => {
+    harness.retries.at(-1)?.(0);
+    harness.retries.at(-1)?.(0);
+  });
+  expect(harness.refreshAssetUrl).toHaveBeenCalledTimes(2);
+  expect(harness.refreshAssetUrl).toHaveBeenLastCalledWith(
+    environmentId,
+    selected.resource,
+    expect.anything(),
+    "photo.png",
+    expect.anything(),
+    true,
+  );
+  await act(async () => wait.resolve("file:///tmp/recovered.png"));
+  expect(harness.previews.at(-1)).toMatchObject({ images: [{ uri: "file:///tmp/recovered.png" }] });
+  expect(harness.mounts).toBe(1);
 });
 
 it("loads a workspace PDF when retried after reconnecting through a new address", async () => {

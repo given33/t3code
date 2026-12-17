@@ -12,6 +12,7 @@ const SPLIT_LAYOUT_MIN_HEIGHT = 600;
 
 const SPLIT_SIDEBAR_MIN_WIDTH = 280;
 const SPLIT_SIDEBAR_DEFAULT_MAX_WIDTH = 380;
+const MAGPIE_SIDEBAR_WIDTH = 320;
 
 export const CHAT_CONTENT_MAX_WIDTH = 960;
 // Limit Android reading width for wide foldables and keyboard-open split views.
@@ -149,18 +150,15 @@ export function deriveLayout(input: {
       region.x - metrics.safeArea.left >= SPLIT_SIDEBAR_MIN_WIDTH &&
       width - region.x - region.width - metrics.safeArea.right >= 320,
   );
+  const sidebarWidth = input.embedded
+    ? MAGPIE_SIDEBAR_WIDTH
+    : input.nativeWorkspace === true && variant === "medium"
+      ? 350
+      : clamp(Math.round(width * 0.32), SPLIT_SIDEBAR_MIN_WIDTH, SPLIT_SIDEBAR_DEFAULT_MAX_WIDTH);
   return {
     variant,
     usesSplitView: true,
-    listPaneWidth:
-      division?.x ??
-      (input.nativeWorkspace === true && variant === "medium"
-        ? 350
-        : clamp(
-            Math.round(width * 0.32),
-            SPLIT_SIDEBAR_MIN_WIDTH,
-            SPLIT_SIDEBAR_DEFAULT_MAX_WIDTH,
-          )),
+    listPaneWidth: division?.x ?? sidebarWidth,
     ...(division ? { listPaneGap: division.width } : {}),
     shellPadding: 0,
   };
@@ -353,7 +351,7 @@ export function magpieDrawerGeometry(
   safe: { top: number; left: number; bottom: number },
 ) {
   return {
-    width: Math.min(width * 0.82, 320),
+    width: Math.min(width * 0.82, MAGPIE_SIDEBAR_WIDTH),
     top: safe.top + 10,
     left: safe.left + 10,
     bottom: safe.bottom + 10,
@@ -362,11 +360,42 @@ export function magpieDrawerGeometry(
   } as const;
 }
 
-export function magpieDrawerSwipe(dx: number, dy: number): "open" | "close" | null {
+export function magpiePadSidebarGeometry(
+  width: number,
+  safe: NativeLayoutMetrics["safeArea"],
+  bottomTabInset: number,
+) {
+  const bottom = Math.max(safe.bottom, bottomTabInset);
+  const left = safe.left + 10;
+  return {
+    column: {
+      paddingTop: safe.top,
+      paddingLeft: safe.left,
+      paddingBottom: bottom,
+    },
+    drawer: {
+      ...magpieDrawerGeometry(width, safe),
+      left,
+      width: Math.max(0, Math.min(MAGPIE_SIDEBAR_WIDTH, width - left - safe.right - 44)),
+      bottom: bottom + 10,
+    },
+  };
+}
+
+export function magpieSubagentPaneGeometry(viewportWidth: number, hostWidth = viewportWidth) {
+  const minimum = 320;
+  const available = Math.max(0, hostWidth);
+  const split = available >= INSPECTOR_MIN_MAIN_WIDTH + minimum;
+  const width = split
+    ? clamp(Math.round(viewportWidth * 0.3), minimum, available - INSPECTOR_MIN_MAIN_WIDTH)
+    : clamp(available * 0.88, minimum, Math.min(available, 420));
+  return { split, width };
+}
+
+export function magpieDrawerSwipe(dx: number, dy: number, velocityX = 0): "open" | "close" | null {
   "worklet";
-  return Math.abs(dx) >= 52 && Math.abs(dx) > Math.abs(dy) * 1.5
-    ? dx > 0
-      ? "open"
-      : "close"
-    : null;
+  const distance = Math.abs(dx);
+  if (distance < 18 || distance <= Math.abs(dy) * 1.5) return null;
+  if (distance < 36 && Math.sign(dx) * velocityX < 460) return null;
+  return dx > 0 ? "open" : "close";
 }

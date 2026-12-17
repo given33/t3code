@@ -90,6 +90,7 @@ vi.mock("../../components/ui/NativePresentation", () => ({
 }));
 vi.mock("../../state/mediaActions", () => ({ useMediaActions: () => ({ actions: [] }) }));
 vi.mock("../../state/assets", () => ({ useAssetUrlState: vi.fn() }));
+vi.mock("../../state/session", () => ({ environmentSession: {} }));
 import { MarkdownImageAvailableWidthContext, ThreadMarkdownImageView } from "./ThreadMarkdownImage";
 
 it("keeps the frame size when the same image reports a different decoded width", async () => {
@@ -145,6 +146,10 @@ it("retries a failed image once its URI comes back through null", async () => {
     await act(async () => root.render(view("https://example.test/a.png")));
     await act(async () => harness.failImage());
     expect(container.textContent).toContain("Image unavailable");
+
+    await act(async () => harness.pressable.onPress?.({}));
+    expect(container.querySelector("img")).not.toBeNull();
+    await act(async () => harness.failImage());
 
     await act(async () => root.render(view(null)));
     await act(async () => root.render(view("https://example.test/a.png")));

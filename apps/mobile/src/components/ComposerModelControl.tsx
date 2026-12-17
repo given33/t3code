@@ -6,6 +6,7 @@ import {
 } from "@t3tools/client-runtime/model-traits";
 import type { ModelOption } from "../lib/modelOptions";
 import { resolveProviderOptionDescriptors } from "../lib/providerOptions";
+import { useDeviceType } from "../native/native-layout-metrics";
 import { AppText as Text } from "./ui/AppText";
 import { ComposerInlineControl } from "./ComposerToolbar";
 import { ProviderIcon, ProviderInstanceIcon, providerInstanceNameLabel } from "./ProviderIcon";
@@ -23,6 +24,7 @@ export function ComposerModelControl(props: {
   readonly onPress: () => void;
 }) {
   const gt = useGT();
+  const deviceType = useDeviceType();
   const m = useMessages();
   const descriptors = resolveProviderOptionDescriptors({
     capabilities: props.modelOption?.capabilities,
@@ -87,7 +89,7 @@ export function ComposerModelControl(props: {
       label={providerNameLabel ?? shortLabel}
       labelEllipsizeMode={providerNameLabel ? "middle" : undefined}
       iconOnly={props.iconOnly}
-      suffixWidth={providerNameLabel ? 96 : undefined}
+      suffixWidth={providerNameLabel && deviceType !== "pad" ? 96 : undefined}
       suffix={
         providerNameLabel ? (
           <Text

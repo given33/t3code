@@ -28,6 +28,7 @@ import { HttpClientRequest, HttpClientResponse, HttpRouter, HttpServerResponse }
 import { vi } from "vite-plus/test";
 
 import * as AssetSigner from "./AssetSigner.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as WorkspacePreviewRevisions from "./WorkspacePreviewRevisions.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
@@ -183,6 +184,97 @@ describe("AssetAccess", () => {
       }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
     );
   });
+
+  it.effect("recovers distinct Codex views after their shared file was removed", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-image-history-" });
+      const folder = path.join(home, "archived_sessions");
+      yield* fs.makeDirectory(folder);
+      const nativeId = "019a4321-4321-7000-b000-0123456789ab";
+      const imagePath = path.join(home, "temp.png");
+      const id = TurnItemId.make("view-1");
+      const resource = {
+        _tag: "media-file" as const,
+        threadId: screenshotItem.threadId,
+        path: imagePath,
+        viewedItemId: id,
+      };
+      const lines = [1, 2].map((index) =>
+        JSON.stringify({
+          type: "response_item",
+          payload: {
+            type: "function_call_output",
+            call_id: `view-${index}`,
+            output: [
+              {
+                type: "input_image",
+                image_url: `data:image/png;base64,${Buffer.concat([screenshotPng, Buffer.from([index])]).toString("base64")}`,
+              },
+            ],
+          },
+        }),
+      );
+      yield* fs.writeFileString(
+        path.join(folder, `rollout-test-${nativeId}.jsonl`),
+        `${" ".repeat(262120)}\n${lines.join("\n")}\n`,
+      );
+      const services = Layer.mergeAll(
+        ServerSettings.layerTest(),
+        Layer.succeed(HostProcess.Environment, { CODEX_HOME: home }),
+        Layer.mock(Orchestrator.OrchestratorV2)({
+          getTurnItem: ({ itemId }) =>
+            Effect.succeed({
+              ...screenshotItem,
+              id: itemId,
+              toolName: "view_image",
+              viewedImagePath: imagePath,
+              providerThreadId: "provider-1",
+              nativeItemRef: { driver: "codex", nativeId: itemId, strength: "strong" },
+            } as never),
+          getThreadRecords: () =>
+            Effect.succeed({
+              providerThreads: [
+                {
+                  id: "provider-1",
+                  providerInstanceId: "codex",
+                  nativeThreadRef: { driver: "codex", nativeId },
+                  createdAt: screenshotItem.startedAt,
+                },
+              ],
+            } as never),
+        }),
+      );
+      yield* Effect.gen(function* () {
+        for (const index of [1, 2]) {
+          const result = yield* issueAssetUrl({
+            resource: { ...resource, viewedItemId: TurnItemId.make(`view-${index}`) },
+          });
+          const suffix = result.relativeUrl.slice(ASSET_ROUTE_PREFIX.length + 1);
+          const separator = suffix.indexOf("/");
+          const asset = yield* resolveAsset(
+            suffix.slice(0, separator),
+            suffix.slice(separator + 1),
+          );
+          expect(asset).toEqual({
+            kind: "bytes",
+            mimeType: "image/png",
+            bytes: Buffer.concat([screenshotPng, Buffer.from([index])]),
+          });
+        }
+        for (const extra of [
+          { path: path.join(home, "other.png") },
+          { threadId: ThreadId.make("other") },
+          { viewedItemId: TurnItemId.make("missing") },
+        ]) {
+          expect(
+            (yield* issueAssetUrl({ resource: { ...resource, ...extra } }).pipe(Effect.flip))._tag,
+          ).toBe("AssetWorkspaceAssetNotFoundError");
+        }
+      }).pipe(Effect.provide(services));
+    }).pipe(Effect.provide(layerTest)),
+  );
 
   it.effect("serves an image a tool returned inline from the stored item", () =>
     Effect.gen(function* () {

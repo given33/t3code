@@ -2,7 +2,7 @@ import { SheetHeader } from "../../components/ui/SheetHeader";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import * as Dialog from "../../components/ui/Dialog";
 import { useIsFocused, useNavigation, type StaticScreenProps } from "@react-navigation/native";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { AuthPreviewOperateScope, EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { normalizePreviewUrl, previewPdfAssetUrl } from "@t3tools/shared/preview";
 import * as Option from "effect/Option";
 import { msg, useGT, useMessages } from "gt-react-native";
@@ -17,7 +17,7 @@ import { m } from "../../i18n/messages";
 import { useAppForeground } from "../../lib/appState";
 
 import { useThreadServerBrowserTabs } from "../../state/preview";
-import { usePreparedConnection } from "../../state/session";
+import { useEnvironmentScope, usePreparedConnection } from "../../state/session";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { BrowserChrome } from "./BrowserBar";
 import { BrowserTabMenu } from "./BrowserTabMenu";
@@ -34,6 +34,7 @@ type BrowserPreviewRouteScreenProps = StaticScreenProps<{
   readonly environmentId: string;
   readonly threadId: string;
   readonly tabId?: string;
+  readonly takeControl?: boolean;
 }>;
 
 export function BrowserPreviewRouteScreen({ route }: BrowserPreviewRouteScreenProps) {
@@ -48,6 +49,7 @@ export function BrowserPreviewRouteScreen({ route }: BrowserPreviewRouteScreenPr
       environmentId={EnvironmentId.make(environmentId)}
       threadId={ThreadId.make(threadId)}
       initialTabId={route.params.tabId ?? null}
+      takeControl={route.params.takeControl === true}
       onClose={onClose}
     />
   );
@@ -75,11 +77,13 @@ function BrowserPreviewScreen({
   environmentId,
   threadId,
   initialTabId,
+  takeControl,
   onClose,
 }: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly initialTabId: string | null;
+  readonly takeControl: boolean;
   readonly onClose: () => void;
 }) {
   const gt = useGT();
@@ -93,13 +97,18 @@ function BrowserPreviewScreen({
   const [pictureInPicture, setPictureInPicture] = useState(NO_PICTURE_IN_PICTURE);
   const [streaming, setStreaming] = useState(false);
   const [canControl, setCanControl] = useState(false);
+  const mayOperate = useEnvironmentScope(environmentId, AuthPreviewOperateScope);
+  const [controlTab, setControlTab] = useState(takeControl ? initialTabId : null);
+  const pendingControl = useRef(controlTab);
   const streamRef = useRef<PreviewStreamRef>(null);
   const { tabs, loaded } = useThreadServerBrowserTabs({ environmentId, threadId, enabled: true });
   const tab = tabs.find((entry) => entry.tabId === selectedTabId) ?? latestBrowserTab(tabs);
   const pdfUri =
     tab?.navStatus._tag === "Success" ? previewPdfAssetUrl(tab.navStatus.url, httpBaseUrl) : null;
   const tabId = tab?.tabId ?? null;
+  const interactive = mayOperate && tabId !== null && tabId === controlTab;
   if (tabId !== null && tabId !== selectedTabId) {
+    setControlTab(null);
     setPictureInPicture(NO_PICTURE_IN_PICTURE);
     setSelectedTabId(tabId);
   }
@@ -112,6 +121,7 @@ function BrowserPreviewScreen({
     if (detail) Dialog.alert(m(msg("Picture in picture is unavailable")), detail);
   };
   const selectTab = (next: string) => {
+    setControlTab(null);
     setPictureInPicture(NO_PICTURE_IN_PICTURE);
     setSelectedTabId(next);
   };
@@ -206,12 +216,32 @@ function BrowserPreviewScreen({
                 tabId={tab.tabId}
                 pdfUri={pdfUri}
                 ref={streamRef}
-                interactive
+                interactive={interactive}
+                onRequestControl={
+                  mayOperate && !interactive
+                    ? () => {
+                        pendingControl.current = tab.tabId;
+                        setControlTab(tab.tabId);
+                      }
+                    : undefined
+                }
                 background={themeVariables["--color-sheet-solid"]}
                 onPictureInPicture={onPictureInPicture}
                 onStreamingChange={setStreaming}
                 onScrollDirection={onScrollDirection}
-                onControl={(control) => setCanControl(control?.controller === "you")}
+                onControl={(control) => {
+                  const granted =
+                    interactive && control?.canOperate === true && control.controller === "you";
+                  setCanControl(granted);
+                  if (!interactive) return;
+                  if (control && pendingControl.current === tab.tabId) {
+                    pendingControl.current = null;
+                    if (control.canOperate && !granted && control.controller !== "another-viewer") {
+                      command({ type: "takeControl" });
+                    }
+                  }
+                  if (canControl && !granted) setControlTab(null);
+                }}
               />
             ) : (
               <View className="flex-1" />

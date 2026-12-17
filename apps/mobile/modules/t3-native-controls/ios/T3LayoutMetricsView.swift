@@ -1,6 +1,60 @@
 import ExpoModulesCore
 import UIKit
 
+/// Animate in UIKit's keyboard transaction. A display-link callback delivered through
+/// Fabric can miss a frame when the editor resigns focus and its accessory bar changes.
+final class T3KeyboardViewport: ExpoView {
+  var bottomReservation: CGFloat = 0 { didSet { if oldValue != bottomReservation { updatePosition() } } }
+  var followsKeyboard = false { didSet { if oldValue != followsKeyboard { updatePosition() } } }
+  private var keyboardFrame: CGRect?
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    let center = NotificationCenter.default
+    center.removeObserver(self, name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
+    keyboardFrame = nil
+    if window != nil {
+      center.addObserver(self, selector: #selector(keyboardChanged),
+                         name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
+    }
+    updatePosition()
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    updatePosition()
+  }
+
+  @objc private func keyboardChanged(_ note: Notification) {
+    guard let window, let info = note.userInfo,
+          let frame = info[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+    if let screen = note.object as? UIScreen, screen !== window.screen { return }
+    keyboardFrame = frame
+    let duration = (info[UIResponder.keyboardAnimationDurationUserInfoKey] as? NSNumber)?.doubleValue ?? 0
+    let curve = (info[UIResponder.keyboardAnimationCurveUserInfoKey] as? NSNumber)?.uintValue ?? 0
+    UIView.animate(withDuration: duration, delay: 0,
+                   options: [.beginFromCurrentState, .allowUserInteraction, .init(rawValue: curve << 16)]) {
+      self.updatePosition()
+    }
+  }
+
+  private func updatePosition() {
+    var lift: CGFloat = 0
+    if followsKeyboard, let window, let superview, bounds.height > 0 {
+      let keyboard = keyboardFrame.map { window.convert($0, from: window.screen.coordinateSpace) }
+        ?? window.keyboardLayoutGuide.layoutFrame
+      // Ignore floating keyboards. Measure from the untransformed parent so a
+      // second layout pass cannot feed the previous lift back into the result.
+      let bottom = superview.convert(CGPoint(x: center.x, y: center.y + bounds.height / 2), to: window)
+      if keyboard.maxY >= window.bounds.maxY - 0.5 && keyboard.minX <= bottom.x && bottom.x <= keyboard.maxX {
+        lift = max(0, bottom.y - keyboard.minY - bottomReservation)
+      }
+    }
+    let target = CGAffineTransform(translationX: 0, y: -lift)
+    if transform != target { transform = target }
+  }
+}
+
 /// Reports geometry in the observing view's coordinate space, including system
 /// reservations that safe-area rectangles cannot represent, such as the fold.
 final class T3LayoutMetricsView: ExpoView {

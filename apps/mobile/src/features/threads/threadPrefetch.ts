@@ -129,13 +129,12 @@ export function installThreadPrefetch(input: {
   let budget = 0;
   let disposed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let scheduledAt: number | undefined;
   const history = new Map<string, History>();
   const running = new Map<string, () => void>();
   let queue: Candidate[] = [];
   const cancel = () => {
     clearTimeout(timer);
-    scheduledAt = undefined;
+    timer = undefined;
     queue = [];
     for (const release of running.values()) release();
     running.clear();
@@ -170,12 +169,10 @@ export function installThreadPrefetch(input: {
   };
   const schedule = () => {
     if (!active || !budget || disposed) return;
-    const now = Date.now();
-    scheduledAt ??= now;
-    clearTimeout(timer);
+    if (timer !== undefined) return;
     timer = setTimeout(
       () => {
-        scheduledAt = undefined;
+        timer = undefined;
         const time = Date.now();
         for (const [key, entry] of history) if (time - entry.time >= WARM_TTL) history.delete(key);
         const candidates = selectThreadsToPrefetch(input.threads(), budget, time, history);
@@ -184,7 +181,7 @@ export function installThreadPrefetch(input: {
         queue = candidates.filter((candidate) => !running.has(candidate.key));
         drain();
       },
-      Math.max(0, Math.min(1_200, scheduledAt + 5_000 - now)),
+      history.size || running.size ? 1_200 : 350,
     );
   };
   const unsubscribe = input.subscribe(schedule);

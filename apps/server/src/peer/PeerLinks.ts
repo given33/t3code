@@ -102,6 +102,7 @@ export class PeerLinks extends Context.Service<
   {
     /** Why links are off here, when a managed policy switches them off; links stay unlinkable. */
     readonly disabled?: string | undefined;
+    readonly withPeerTransport: (client: HttpClient.HttpClient) => HttpClient.HttpClient;
     readonly link: (input: PeerLinkCreateInput) => Effect.Effect<PeerLink, PeerLinkError>;
     /**
      * Links like `link`, except that a machine whose link has not expired is
@@ -281,12 +282,18 @@ const make = Effect.gen(function* () {
     Effect.sync(() => PeerNameLookup.makeFetch(peerNames.lookup)),
     (made) => Effect.promise(() => made.close()),
   );
-  const peerHttpClient = HttpClient.transform(httpClient, (response) =>
-    response.pipe(
-      Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
-      Effect.provideService(FetchHttpClient.Fetch, peerFetch.fetch),
-    ),
-  );
+  const withPeerTransport = (client: HttpClient.HttpClient) =>
+    HttpClient.transform(client, (response) =>
+      response.pipe(
+        Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
+        Effect.updateContext((services: Context.Context<never>) =>
+          Context.getOrUndefined(services, FetchHttpClient.Fetch) === undefined
+            ? Context.add(services, FetchHttpClient.Fetch, peerFetch.fetch)
+            : services,
+        ),
+      ),
+    );
+  const peerHttpClient = withPeerTransport(httpClient);
 
   const clientFor = (origin: string) =>
     HttpApiClient.make(PeerHttpApi, { baseUrl: origin }).pipe(
@@ -872,6 +879,7 @@ const make = Effect.gen(function* () {
 
   return PeerLinks.of({
     disabled,
+    withPeerTransport,
     link,
     linkUnlessLinked,
     list,

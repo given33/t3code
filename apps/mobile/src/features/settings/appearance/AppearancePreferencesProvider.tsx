@@ -43,6 +43,8 @@ import {
   createMobileThemeSelectionPatch,
   normalizeMobileThemeMode,
   resolveMobileThemeIds,
+  themeColorContrastRatio,
+  themeColorWithContrast,
   type MobileThemeAppearance,
   type MobileThemeId,
   type MobileThemeIds,
@@ -54,7 +56,15 @@ import {
   type MobileThemeRuntimeState,
 } from "../../../lib/mobileThemeRuntime";
 
+interface HostAppearance {
+  readonly mode: MobileThemeMode;
+  readonly accent: string;
+  readonly setMode: (mode: MobileThemeMode) => void;
+  readonly setAccent: (accent: string) => void;
+}
+
 interface AppearancePreferencesContextValue {
+  readonly hostAppearance?: HostAppearance | undefined;
   readonly appearance: ResolvedAppearance;
   readonly themeId: MobileThemeId;
   readonly themeIds: MobileThemeIds;
@@ -124,12 +134,32 @@ const systemColorPalettesAtom = Atom.make((get): MaterialYouPalettes | null => {
 function resolveThemeVariablesByAppearance(
   themeIds: MobileThemeIds,
   palettes: MaterialYouPalettes | null,
+  hostAccent?: string,
 ): Readonly<Record<MobileThemeAppearance, MobileThemeVariables>> {
   const resolve = (appearance: MobileThemeAppearance) => {
     const base = getMobileThemeRuntimeVariables(themeIds[appearance], appearance, Platform.OS);
-    return themeIds[appearance] === "material-you" && palettes
-      ? materialYouPaletteToMobileThemeVariables(palettes[appearance], appearance, base)
-      : base;
+    const palette =
+      themeIds[appearance] === "material-you" && palettes
+        ? materialYouPaletteToMobileThemeVariables(palettes[appearance], appearance, base)
+        : base;
+    if (!hostAccent || hostAccent === "indigo") return palette;
+    const accent = `#${hostAccent}`;
+    const surfaces = [
+      palette["--color-screen"],
+      palette["--color-card"],
+      palette["--color-drawer"],
+    ];
+    const primary = themeColorWithContrast(accent, surfaces, 3);
+    const text = themeColorWithContrast(accent, surfaces);
+    return {
+      ...palette,
+      "--color-primary": primary,
+      "--color-primary-foreground":
+        themeColorContrastRatio(primary, "#ffffff") >= 4.5 ? "#ffffff" : "#000000",
+      "--color-primary-text": text,
+      "--color-switch-active-track": primary,
+      "--color-md-link": text,
+    };
   };
   return { light: resolve("light"), dark: resolve("dark") };
 }
@@ -170,13 +200,13 @@ const themeRuntimeStateAtom = Atom.make((get) =>
 // no difference.
 let appliedRuntimeState: MobileThemeRuntimeState | null = null;
 
-function applyThemeRuntime(next: MobileThemeRuntimeState) {
+function applyThemeRuntime(next: MobileThemeRuntimeState, hostOwnsAppearance = false) {
   for (const operation of createMobileThemeRuntimeOperations(appliedRuntimeState, next)) {
     if (operation.kind === "update-text-variables") {
       Uniwind.updateCSSVariables(operation.themeName, operation.variables);
       continue;
     }
-    if (operation.kind === "set-appearance-mode") {
+    if (operation.kind === "set-appearance-mode" && !hostOwnsAppearance) {
       Appearance.setColorScheme(
         operation.themeMode === "system" ? "unspecified" : operation.appearance,
       );
@@ -194,10 +224,14 @@ function currentRuntimeState() {
  * system palette listeners. Holding them here instead of `keepAlive` lets the
  * fast-refresh disposer release the replaced module's AppState listeners.
  */
-export function installAppearanceRuntime(): () => void {
-  const unsubscribeRuntime = appAtomRegistry.subscribe(themeRuntimeStateAtom, applyThemeRuntime, {
-    immediate: true,
-  });
+export function installAppearanceRuntime(options?: {
+  readonly hostOwnsAppearance: boolean;
+}): () => void {
+  const unsubscribeRuntime = appAtomRegistry.subscribe(
+    themeRuntimeStateAtom,
+    (next) => applyThemeRuntime(next, options?.hostOwnsAppearance),
+    { immediate: true },
+  );
   const releasePalettes = appAtomRegistry.mount(systemColorPalettesAtom);
   return () => {
     unsubscribeRuntime();
@@ -208,6 +242,7 @@ export function installAppearanceRuntime(): () => void {
 export function AppearancePreferencesProvider(props: {
   readonly children: ReactNode;
   readonly hostColorScheme?: "light" | "dark";
+  readonly hostAppearance?: HostAppearance;
 }) {
   const preferencesResult = useAtomValue(mobilePreferencesAtom);
   const savePreferences = useAtomCommand(saveMobilePreferences);
@@ -224,9 +259,10 @@ export function AppearancePreferencesProvider(props: {
     manufacturer,
     process.env.EXPO_PUBLIC_T3_FLOATING_TABS === "1",
   );
-  const themeMode = normalizeMobileThemeMode(storedPreferences?.themeMode);
+  const themeMode =
+    props.hostAppearance?.mode ?? normalizeMobileThemeMode(storedPreferences?.themeMode);
   const themeAppearance =
-    props.hostColorScheme ?? (themeMode === "system" ? systemColorScheme : themeMode);
+    themeMode === "system" ? (props.hostColorScheme ?? systemColorScheme) : themeMode;
   const resolvedThemeIds = resolveMobileThemeIds(storedPreferences ?? {});
   const themeIds = useMemo<MobileThemeIds>(
     () => ({ light: resolvedThemeIds.light, dark: resolvedThemeIds.dark }),
@@ -235,9 +271,14 @@ export function AppearancePreferencesProvider(props: {
   const themeId = themeIds[themeAppearance];
   const systemColorsActive = themeId === "material-you" && isSystemColorsAvailable;
   const systemColorPalettes = useAtomValue(systemColorPalettesAtom);
-  const themeVariablesByAppearance = resolveThemeVariablesByAppearance(
-    themeIds,
-    systemColorPalettes,
+  const themeVariablesByAppearance = useMemo(
+    () =>
+      resolveThemeVariablesByAppearance(
+        themeIds,
+        systemColorPalettes,
+        props.hostAppearance?.accent,
+      ),
+    [themeIds, systemColorPalettes, props.hostAppearance?.accent],
   );
   const themeVariables = themeVariablesByAppearance[themeAppearance];
   const activeThemeName = getMobileUniwindThemeName(themeId, themeAppearance);
@@ -273,6 +314,10 @@ export function AppearancePreferencesProvider(props: {
   };
 
   const setThemeMode = (value: MobileThemeMode) => {
+    if (props.hostAppearance) {
+      props.hostAppearance.setMode(value);
+      return;
+    }
     const current = currentRuntimeState();
 
     // Clear forced appearance before publishing System so useColorScheme batches the system palette into the preference commit.
@@ -333,6 +378,7 @@ export function AppearancePreferencesProvider(props: {
 
   const value = useMemo(
     (): AppearancePreferencesContextValue => ({
+      hostAppearance: props.hostAppearance,
       appearance,
       themeId,
       themeIds,
@@ -363,6 +409,7 @@ export function AppearancePreferencesProvider(props: {
       setMathRenderingEnabled,
     }),
     [
+      props.hostAppearance,
       appearance,
       themeId,
       themeIds,

@@ -311,6 +311,11 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
         ) : (
           <>
             <ManagedPolicyNotice targets={targets} />
+            {!canWriteSettings ? (
+              <Text className="px-2 text-base text-foreground-muted">
+                {gt`This connection does not have permission to manage the environment.`}
+              </Text>
+            ) : null}
             {projectSelected ? (
               <SettingsProjectOverridesSection
                 projectLabel={selectedProject?.label ?? gt`Unavailable project`}

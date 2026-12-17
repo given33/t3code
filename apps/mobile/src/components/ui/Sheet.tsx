@@ -7,6 +7,7 @@ import { useResolveClassNames } from "uniwind";
 import { nativeHeaderScrollEdgeEffects } from "../../native/StackHeader";
 import { formSheetDetents } from "../../native/sheet-surface";
 import { NativeHeader, NativeScreen } from "../../native/ThemedScreenStack";
+import { READABLE_WIDTH_STYLE } from "./listMetrics";
 import { SheetOpenContext } from "./SheetOpenContext";
 
 const HEADER_SCROLL_EDGE_EFFECTS = nativeHeaderScrollEdgeEffects(Platform.OS, Platform.Version);
@@ -38,7 +39,7 @@ export function Sheet(props: SheetProps) {
     >
       {/* Flex children are not bounded by the FormSheet host, so pin to its edges. */}
       <View collapsable={false} className="absolute inset-0 bg-sheet">
-        <ScreenStack style={{ flex: 1 }}>
+        <ScreenStack style={{ flex: 1, ...READABLE_WIDTH_STYLE }}>
           <NativeScreen
             activityState={2}
             enabled

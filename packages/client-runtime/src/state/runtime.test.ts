@@ -38,6 +38,7 @@ import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import { EnvironmentRpcUnavailableError } from "../rpc/client.ts";
 import type * as RpcSession from "../rpc/session.ts";
+import { createPeerLinkEnvironmentAtoms } from "./peerLinks.ts";
 import { createReviewEnvironmentAtoms } from "./review.ts";
 import { createPreviewEnvironmentAtoms } from "./preview.ts";
 import type { QueryPersistence } from "./queryPersistence.ts";
@@ -2208,6 +2209,32 @@ describe("environment query lifecycle", () => {
       expect(executions).toBe(2);
 
       expect(yield* read).toBe(3);
+    }),
+  );
+
+  it.effect("updates linked names added and removed elsewhere while a thread stays open", () =>
+    Effect.gen(function* () {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      yield* Effect.addFinalizer(() => Effect.sync(() => vi.useRealTimers()));
+      const peer = { environmentId: EnvironmentId.make("linked"), label: "Linked" };
+      let links: Array<typeof peer> = [];
+      const rpcSession = {
+        client: { [WS_METHODS.peerLinksNames]: () => Effect.sync(() => ({ links })) },
+      } as unknown as RpcSession.RpcSession;
+      const harness = yield* makeEnvironmentQueryHarness(Effect.void, { rpcSession });
+      const names = createPeerLinkEnvironmentAtoms(harness.runtime).names({
+        environmentId: QUERY_ENVIRONMENT.environmentId,
+        input: {},
+      });
+      const registry = yield* mountEnvironmentQuery(names);
+      const read = readEnvironmentQuery(registry, names);
+      expect((yield* read).links).toEqual([]);
+      links = [peer];
+      vi.advanceTimersByTime(15_000);
+      expect((yield* read).links).toEqual([peer]);
+      links = [];
+      vi.advanceTimersByTime(15_000);
+      expect((yield* read).links).toEqual([]);
     }),
   );
 

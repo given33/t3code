@@ -95,34 +95,34 @@ export function ModelRowContent(
           </View>
         ) : null}
         <View className="min-w-0 flex-1 py-1.5">
-          <View className="flex-row items-center gap-2">
+          <View className="flex-row flex-wrap items-center gap-x-2 gap-y-1">
             <Text
-              className="min-w-0 shrink text-base font-t3-medium text-foreground"
+              className="max-w-full min-w-0 shrink text-base font-t3-medium text-foreground"
               numberOfLines={props.labelNumberOfLines}
             >
               {props.option.label}
             </Text>
             {props.option.isDefault ? (
-              <View className="rounded-md bg-subtle-strong px-1.5 py-0.5">
+              <View className="max-w-full rounded-md bg-subtle-strong px-1.5 py-0.5">
                 <Text className="text-3xs font-t3-bold text-foreground-muted">
                   {gt({ context: "badge on the default model" })`Default`}
                 </Text>
               </View>
             ) : null}
             {props.option.isLegacy ? (
-              <View className="rounded-md bg-subtle px-1.5 py-0.5">
+              <View className="max-w-full rounded-md bg-subtle px-1.5 py-0.5">
                 <Text className="text-3xs font-t3-bold text-foreground-muted">
                   {gt({ context: "badge on an older model" })`Legacy`}
                 </Text>
               </View>
             ) : null}
             {props.option.isHidden ? (
-              <Text className="text-xs text-foreground-muted">
+              <Text className="max-w-full text-xs text-foreground-muted">
                 {gt({ context: "model is hidden from the picker" })`Hidden`}
               </Text>
             ) : null}
             {props.option.isUnavailable ? (
-              <Text className="text-xs text-foreground">
+              <Text className="max-w-full text-xs text-foreground">
                 {gt({ context: "model cannot be used" })`Unavailable`}
               </Text>
             ) : null}

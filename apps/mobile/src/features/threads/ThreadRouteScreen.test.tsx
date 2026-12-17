@@ -2,6 +2,11 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
 import {
+  MagpieThreadSwipeContext,
+  useMagpieThreadSwipe,
+  type MagpieThreadSwipeTarget,
+} from "./magpieSubagentSwipe";
+import {
   OpeningThreadLoadingScreen,
   pendingHostThreadRoute,
   usePrewarmRecentThreads,
@@ -13,6 +18,13 @@ const mocks = vi.hoisted(() => ({
   shells: new Map<string, { id: string; updatedAt: import("effect/DateTime").Utc }>(),
   open: vi.fn(),
   changed: () => {},
+  routes: [{ name: "Thread", key: "current" }],
+  navigation: {
+    isFocused: vi.fn(() => true),
+    setOptions: vi.fn(),
+    goBack: vi.fn(),
+    dispatch: vi.fn(),
+  },
 }));
 vi.mock("react-native", () => ({
   View: ({ children }: { children: ReactNode }) => <div>{children}</div>,
@@ -56,7 +68,17 @@ vi.mock("../../lib/commandMetadata", () => ({}));
 vi.mock("../../lib/projectThreadStartTurn", () => ({}));
 vi.mock("./use-worktree-setup", () => ({}));
 vi.mock("@t3tools/client-runtime/worktree-setup", () => ({}));
-vi.mock("@react-navigation/native", () => ({}));
+vi.mock("@react-navigation/native", async () => {
+  const { useLayoutEffect } = await import("react");
+  return {
+    useNavigation: () => mocks.navigation,
+    useRoute: () => mocks.routes.at(-1),
+    useNavigationState: (select: (state: { routes: typeof mocks.routes }) => boolean) =>
+      select({ routes: mocks.routes }),
+    useFocusEffect: (focus: () => () => void) => useLayoutEffect(focus, [focus]),
+    StackActions: { replace: (name: string, params: object) => ({ name, params }) },
+  };
+});
 vi.mock("@react-navigation/elements", async () => ({
   HeaderHeightContext: (await import("react")).createContext(0),
 }));
@@ -143,6 +165,58 @@ vi.mock("./useStartSideChat", () => ({}));
 vi.mock("./useThreadStatusAnnouncements", () => ({}));
 vi.mock("./thread-inspector-navigation", () => ({}));
 vi.mock("../layout/workspace/useSelectWorkspaceDetail", () => ({}));
+
+it("returns from a pane before a pushed child and leaves only the main thread to the drawer", () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const root = createRoot(document.createElement("div"));
+  const closePane = vi.fn();
+  const release = vi.fn();
+  const register = vi.fn((_target: MagpieThreadSwipeTarget) => release);
+  const parent = { environmentId: "env", threadId: "parent" };
+  const current = { name: "Thread", key: "current" };
+  function Probe(props: Parameters<typeof useMagpieThreadSwipe>[0]) {
+    useMagpieThreadSwipe(props);
+    return null;
+  }
+  const render = (pane: boolean, direct = false, enabled = true) => {
+    act(() =>
+      root.render(
+        <MagpieThreadSwipeContext value={register}>
+          <Probe
+            enabled={enabled}
+            closePane={pane ? closePane : undefined}
+            returnToThread={undefined}
+            parent={direct ? parent : null}
+          />
+        </MagpieThreadSwipeContext>,
+      ),
+    );
+    return register.mock.lastCall?.[0].back;
+  };
+  try {
+    mocks.routes = [{ name: "Thread", key: "parent" }, current];
+    render(true)?.();
+    expect(closePane).toHaveBeenCalledOnce();
+    expect(mocks.navigation.goBack).not.toHaveBeenCalled();
+    expect(mocks.navigation.setOptions).toHaveBeenLastCalledWith({ gestureEnabled: false });
+    const back = render(false);
+    expect(mocks.navigation.setOptions).toHaveBeenLastCalledWith({ gestureEnabled: true });
+    back?.();
+    expect(mocks.navigation.goBack).toHaveBeenCalledOnce();
+    mocks.navigation.isFocused.mockReturnValueOnce(false);
+    back?.();
+    expect(mocks.navigation.goBack).toHaveBeenCalledOnce();
+    mocks.routes = [{ name: "Home", key: "home" }, current];
+    render(false, true)?.();
+    expect(mocks.navigation.dispatch).toHaveBeenCalledWith({ name: "Thread", params: parent });
+    expect(render(false)).toBeNull();
+    render(false, false, false);
+    expect(release).toHaveBeenCalledTimes(register.mock.calls.length);
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
 
 describe("thread opening fallback", () => {
   it.each([true, false])(

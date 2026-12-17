@@ -1,11 +1,13 @@
 import { useMagpiePanelMotion } from "./magpiePanelMotion";
 import { MAGPIE_THREAD_HEADER_HEIGHT } from "../../lib/layoutMetrics";
+import { magpieDrawerSwipe, magpieSubagentPaneGeometry } from "../../lib/layout";
 import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Animated,
   PanResponder,
   Pressable,
   ScrollView,
+  type ScrollViewInstance,
   View,
   useWindowDimensions,
 } from "react-native";
@@ -33,10 +35,91 @@ export type MagpiePaneTerminal = {
   readonly toggle: () => void;
 };
 
+const TAB_WIDTH = 152;
+const TAB_HEIGHT = 44;
+
+function SubagentTabs(props: {
+  readonly ids: readonly string[];
+  readonly activeId: string;
+  readonly titles: ReadonlyMap<string, string>;
+  readonly width: number;
+  readonly onSelect: (id: string) => void;
+  readonly onClose: (id: string) => void;
+}) {
+  const gt = useGT();
+  const scroll = useRef<ScrollViewInstance>(null);
+  const activeIndex = props.ids.indexOf(props.activeId);
+  const offset = Math.max(
+    0,
+    Math.min(
+      props.ids.length * TAB_WIDTH - props.width,
+      activeIndex * TAB_WIDTH - (props.width - TAB_WIDTH) / 2,
+    ),
+  );
+  const reveal = useCallback(
+    (view: ScrollViewInstance | null) => {
+      scroll.current = view;
+      view?.scrollTo({ x: offset, animated: false });
+    },
+    [offset],
+  );
+  return (
+    <ScrollView
+      horizontal
+      ref={reveal}
+      onContentSizeChange={() => reveal(scroll.current)}
+      testID="magpie-subagent-tabs"
+      keyboardShouldPersistTaps="handled"
+      showsHorizontalScrollIndicator={false}
+      className="border-b border-border"
+      style={{ flexGrow: 0, height: TAB_HEIGHT }}
+    >
+      {props.ids.map((id) => {
+        const selected = id === props.activeId;
+        const title = props.titles.get(id) || `${gt`Subagent`} · ${id.slice(0, 8)}`;
+        return (
+          <View
+            key={id}
+            className={`flex-row items-center border-r border-border ${selected ? "bg-subtle border-b-2 border-b-foreground" : ""}`}
+            style={{ width: TAB_WIDTH }}
+          >
+            <Pressable
+              accessibilityRole="tab"
+              accessibilityLabel={title}
+              accessibilityState={{ selected }}
+              onPress={() => props.onSelect(id)}
+              className="min-w-0 flex-1 self-stretch justify-center pl-3"
+            >
+              <Text
+                numberOfLines={1}
+                className={selected ? "text-sm font-t3-medium" : "text-sm text-foreground-muted"}
+              >
+                {title}
+              </Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={gt`Close ${{ title }}`}
+              onPress={() => props.onClose(id)}
+              className="items-center justify-center self-stretch"
+              style={{ width: 40 }}
+            >
+              <SymbolView name="xmark" size={13} tintColorClassName="accent-foreground-muted" />
+            </Pressable>
+          </View>
+        );
+      })}
+    </ScrollView>
+  );
+}
+
 export function MagpieSubagentSidePane(props: {
   readonly environmentId: string;
   readonly childThreadId: string;
   readonly parentThreadId?: string;
+  readonly geometry?: ReturnType<typeof magpieSubagentPaneGeometry>;
+  readonly tabIds?: readonly string[];
+  readonly onCloseTab?: (id: string) => void;
   readonly subagents: readonly OrchestrationV2Subagent[];
   readonly onSelect: (id: string) => void;
   readonly onMaximize: () => void;
@@ -50,7 +133,8 @@ export function MagpieSubagentSidePane(props: {
   const messages = useMessages();
   const canvas = useMagpieCanvasColor();
   const insets = useSafeAreaInsets();
-  const width = useWindowDimensions().width * 0.88;
+  const windowWidth = useWindowDimensions().width;
+  const { split, width } = props.geometry ?? magpieSubagentPaneGeometry(windowWidth);
   const [menu, setMenu] = useState(false);
   const [terminal, setTerminal] = useState({ threadId: "", enabled: false, visible: false });
   const terminalControl = useRef<MagpiePaneTerminal | null>(null);
@@ -65,10 +149,14 @@ export function MagpieSubagentSidePane(props: {
     );
   }, []);
   const groups = useMemo(() => magpieSubagentGroups(props.subagents), [props.subagents]);
-  const agents = groups.flatMap((group) => group.agents);
+  const agents = useMemo(() => groups.flatMap((group) => group.agents), [groups]);
+  const titles = useMemo(
+    () => new Map(agents.map((agent) => [String(agent.childThreadId), agent.title])),
+    [agents],
+  );
   const index = agents.findIndex((agent) => agent.childThreadId === props.childThreadId);
   const now = useVisibleSecondClock(
-    agents.some((agent) => ["running", "pending", "waiting"].includes(agent.status)),
+    menu && agents.some((agent) => ["running", "pending", "waiting"].includes(agent.status)),
   );
   const {
     offset: translateX,
@@ -83,13 +171,21 @@ export function MagpieSubagentSidePane(props: {
   const pan = useMemo(
     () =>
       PanResponder.create({
-        onMoveShouldSetPanResponder: (_, gesture) =>
-          gesture.dx > 12 && gesture.dx > Math.abs(gesture.dy) * 1.5,
+        onMoveShouldSetPanResponder: (_, gesture) => {
+          if (gesture.numberActiveTouches > 1) return false;
+          const distance = Math.abs(gesture.dx);
+          return distance > 12 && distance > Math.abs(gesture.dy) * 1.5;
+        },
         onPanResponderGrant: () => translateX.stopAnimation(),
         onPanResponderMove: (_, gesture) => translateX.setValue(Math.max(0, gesture.dx)),
         onPanResponderRelease: (_, gesture) => {
-          if (gesture.dx > width * 0.22 || (gesture.dx > 20 && gesture.vx > 0.6)) close();
-          else settle();
+          if (
+            gesture.dx > width * 0.22 ||
+            (gesture.dx > 20 && gesture.vx > 0.6) ||
+            magpieDrawerSwipe(gesture.dx, gesture.dy) === "close"
+          ) {
+            close();
+          } else settle();
         },
         onPanResponderTerminate: settle,
       }),
@@ -114,8 +210,8 @@ export function MagpieSubagentSidePane(props: {
       onPress={onPress}
       hitSlop={4}
       style={{
-        width: 28,
-        height: 36,
+        width: 34,
+        height: 40,
         alignItems: "center",
         justifyContent: "center",
         opacity: disabled ? 0.28 : 1,
@@ -134,22 +230,25 @@ export function MagpieSubagentSidePane(props: {
         position: "absolute",
         top: 0,
         right: 0,
-        left: 0,
+        left: split ? undefined : 0,
+        width: split ? width : undefined,
         bottom: 0,
         zIndex: 30,
       }}
     >
-      <Animated.View style={{ position: "absolute", inset: 0, opacity }}>
-        <Pressable
-          testID="magpie-subagent-backdrop"
-          accessibilityLabel={gt`Close subagent`}
-          onPress={close}
-          style={{ position: "absolute", inset: 0, backgroundColor: "rgba(0,0,0,0.18)" }}
-        />
-      </Animated.View>
+      {!split ? (
+        <Animated.View style={{ position: "absolute", inset: 0, opacity }}>
+          <Pressable
+            testID="magpie-subagent-backdrop"
+            accessibilityLabel={gt`Close`}
+            onPress={close}
+            style={{ position: "absolute", inset: 0, backgroundColor: "rgba(0,0,0,0.18)" }}
+          />
+        </Animated.View>
+      ) : null}
       <Animated.View
         testID="magpie-subagent-panel"
-        accessibilityViewIsModal
+        accessibilityViewIsModal={!split}
         onAccessibilityEscape={close}
         className="border-l border-border"
         style={{
@@ -157,7 +256,9 @@ export function MagpieSubagentSidePane(props: {
           right: 0,
           top: 0,
           bottom: 0,
-          width: "88%",
+          width: split ? width : "88%",
+          minWidth: split ? undefined : Math.min(width, 320),
+          maxWidth: split ? undefined : 420,
           backgroundColor: canvas,
           transform: [{ translateX }],
           opacity,
@@ -214,8 +315,8 @@ export function MagpieSubagentSidePane(props: {
             onPress={() => terminalControl.current?.toggle()}
             hitSlop={4}
             style={{
-              width: 28,
-              height: 36,
+              width: 34,
+              height: 40,
               alignItems: "center",
               justifyContent: "center",
               opacity: terminal.threadId !== props.childThreadId || !terminal.enabled ? 0.28 : 1,
@@ -223,15 +324,27 @@ export function MagpieSubagentSidePane(props: {
           >
             <MagpiePanelIcon kind="terminal" />
           </Pressable>
-          {button(gt`Close subagent`, "sidebar.right", close)}
+          {button(gt`Close subagent`, "xmark", close)}
         </View>
+        <SubagentTabs
+          ids={props.tabIds ?? [props.childThreadId]}
+          activeId={props.childThreadId}
+          titles={titles}
+          width={width}
+          onSelect={select}
+          onClose={(id) => {
+            setMenu(false);
+            if (props.onCloseTab) props.onCloseTab(id);
+            else close();
+          }}
+        />
         <View
           testID="magpie-subagent-edge-handle"
           {...pan.panHandlers}
           style={{
             position: "absolute",
             left: -6,
-            top: MAGPIE_THREAD_HEADER_HEIGHT + insets.top,
+            top: MAGPIE_THREAD_HEADER_HEIGHT + insets.top + TAB_HEIGHT,
             bottom: 0,
             width: 14,
             zIndex: 2,
@@ -250,7 +363,9 @@ export function MagpieSubagentSidePane(props: {
               }
             }}
           >
-            <MagpieExternalKeyboardOverlayContext value={terminal.visible}>
+            <MagpieExternalKeyboardOverlayContext
+              value={terminal.threadId === props.childThreadId && terminal.visible}
+            >
               <InspectorContentScope>
                 <ThreadPreviewRoute
                   environmentId={props.environmentId}
@@ -268,7 +383,7 @@ export function MagpieSubagentSidePane(props: {
             pointerEvents={menu ? "auto" : "none"}
             className="absolute inset-x-2 rounded-xl border border-border p-2"
             style={{
-              top: MAGPIE_THREAD_HEADER_HEIGHT + insets.top,
+              top: MAGPIE_THREAD_HEADER_HEIGHT + insets.top + TAB_HEIGHT,
               maxHeight: "65%",
               opacity: switcher.opacity,
               transform: [{ translateY: switcher.offset }],

@@ -163,6 +163,10 @@ describe("thread prefetch", () => {
       },
     });
     network({ isConnected: true });
+    await vi.advanceTimersByTimeAsync(200);
+    schedule();
+    await vi.advanceTimersByTimeAsync(150);
+    expect(leases.size).toBe(2);
     for (let pass = 0; pass < 5; pass++) {
       schedule();
       await vi.advanceTimersByTimeAsync(1_000);

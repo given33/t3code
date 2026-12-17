@@ -18,10 +18,10 @@ import { MediaActionsMenu } from "../../components/MediaActionsMenu";
 import { PresentationSource } from "../../components/ui/NativePresentation";
 import { useMediaActions } from "../../state/mediaActions";
 import type { MediaActionsSource } from "../../lib/mediaActionsSource";
-import { useAssetUrlState } from "../../state/assets";
+import { useAssetUrlState, useRefreshAssetUrl } from "../../state/assets";
 import { WorkspaceMutationIdContext } from "./workspaceMutationIdContext";
 import { ZoomableImagePressable } from "./ZoomableImagePressable";
-import { assetImageCacheKey } from "../../lib/assetImageSource";
+import { assetImageSource } from "../../lib/assetImageSource";
 import { filePreviewSourceIdentifier } from "../../lib/filePreviewGallery";
 import {
   decodeDataUriComponent,
@@ -103,6 +103,7 @@ export function ThreadMarkdownImageView(props: {
   readonly alt: string | null;
   readonly knownSize?: { readonly width: number; readonly height: number } | undefined;
   readonly format?: "svg";
+  readonly onRetry?: () => void;
   readonly actionsSource?: MediaActionsSource;
   readonly onPressPreview: (source: FilePreviewSource) => void;
 }) {
@@ -156,6 +157,16 @@ export function ThreadMarkdownImageView(props: {
           <Pressable
             accessibilityRole="imagebutton"
             accessibilityLabel={props.alt ?? gt`Markdown image`}
+            onPress={
+              failed &&
+              (props.onRetry ||
+                (!props.unavailable && props.uri !== null && props.format !== "svg"))
+                ? () => {
+                    props.onRetry?.();
+                    setFailure({ uri: props.uri, failed: false });
+                  }
+                : undefined
+            }
             accessibilityHint={
               mediaActions.actions.length > 0 ? gt`Touch and hold for media actions` : undefined
             }
@@ -294,14 +305,17 @@ export function ThreadMarkdownImage(props: {
   const assetUrl = useAssetUrlState(
     props.environmentId,
     props.resource,
-    props.resource._tag === "media-file" ? workspaceMutationId : undefined,
+    props.resource._tag === "media-file" && !props.resource.viewedItemId
+      ? workspaceMutationId
+      : undefined,
   );
+  const refresh = useRefreshAssetUrl(props.environmentId, props.resource);
   const resourceKey =
     props.resource._tag === "attachment"
       ? `attachment:${props.resource.attachmentId}`
       : props.resource._tag === "tool-output-image"
         ? `tool-output:${props.resource.itemId}:${props.resource.index}`
-        : `workspace:${props.resource.path}`;
+        : `workspace:${props.resource.path}:${props.resource._tag === "media-file" ? (props.resource.viewedItemId ?? "") : ""}`;
   // The view keeps the first decoded size per key, so a file edited in place needs a
   // new key; a re-signed URL for the same revision must not get one.
   const sourceKey =
@@ -314,7 +328,12 @@ export function ThreadMarkdownImage(props: {
       uri={assetUrl._tag === "Success" ? assetUrl.url + (props.srcFragment ?? "") : null}
       cacheKey={
         assetUrl._tag === "Success"
-          ? assetImageCacheKey(props.environmentId, props.resource, assetUrl.fileRevision)
+          ? assetImageSource(
+              props.environmentId,
+              props.resource,
+              assetUrl.url,
+              assetUrl.fileRevision,
+            ).cacheKey
           : undefined
       }
       sourceKey={sourceKey}
@@ -324,6 +343,9 @@ export function ThreadMarkdownImage(props: {
         resource: props.resource,
       })}
       unavailable={assetUrl._tag === "Failure"}
+      {...(assetUrl._tag === "Failure" && assetUrl.reason === "missing-file-access"
+        ? {}
+        : { onRetry: () => void refresh() })}
       unavailableDetail={
         assetUrl._tag === "Failure" && assetUrl.reason === "missing-file-access"
           ? gt`This connection cannot read host files. Pair again with a new link to view it.`

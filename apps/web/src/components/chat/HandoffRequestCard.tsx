@@ -7,6 +7,7 @@ import {
   handoffRequestTarget,
 } from "@t3tools/client-runtime/handoff-request";
 import { linkRequestFailureMessage } from "@t3tools/client-runtime/link-request";
+import { handoffReason } from "@t3tools/client-runtime/state/peerLinks";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -90,7 +91,8 @@ function PendingHandoffRequest(props: {
   const [error, setError] = useState<string | null>(null);
   // Two clicks can land before a render.
   const inFlight = useRef(false);
-  const options = targets.data?.options ?? [];
+  const settled = !targets.isPending && targets.error === null && targets.data !== null;
+  const options = settled ? targets.data.options : [];
   // Machines this client is connected to and may link the thread's environment to itself.
   const candidates = handoffLinkCandidates(useLinkableMachines(props.environmentId, true));
   const mayLink = useEnvironmentsWithScope(candidates, AuthAccessWriteScope);
@@ -98,7 +100,7 @@ function PendingHandoffRequest(props: {
   const mayLinkHere = useAtomValue(peerLinkEnvironment.link.permissionAtom(props.environmentId));
   const linkable = candidates.filter(
     (machine) =>
-      targets.data !== null &&
+      settled &&
       mayLinkHere &&
       mayLink.has(machine.environmentId) &&
       !options.some((option) => option.environmentId === machine.environmentId),
@@ -131,7 +133,11 @@ function PendingHandoffRequest(props: {
     });
     if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
     const failure = squashAtomCommandFailure(result);
-    setError(failure instanceof Error ? failure.message : gt`The thread could not be moved.`);
+    setError(
+      failure instanceof Error
+        ? handoffReason(failure.message, m)
+        : gt`The thread could not be moved.`,
+    );
   };
   const disabled = submitting || !canMove;
 
@@ -217,7 +223,7 @@ function PendingHandoffRequest(props: {
         <SelectTrigger size="sm" aria-label={gt`Machine to continue on`}>
           <SelectValue>
             {target?.label ??
-              (targets.data === null && targets.error === null
+              (targets.isPending || (targets.data === null && targets.error === null)
                 ? gt`Asking linked machines…`
                 : gt`Choose a machine`)}
           </SelectValue>
@@ -231,7 +237,7 @@ function PendingHandoffRequest(props: {
             >
               {option.reason === null || option.projectSelectionRequired
                 ? option.label
-                : `${option.label}: ${option.reason}`}
+                : `${option.label}: ${handoffReason(option.reason, m)}`}
             </SelectItem>
           ))}
           {linkable.map((machine) => (
@@ -252,19 +258,31 @@ function PendingHandoffRequest(props: {
       {project.picker}
       {needsProject && project.picker === null && project.clone === undefined ? (
         <p className="text-xs text-muted-foreground">
-          {chosen?.reason ?? gt`No project is available on this machine.`}
+          {gt`Connect to the destination in Settings and make sure a project is available, then check again.`}
         </p>
       ) : null}
-      {(error ?? targets.error) !== null ? (
+      {(error ?? targets.error) !== null && !targets.isPending ? (
         <p role="alert" className="text-xs text-destructive">
-          {error ?? targets.error}
+          {error ?? (targets.error && handoffReason(targets.error, m))}
         </p>
       ) : !canMove ? (
         <p className="text-xs text-muted-foreground">
           <T>Only someone who can run agents on this machine can move it or decline.</T>
         </p>
       ) : null}
-      <div className="flex items-center justify-end gap-2">
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost-muted"
+          disabled={submitting || targets.isPending}
+          onClick={() => {
+            setError(null);
+            targets.refresh();
+          }}
+        >
+          {gt`Check again`}
+        </Button>
         <Button
           type="button"
           size="sm"

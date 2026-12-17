@@ -167,6 +167,7 @@ export function binaryPreviewKind(file: {
 }
 
 export const FILE_TEXT_PREVIEW_MAX_BYTES = 1024 * 1024;
+export const HTML_RENDER_PREVIEW_MAX_BYTES = 25 * 1024 * 1024;
 
 const OFFICE_MIME_TYPES = {
   docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -222,8 +223,11 @@ function decodeBoundedText(bounded: Uint8Array, truncated: boolean) {
   }
 }
 
-export function decodeFilePreviewText(bytes: Uint8Array, truncated = false) {
-  const bounded = bytes.subarray(0, FILE_TEXT_PREVIEW_MAX_BYTES);
+export function decodeFilePreviewText(bytes: Uint8Array, truncated = false, mode?: "html-render") {
+  const bounded = bytes.subarray(
+    0,
+    mode === "html-render" ? HTML_RENDER_PREVIEW_MAX_BYTES : FILE_TEXT_PREVIEW_MAX_BYTES,
+  );
   if (bounded.some((byte) => byte === 0))
     throw new Error("This file contains binary data and cannot be shown as text.");
   const isTruncated = truncated || bytes.length > bounded.length;

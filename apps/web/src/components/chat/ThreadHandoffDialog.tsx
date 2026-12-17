@@ -1,12 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
-import { defaultHandoffTarget } from "@t3tools/client-runtime/state/peerLinks";
+import { defaultHandoffTarget, handoffReason } from "@t3tools/client-runtime/state/peerLinks";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, ProjectId, ScopedThreadRef } from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
-import { T, useGT, Var } from "gt-react";
+import { T, useGT, useMessages, Var } from "gt-react";
 import { useState } from "react";
 
 import { useOwnerWindow } from "~/lib/ownerWindow";
@@ -61,18 +61,23 @@ function ThreadHandoffDialog({
   readonly onClose: () => void;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const view = useOwnerWindow();
   const machines = useEnvironmentMachines();
   const targets = useEnvironmentQuery(
-    threadHandoffEnvironment.options({
-      environmentId: threadRef.environmentId,
-      input: { threadId: threadRef.threadId },
-    }),
+    threadHandoffEnvironment.options(
+      {
+        environmentId: threadRef.environmentId,
+        input: { threadId: threadRef.threadId },
+      },
+      "dialog",
+    ),
+    m,
   );
   const start = useAtomCommand(threadHandoffEnvironment.start, { reportFailure: false });
   const active = isThreadActiveForHandoff(useThreadShell(threadRef));
   const [picked, setPicked] = useState<EnvironmentId | null>(initialTargetEnvironmentId ?? null);
-  const options = targets.data?.options ?? [];
+  const options = targets.isPending || targets.error ? [] : (targets.data?.options ?? []);
   const chosen =
     picked === null
       ? defaultHandoffTarget(options, null)
@@ -109,7 +114,7 @@ function ThreadHandoffDialog({
         stackedThreadToast({
           type: "error",
           title: gt`Could not move the thread to ${{ machine: chosen.label }}`,
-          ...(error instanceof Error ? { description: error.message } : {}),
+          ...(error instanceof Error ? { description: handoffReason(error.message, m) } : {}),
         }),
       );
     });
@@ -143,14 +148,14 @@ function ThreadHandoffDialog({
           ) : null}
         </DialogHeader>
         <DialogPanel>
-          {targets.data === null && targets.error === null ? (
+          {targets.isPending || (targets.data === null && targets.error === null) ? (
             <p className="flex items-center gap-2 text-muted-foreground text-sm">
               <Spinner size="sm" />
               <T>Asking linked machines…</T>
             </p>
-          ) : targets.data === null ? (
+          ) : targets.error ? (
             <p role="alert" className="text-destructive text-sm">
-              {targets.error}
+              {gt`Could not load linked machines.`} {handoffReason(targets.error, m)}
             </p>
           ) : options.length === 0 ? (
             <p className="text-muted-foreground text-sm">
@@ -193,7 +198,9 @@ function ThreadHandoffDialog({
                       </span>
                     </span>
                     {option.reason === null ? null : (
-                      <span className="text-muted-foreground text-xs">{option.reason}</span>
+                      <span className="text-muted-foreground text-xs">
+                        {handoffReason(option.reason, m)}
+                      </span>
                     )}
                   </span>
                 </label>
@@ -201,8 +208,21 @@ function ThreadHandoffDialog({
             </RadioGroup>
           )}
           {project.picker}
+          {needsProject && !project.picker && !project.clone ? (
+            <p className="text-sm text-muted-foreground">
+              {gt`Connect to the destination in Settings and make sure a project is available, then check again.`}
+            </p>
+          ) : null}
         </DialogPanel>
         <DialogFooter>
+          <Button
+            variant="ghost-muted"
+            size="sm"
+            disabled={targets.isPending}
+            onClick={targets.refresh}
+          >
+            {gt`Check again`}
+          </Button>
           <Button variant="outline" size="sm" onClick={onClose}>
             <T>Cancel</T>
           </Button>

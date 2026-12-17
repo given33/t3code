@@ -38,6 +38,14 @@ private final class WorkspaceCapsule: UIView {
   private var tintView: UIView?
   private lazy var highlight = CAGradientLayer()
   private var lastAppearance: (dark: Bool, reduced: Bool)?
+  var frosted = false {
+    didSet {
+      guard frosted != oldValue else { return }
+      lastAppearance = nil
+      refreshAppearance()
+      setNeedsLayout()
+    }
+  }
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -47,13 +55,6 @@ private final class WorkspaceCapsule: UIView {
     registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: WorkspaceCapsule, _: UITraitCollection) in
       view.refreshAppearance()
     }
-    #if compiler(>=6.2)
-    if #available(iOS 26.0, *) {
-      glass.effect = UIGlassEffect(style: .regular)
-      return
-    }
-    #endif
-    glass.effect = UIBlurEffect(style: .systemUltraThinMaterial)
     let tintView = UIView()
     tintView.isUserInteractionEnabled = false
     glass.contentView.addSubview(tintView)
@@ -61,7 +62,6 @@ private final class WorkspaceCapsule: UIView {
     highlight.actions = ["bounds": NSNull(), "position": NSNull(), "colors": NSNull()]
     tintView.layer.addSublayer(highlight)
     layer.shadowColor = UIColor.black.cgColor
-    layer.shadowOffset = CGSize(width: 0, height: 4)
     layer.shadowRadius = 12
     NotificationCenter.default.addObserver(
       self, selector: #selector(reduceTransparencyDidChange(_:)),
@@ -81,8 +81,32 @@ private final class WorkspaceCapsule: UIView {
     if let lastAppearance, lastAppearance == (dark, reduced) { return }
     lastAppearance = (dark, reduced)
     let outline = dark ? UIColor.white : UIColor.black
-    guard let tintView else {
+    guard let tintView else { return }
+    #if compiler(>=6.2)
+    if #available(iOS 26.0, *), !frosted {
+      glass.effect = UIGlassEffect(style: .regular)
+      tintView.isHidden = true
       glass.layer.borderColor = outline.withAlphaComponent(dark ? 0.16 : 0.10).cgColor
+      layer.shadowOpacity = 0
+      return
+    }
+    #endif
+    tintView.isHidden = false
+    glass.effect = reduced ? nil : UIBlurEffect(style: .systemUltraThinMaterial)
+    highlight.isHidden = frosted && reduced
+    layer.shadowOffset = CGSize(width: 0, height: frosted ? 3 : 4)
+    layer.shadowRadius = frosted ? 6 : 12
+    if frosted {
+      tintView.backgroundColor = dark
+        ? UIColor(white: 0.12, alpha: reduced ? 1 : 0.24)
+        : UIColor.white.withAlphaComponent(reduced ? 1 : 0.12)
+      highlight.colors = [
+        UIColor.white.withAlphaComponent(dark ? 0.09 : 0.46).cgColor,
+        UIColor.white.withAlphaComponent(0).cgColor,
+        UIColor.white.withAlphaComponent(dark ? 0.02 : 0.16).cgColor,
+      ]
+      glass.layer.borderColor = UIColor.white.withAlphaComponent(dark ? 0.24 : 0.92).cgColor
+      layer.shadowOpacity = dark ? 0.18 : 0.065
       return
     }
     tintView.backgroundColor = dark
@@ -100,11 +124,11 @@ private final class WorkspaceCapsule: UIView {
     super.layoutSubviews()
     glass.frame = bounds
     glass.layer.cornerRadius = bounds.height / 2
-    glass.layer.borderWidth = 0.75
+    glass.layer.borderWidth = frosted ? 1 : 0.75
     refreshAppearance()
     guard let tintView else { return }
     tintView.frame = glass.bounds
-    highlight.frame = CGRect(x: 0, y: 0, width: bounds.width, height: 3)
+    highlight.frame = frosted ? glass.bounds : CGRect(x: 0, y: 0, width: bounds.width, height: 3)
     if layer.shadowPath?.boundingBoxOfPath != bounds {
       layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: bounds.height / 2).cgPath
     }
@@ -126,6 +150,12 @@ final class T3SidebarTabBarView: ExpoView, UITabBarDelegate {
   }
   var selectedTab = "threads" { didSet { updateSelection() } }
   var selectedColor: UIColor = .systemBlue { didSet { tabBar.tintColor = selectedColor; updateSelection() } }
+  var frosted = false {
+    didSet {
+      compactBar.frosted = frosted
+      compactCompose.frosted = frosted
+    }
+  }
   var compact = false {
     didSet {
       guard compact != oldValue else { return }

@@ -500,6 +500,8 @@ export function CloudVoiceSheet({ environment, active, onClose }: Props & { onCl
     >
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
+        automaticallyAdjustKeyboardInsets
+        keyboardDismissMode="on-drag"
         keyboardShouldPersistTaps="handled"
         contentContainerClassName="gap-4 px-5 pt-2 pb-8"
       >

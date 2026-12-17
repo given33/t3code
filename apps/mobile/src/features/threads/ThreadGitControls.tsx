@@ -359,9 +359,9 @@ export function useThreadGitMenuDefinition(props: ThreadGitMenuProps): AppBarMen
     icon: "point.topleft.down.curvedto.point.bottomright.up",
     separateBackground: false,
     items: [
-      ...(repositoriesOnly
+      ...(!model.isRepo
         ? // A worktree thread of such a folder still has a branch: its repositories are on it.
-          props.currentBranch === null
+          !repositoriesOnly || props.currentBranch === null
           ? []
           : [
               {
@@ -414,9 +414,11 @@ export function useThreadGitMenuDefinition(props: ThreadGitMenuProps): AppBarMen
         subtitle:
           props.hasThread === false
             ? gt`Available after the first message`
-            : repositoriesOnly
-              ? gt`Turn diffs`
-              : gt`Turn diffs and worktree changes`,
+            : !model.isRepo && !repositoriesOnly
+              ? gt`This workspace is not a git repository.`
+              : repositoriesOnly
+                ? gt`Turn diffs`
+                : gt`Turn diffs and worktree changes`,
         onPress: model.openReview,
       },
       ...(props.onMergeBack

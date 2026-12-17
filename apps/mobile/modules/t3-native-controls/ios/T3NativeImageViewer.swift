@@ -8,6 +8,9 @@ final class T3NativeImageViewer: NSObject {
   let identifier: String
   private let completion: (Error?) -> Void
   private let onFinish: () -> Void
+  private let refresh: (Int) -> Void
+  private var remotePages: Set<Int> = []
+  private var refreshing: Set<Int> = []
   private weak var sources: T3PresentationSources?
   private let sourceIdentifiers: [String]
   private var titles: [String] = []
@@ -26,11 +29,12 @@ final class T3NativeImageViewer: NSObject {
   private var finished = false
 
   init(identifier: String, sources: T3PresentationSources, sourceIdentifiers: [String],
-       onFinish: @escaping () -> Void, completion: @escaping (Error?) -> Void) {
+       refresh: @escaping (Int) -> Void, onFinish: @escaping () -> Void, completion: @escaping (Error?) -> Void) {
     self.identifier = identifier
     self.sources = sources
     self.sourceIdentifiers = sourceIdentifiers
     self.onFinish = onFinish
+    self.refresh = refresh
     self.completion = completion
     super.init()
   }
@@ -42,29 +46,43 @@ final class T3NativeImageViewer: NSObject {
     currentIndex = selectedIndex
     let viewer = T3ImageViewerController(titles: titles, selectedIndex: selectedIndex)
     viewer.sourceView = { [weak self] index in self?.sourceView(index) }
-    viewer.fileForPage = { [weak self] index in self?.file(at: index) }
-    viewer.onRetry = { [weak self] index in self?.load(index, retry: true) }
+    viewer.fileForPage = { [weak self] index in self?.imageFile(at: index) }
+    viewer.onRetry = { [weak self] index in self?.retry(index) }
     viewer.onDismissed = { [weak self] in self?.finish() }
     viewer.onPageChange = { [weak self] index in self?.show(page: index) }
     controller = viewer
     viewer.loadViewIfNeeded()
-    placeholders = urls.indices.map { sourceView($0).flatMap(Self.thumbnail(of:)) }
-    for (index, placeholder) in placeholders.enumerated() {
-      if let placeholder { viewer.setImage(placeholder, at: index, full: false) }
+    placeholders = urls.indices.map { index in
+      guard let view = sourceView(index) else { return nil }
+      let bitmap = Self.thumbnail(of: view)
+      let placeholder = bitmap ?? Self.snapshot(view, scale: view.window?.screen.scale ?? 2)
+      if let placeholder { viewer.setPreview(placeholder, at: index, hasBitmap: bitmap != nil) }
+      return placeholder
     }
     presenter.present(T3ImageViewerNavigation(viewer: viewer), animated: false) { viewer.animateIn() }
-    for index in urls.indices { load(index, retry: false) }
+    for index in urls.indices where isNearCurrent(index) { load(index, retry: false) }
   }
 
   /// Delivers a URL that was still resolving when the gallery opened, or nil when it never will.
-  func update(index: Int, url: URL?) {
+  func update(index: Int, url: URL?, remote: Bool = false, message: String? = nil) {
     guard !finished, urls.indices.contains(index), urls[index] == nil else { return }
+    if remote { remotePages.insert(index) }
+    refreshing.remove(index)
     guard let url else {
-      controller?.setFailed(at: index, retryable: false)
+      controller?.setFailed(at: index, retryable: remote, message: message)
       return
     }
     urls[index] = url
-    load(index, retry: false)
+    if isNearCurrent(index) { load(index, retry: false) }
+  }
+
+  private func retry(_ index: Int) {
+    guard !finished, urls.indices.contains(index), loads[index] == nil, decodes[index] == nil else { return }
+    guard remotePages.contains(index) else { load(index, retry: true); return }
+    guard refreshing.insert(index).inserted else { return }
+    urls[index] = nil
+    controller?.setLoading(at: index)
+    refresh(index)
   }
 
   func dismiss() {
@@ -82,6 +100,12 @@ final class T3NativeImageViewer: NSObject {
 
   private func file(at index: Int) -> URL? {
     files.indices.contains(index) ? files[index] : nil
+  }
+
+  private func imageFile(at index: Int) -> URL? {
+    if let file = file(at: index) { return file }
+    guard let url = urls[index], url.isFileURL, loads[index] == nil else { return nil }
+    return url
   }
 
   private func sourceView(_ index: Int) -> UIView? {
@@ -104,13 +128,16 @@ final class T3NativeImageViewer: NSObject {
         if isNearCurrent(index) { decode(index) }
       } catch {
         guard !finished, !Task.isCancelled else { return }
-        controller?.setFailed(at: index, retryable: true)
+        if url.isFileURL {
+          loads[index] = nil
+          if isNearCurrent(index) { decode(index) }
+        } else {
+          showLoadFailure(index)
+        }
       }
     }
   }
 
-  /// Every original downloads up front, but a decoded one costs far more memory than its file,
-  /// so only pages next to the current one decode, and pages further away fall back to their thumbnail.
   private func show(page index: Int) {
     currentIndex = index
     for other in decoded where !isNearCurrent(other) {
@@ -119,13 +146,16 @@ final class T3NativeImageViewer: NSObject {
     }
     // Queued decodes for pages paged past are skipped before they start.
     for (other, task) in decodes where !isNearCurrent(other) { task.cancel() }
-    for near in files.indices where isNearCurrent(near) { decode(near) }
+    for near in files.indices where isNearCurrent(near) && !decoded.contains(near) {
+      if file(at: near) != nil { decode(near) }
+      else { load(near, retry: false) }
+    }
   }
 
   private func isNearCurrent(_ index: Int) -> Bool { abs(index - currentIndex) <= 1 }
 
   private func decode(_ index: Int) {
-    guard !finished, let file = file(at: index), !decoded.contains(index), decodes[index] == nil else { return }
+    guard !finished, let file = imageFile(at: index), !decoded.contains(index), decodes[index] == nil else { return }
     let source = sourceView(index)
     let previous = decodeQueue
     let task = Task { @MainActor [self] in
@@ -136,15 +166,15 @@ final class T3NativeImageViewer: NSObject {
         // Paged away and back while this run waited: it was cancelled, so the page asks again.
         if !settled, !finished, isNearCurrent(index), !decoded.contains(index) { decode(index) }
       }
-      guard !finished, !Task.isCancelled, isNearCurrent(index), files[index] == file else { return }
+      guard !finished, !Task.isCancelled, isNearCurrent(index), imageFile(at: index) == file else { return }
       // ImageIO reads SVG poorly or not at all; the thumbnail is vector, so redraw it at full-screen size.
       let isSVG = file.pathExtension.lowercased() == "svg"
       let image = isSVG ? nil : await Task.detached(priority: .userInitiated) { Self.decode(file) }.value
-      guard !finished, !Task.isCancelled, isNearCurrent(index), files[index] == file else { return }
+      guard !finished, !Task.isCancelled, isNearCurrent(index), imageFile(at: index) == file else { return }
       if isSVG {
         // The open transition hides the thumbnail, which draws blank until it is back.
         await controller?.untilRevealed()
-        guard !finished, !Task.isCancelled, isNearCurrent(index), files[index] == file else { return }
+        guard !finished, !Task.isCancelled, isNearCurrent(index), imageFile(at: index) == file else { return }
       }
       settled = true
       if let image = image ?? (isSVG ? source.flatMap(Self.render(_:)) : nil) {
@@ -153,15 +183,20 @@ final class T3NativeImageViewer: NSObject {
       } else {
         // A corrupt download or an SVG whose thumbnail is scrolled away; retrying downloads it again.
         // A file that is not an image must not reach Share.
-        if !isSVG {
-          Self.remove(file)
+        if !isSVG, let owned = files[index] {
+          Self.remove(owned)
           files[index] = nil
         }
-        controller?.setFailed(at: index, retryable: true)
+        showLoadFailure(index)
       }
     }
     decodes[index] = task
     decodeQueue = task
+  }
+
+  private func showLoadFailure(_ index: Int) {
+    let message = remotePages.contains(index) ? "This image could not be loaded." : nil
+    controller?.setFailed(at: index, retryable: true, message: message)
   }
 
   private func finish() {
@@ -184,19 +219,20 @@ final class T3NativeImageViewer: NSObject {
     try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
   }
 
-  /// The decoded image a thumbnail already shows, uncropped, or a snapshot of a view that draws one.
+  /// The decoded image a thumbnail already shows, uncropped.
   /// The largest image view wins, so an overlaid icon is never mistaken for the picture.
   private static func thumbnail(of view: UIView) -> UIImage? {
     var queue = [view]
     var best: (image: UIImage, area: CGFloat)?
     while let candidate = queue.popLast() {
       queue.append(contentsOf: candidate.subviews)
-      guard let image = (candidate as? UIImageView)?.image, image.size.width > 0, image.size.height > 0 else { continue }
+      guard let image = (candidate as? UIImageView)?.image, !image.isSymbolImage,
+        image.size.width > 1, image.size.height > 1 else { continue }
       let area = candidate.bounds.width * candidate.bounds.height
       if area > best?.area ?? 0 { best = (image, area) }
     }
     if let best, best.area >= view.bounds.width * view.bounds.height / 2 { return best.image }
-    return snapshot(view, scale: view.window?.screen.scale ?? 2)
+    return nil
   }
 
   private static func render(_ view: UIView) -> UIImage? {
@@ -218,14 +254,28 @@ final class T3NativeImageViewer: NSObject {
 
   /// Decodes off the main thread at no more than zooming needs, and keeps GIFs animated.
   nonisolated private static func decode(_ file: URL) -> UIImage? {
-    guard let source = CGImageSourceCreateWithURL(file as CFURL, nil) else { return nil }
+    if let source = CGImageSourceCreateWithURL(file as CFURL, nil), let image = decode(source) {
+      return image
+    }
+    guard let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+      size > 0, size <= 32 * 1024 * 1024,
+      let data = try? Data(contentsOf: file, options: .mappedIfSafe),
+      let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+    return decode(source)
+  }
+
+  nonisolated private static func decode(_ source: CGImageSource) -> UIImage? {
     let count = CGImageSourceGetCount(source)
     guard count > 0 else { return nil }
+    let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+    let width = properties?[kCGImagePropertyPixelWidth] as? Int ?? 0
+    let height = properties?[kCGImagePropertyPixelHeight] as? Int ?? 0
+    let limit = decodeLimit(width: width, height: height)
     let options: [CFString: Any] = [
       kCGImageSourceCreateThumbnailFromImageAlways: true,
       kCGImageSourceCreateThumbnailWithTransform: true,
       kCGImageSourceShouldCacheImmediately: true,
-      kCGImageSourceThumbnailMaxPixelSize: 4096,
+      kCGImageSourceThumbnailMaxPixelSize: limit,
     ]
     var animationOptions = options
     animationOptions[kCGImageSourceThumbnailMaxPixelSize] = 1024
@@ -247,7 +297,19 @@ final class T3NativeImageViewer: NSObject {
       }
       if frames.count > 1 { return UIImage.animatedImage(with: timeline, duration: Double(timeline.count) * tick) }
     }
-    return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary).map { UIImage(cgImage: $0) }
+    if let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+      return UIImage(cgImage: image)
+    }
+    guard (1...limit).contains(width), (1...limit).contains(height),
+      let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+    return UIImage(cgImage: image)
+  }
+
+  nonisolated static func decodeLimit(width: Int, height: Int) -> Int {
+    guard width > 0, height > 0 else { return 4096 }
+    let longest = Double(max(width, height))
+    let scale = min(1, sqrt(Double(4096 * 4096) / (Double(width) * Double(height))))
+    return Int(min(16_384, longest * scale))
   }
 
   nonisolated private static func frameDuration(_ source: CGImageSource, _ index: Int) -> Double {
@@ -277,9 +339,12 @@ private final class T3ImageViewerPage: UIView, UIScrollViewDelegate {
   let imageView = UIImageView()
   private let spinner = UIActivityIndicatorView(style: .large)
   private let failure = UIStackView()
+  private let failureLabel = UILabel()
   private var spinnerDelay: DispatchWorkItem?
   private var laidOutSize = CGSize.zero
   private(set) var isFull = false
+  var hasPreviewBitmap = false
+  private(set) var canRetryOriginal = false
   var onRetry: (() -> Void)?
 
   override init(frame: CGRect) {
@@ -311,8 +376,7 @@ private final class T3ImageViewerPage: UIView, UIScrollViewDelegate {
     let icon = UIImageView(image: UIImage(systemName: "exclamationmark.triangle"))
     icon.tintColor = UIColor(white: 1, alpha: 0.8)
     icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 28, weight: .regular)
-    let label = UILabel()
-    label.text = "This image could not be loaded."
+    let label = failureLabel
     label.textColor = UIColor(white: 1, alpha: 0.8)
     label.font = .preferredFont(forTextStyle: .subheadline)
     label.adjustsFontForContentSizeCategory = true
@@ -339,6 +403,7 @@ private final class T3ImageViewerPage: UIView, UIScrollViewDelegate {
     let previous = imageView.image?.size
     imageView.image = image
     isFull = full
+    canRetryOriginal = false
     stopLoading()
     failure.isHidden = true
     let ratio = { (size: CGSize) in size.width / max(size.height, 1) }
@@ -358,17 +423,25 @@ private final class T3ImageViewerPage: UIView, UIScrollViewDelegate {
   }
 
   func setLoading() {
+    canRetryOriginal = false
     failure.isHidden = true
     imageView.alpha = 1
-    guard imageView.image == nil, spinnerDelay == nil else { return }
+    guard spinnerDelay == nil else { return }
     let work = DispatchWorkItem { [weak self] in self?.spinner.startAnimating() }
     spinnerDelay = work
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
   }
 
-  func setFailed(retryable: Bool) {
+  func setFailed(retryable: Bool, message: String? = nil) {
     stopLoading()
     guard !isFull else { return }
+    failureLabel.text = message ?? "This image could not be loaded."
+    setNeedsLayout()
+    canRetryOriginal = retryable && message == nil && hasPreviewBitmap && imageView.image != nil
+    if canRetryOriginal {
+      failure.isHidden = true
+      return
+    }
     failure.arrangedSubviews.last?.isHidden = !retryable
     failure.isHidden = false
     // A thumbnail stays visible behind the message, dimmed.
@@ -395,18 +468,21 @@ private final class T3ImageViewerPage: UIView, UIScrollViewDelegate {
                                                  withHorizontalFittingPriority: .required,
                                                  verticalFittingPriority: .fittingSizeLevel).height
     failure.frame = CGRect(x: (bounds.width - width) / 2, y: (bounds.height - height) / 2, width: width, height: height)
-    guard bounds.size != laidOutSize, let size = imageView.image?.size, size.width > 0, size.height > 0 else { return }
-    laidOutSize = bounds.size
+    guard let image = imageView.image, bounds.width > 0, bounds.height > 0 else { return }
+    let size = image.size
+    guard size.width > 0, size.height > 0 else { return }
     let fit = min(bounds.width / size.width, bounds.height / size.height)
+    let fill = max(bounds.width / size.width, bounds.height / size.height) / fit
+    let pixels = image.scale / fit / max(1, window?.screen.scale ?? traitCollection.displayScale)
+    let maximum = max(3, fill * 1.5, pixels)
+    if scroll.maximumZoomScale != maximum { scroll.maximumZoomScale = maximum }
+    guard bounds.size != laidOutSize else { return }
+    laidOutSize = bounds.size
     scroll.minimumZoomScale = 1
     scroll.zoomScale = 1
     imageView.transform = .identity
     imageView.frame = CGRect(x: 0, y: 0, width: size.width * fit, height: size.height * fit)
     scroll.contentSize = imageView.frame.size
-    // Enough to fill the screen and then some, or to see the original's pixels.
-    let fill = max(bounds.width / imageView.frame.width, bounds.height / imageView.frame.height)
-    let pixels = 1 / fit / (window?.screen.scale ?? 2)
-    scroll.maximumZoomScale = max(3, fill * 1.5, pixels)
     centerImage()
   }
 
@@ -508,6 +584,10 @@ final class T3ImageViewerController: UIViewController, UIScrollViewDelegate, UIG
     })
   private lazy var shareItem = UIBarButtonItem(
     systemItem: .action, primaryAction: UIAction { [weak self] _ in self?.share() })
+  private lazy var retryItem = UIBarButtonItem(systemItem: .refresh, primaryAction: UIAction { [weak self] _ in
+    guard let self else { return }
+    self.onRetry(self.currentIndex)
+  })
   private static let pageGap: CGFloat = 20
 
   init(titles: [String], selectedIndex: Int) {
@@ -621,27 +701,36 @@ final class T3ImageViewerController: UIViewController, UIScrollViewDelegate, UIG
     pager.contentOffset = CGPoint(x: CGFloat(currentIndex) * pageWidth, y: 0)
   }
 
+  func setPreview(_ image: UIImage, at index: Int, hasBitmap: Bool) {
+    pages[safe: index]?.hasPreviewBitmap = hasBitmap
+    setImage(image, at: index, full: false)
+  }
+
   func setImage(_ image: UIImage, at index: Int, full: Bool) {
     guard let page = pages[safe: index] else { return }
     page.setImage(image, full: full)
     updateActions()
   }
 
-  func setLoading(at index: Int) { pages[safe: index]?.setLoading() }
+  func setLoading(at index: Int) {
+    pages[safe: index]?.setLoading()
+    updateActions()
+  }
 
   func release(at index: Int, placeholder: UIImage?) {
     pages[safe: index]?.release(to: placeholder)
     updateActions()
   }
 
-  func setFailed(at index: Int, retryable: Bool) {
-    pages[safe: index]?.setFailed(retryable: retryable)
+  func setFailed(at index: Int, retryable: Bool, message: String? = nil) {
+    pages[safe: index]?.setFailed(retryable: retryable, message: message)
     updateActions()
   }
 
   /// Save and Share act on the original, so they wait until the current page shows it.
   private func updateActions() {
     let ready = pages[safe: currentIndex]?.isFull == true
+    navigationItem.rightBarButtonItem = pages[safe: currentIndex]?.canRetryOriginal == true ? retryItem : nil
     saveItem.isEnabled = ready
     exportItem.isEnabled = ready && fileForPage(currentIndex) != nil
     shareItem.isEnabled = ready
@@ -858,10 +947,11 @@ final class T3ImageViewerController: UIViewController, UIScrollViewDelegate, UIG
   // MARK: Share, keyboard and accessibility
 
   private func save() {
-    let image = pages[currentIndex].isFull ? pages[currentIndex].image : nil
+    let file = fileForPage(currentIndex)
+    let image = file?.pathExtension.lowercased() == "svg" ? pages[currentIndex].image : nil
     // Original bytes keep the format and metadata; an SVG only has its rendered image. The copy
     // belongs to this save, since closing the viewer deletes its files before Photos may read them.
-    let original = fileForPage(currentIndex).flatMap { file -> URL? in
+    let original = file.flatMap { file -> URL? in
       guard file.pathExtension.lowercased() != "svg", let source = CGImageSourceCreateWithURL(file as CFURL, nil), CGImageSourceGetCount(source) > 0 else { return nil }
       let copy = FileManager.default.temporaryDirectory.appendingPathComponent("t3-save-\(UUID().uuidString)")
         .appendingPathComponent(file.lastPathComponent)
@@ -873,7 +963,10 @@ final class T3ImageViewerController: UIViewController, UIScrollViewDelegate, UIG
         return nil
       }
     }
-    guard original != nil || image != nil else { return }
+    guard original != nil || image != nil else {
+      showSaveError("The original image could not be read.")
+      return
+    }
     let cleanUp = { if let original { try? FileManager.default.removeItem(at: original.deletingLastPathComponent()) } }
     PHPhotoLibrary.requestAuthorization(for: .addOnly) { [weak self] status in
       guard status == .authorized || status == .limited else {

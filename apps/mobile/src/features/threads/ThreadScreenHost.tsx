@@ -272,8 +272,7 @@ export function ThreadScreenBinding({
 function DetailsBinding(details: RetainedDetails) {
   const store = useContext(ThreadScreenContext)!;
   const sharedDetails = useContext(DetailsContext);
-  const { environmentId, threadId, visible, subagents, onClose, onOpenExternal, onOpenSubagent } =
-    details;
+  const { environmentId, threadId, visible, onClose, onOpenExternal } = details;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keep the shared WebView bound only to the focused route and release ownership on blur.
   useLayoutEffect(() => {
     if (!sharedDetails) return;
@@ -281,23 +280,11 @@ function DetailsBinding(details: RetainedDetails) {
       environmentId,
       threadId,
       visible,
-      subagents,
       onClose,
       onOpenExternal,
-      onOpenSubagent,
     });
     return () => sharedDetails.hide(store);
-  }, [
-    store,
-    sharedDetails,
-    environmentId,
-    threadId,
-    visible,
-    subagents,
-    onClose,
-    onOpenExternal,
-    onOpenSubagent,
-  ]);
+  }, [store, sharedDetails, environmentId, threadId, visible, onClose, onOpenExternal]);
   return null;
 }
 

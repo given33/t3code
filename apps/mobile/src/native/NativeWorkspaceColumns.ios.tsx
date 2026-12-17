@@ -1,5 +1,6 @@
 import { requireOptionalNativeModule } from "expo";
 import { Platform } from "react-native";
+import { useMagpieEmbed } from "../features/threads/MagpieEmbedContext";
 import { useDeadlinePassed } from "../lib/clock";
 import type { NativeLayoutMetrics } from "../lib/reserved-regions";
 import { useNativeLayoutMetrics, useNativeLayoutMetricsDeadline } from "./native-layout-metrics";
@@ -34,5 +35,8 @@ export function useNativeWorkspaceColumnsReady() {
 }
 
 export function useNativeWorkspaceColumnsSupported() {
-  return nativeWorkspaceColumnsSupportedFor(useNativeLayoutMetrics());
+  const metrics = useNativeLayoutMetrics();
+  const embed = useMagpieEmbed();
+  if (Platform.OS === "ios" && Platform.isPad && embed.embeddedMode === "magpie-omni") return false;
+  return nativeWorkspaceColumnsSupportedFor(metrics);
 }

@@ -303,7 +303,16 @@ export async function testUnifiedMirrorMobile() {
     expect(screen.container.textContent).toContain("Execution machine: MacBook");
     expect(screen.container.textContent).toContain("Saved progress");
     expect(screen.container.textContent).not.toContain("Connect to interact");
-    act(() => screen.container.querySelectorAll("button").forEach((button) => button.click()));
+    const opened = new Set<HTMLButtonElement>();
+    for (let depth = 0; depth < 3; depth++) {
+      act(() =>
+        screen.container.querySelectorAll("button").forEach((button) => {
+          if (opened.has(button)) return;
+          opened.add(button);
+          button.click();
+        }),
+      );
+    }
     for (const text of [
       "Check the tests",
       "all checks passed",

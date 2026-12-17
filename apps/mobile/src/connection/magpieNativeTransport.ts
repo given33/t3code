@@ -61,6 +61,13 @@ export function magpieHostState(value: MagpieHostInitialProps): MagpieHostInitia
     throw failure();
   return {
     embeddedMode: "magpie-omni",
+    ...(value.pairedHosts?.length
+      ? {
+          pairedHosts: value.pairedHosts.map((peer) =>
+            magpieHostState({ ...peer, pairedHosts: [] }),
+          ),
+        }
+      : {}),
     hostId: value.hostId,
     environmentId: value.environmentId,
     hostLabel:
@@ -590,6 +597,54 @@ export function createMagpieNativeTransport(
   let layerHandle = handle();
   let authority = new URL(state.httpBaseUrl).host;
   const previousAuthorities = new Set<string>();
+  type Peer = {
+    preparePreviewSurface: typeof preparePreviewSurface;
+    fetch: typeof fetchNative;
+    createSocket: typeof createSocket;
+    download: typeof download;
+    upload: typeof upload;
+    getHostState: () => MagpieHostInitialProps;
+    primaryTarget: () => PrimaryConnectionTarget;
+    dispose: () => void;
+  };
+  const peers = new Map<string, Peer>();
+  function syncPeers(next: MagpieHostInitialProps): boolean {
+    const desired = new Map<string, MagpieHostInitialProps>();
+    const environments = new Set([next.environmentId]);
+    const hosts = new Set([next.hostId]);
+    for (const candidate of next.pairedHosts ?? []) {
+      const key = new URL(candidate.httpBaseUrl).host;
+      if (
+        key === authority ||
+        desired.has(key) ||
+        environments.has(candidate.environmentId) ||
+        hosts.has(candidate.hostId)
+      )
+        continue;
+      desired.set(key, candidate);
+      environments.add(candidate.environmentId);
+      hosts.add(candidate.hostId);
+    }
+    let changed = false;
+    for (const [key, peer] of peers) {
+      if (JSON.stringify(desired.get(key)) === JSON.stringify(peer.getHostState())) continue;
+      peers.delete(key);
+      previousAuthorities.add(key);
+      peer.dispose();
+      changed = true;
+    }
+    for (const [key, candidate] of desired) {
+      if (peers.has(key)) continue;
+      peers.set(key, createMagpieNativeTransport(bridge, candidate, undefined, false, false));
+      changed = true;
+    }
+    return changed;
+  }
+  syncPeers(state);
+  function peerFor(raw: string): Peer | undefined {
+    if (!current(layerHandle)) throw cancelled();
+    return peers.get(new URL(raw).host);
+  }
   function activateHost(next: MagpieHostInitialProps) {
     const safe = magpieHostState(next);
     if (
@@ -600,8 +655,13 @@ export function createMagpieNativeTransport(
       safe.generation < state.generation
     )
       throw cancelled();
+    const preview =
+      safe.generation === 1 &&
+      safe.permissions.readOnly &&
+      !safe.permissions.actions &&
+      !safe.permissions.terminal;
     const replace =
-      directOnly ||
+      directOnly !== preview ||
       safe.generation !== state.generation ||
       safe.httpBaseUrl !== state.httpBaseUrl ||
       safe.wsUrl !== state.wsUrl;
@@ -616,11 +676,12 @@ export function createMagpieNativeTransport(
       cancelAll();
     }
     state = safe;
-    directOnly = false;
+    directOnly = preview;
     layerHandle = handle();
     authority = new URL(state.httpBaseUrl).host;
+    const pairedChanged = syncPeers(state);
     for (const wake of wakeups) wake();
-    return changed;
+    return changed || pairedChanged;
   }
   const isNativeUrl = (raw: string, websocket = false) => {
     if (!current(layerHandle)) throw cancelled();
@@ -637,6 +698,8 @@ export function createMagpieNativeTransport(
   };
   const fetchEnvironment: typeof globalThis.fetch = async (input, init) => {
     const raw = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const peer = peerFor(raw);
+    if (peer) return peer.fetch(input, init);
     if (isNativeUrl(raw) || (init as MagpieNativeRequestInit | undefined)?.magpieNativeSession)
       return fetchNative(input, init);
     if (directOnly) throw cancelled();
@@ -650,6 +713,11 @@ export function createMagpieNativeTransport(
     return response;
   };
   const usesNativeAssetTransport = (raw: string, environmentId?: EnvironmentId) => {
+    const peer = peerFor(raw);
+    if (peer) {
+      if (environmentId && environmentId !== peer.getHostState().environmentId) throw failure();
+      return true;
+    }
     if (isNativeUrl(raw)) {
       if (environmentId && environmentId !== state.environmentId) throw failure();
       return true;
@@ -696,8 +764,12 @@ export function createMagpieNativeTransport(
     httpLayer: layerRemoteHttpClient(fetchEnvironment),
     createSocket,
     getCachedMedia,
-    download,
-    upload,
+    download: ((url, options) =>
+      (peerFor(url)?.download ?? download)(url, options)) as typeof download,
+    upload: ((url, file, options) =>
+      (peerFor(url)?.upload ?? upload)(url, file, options)) as typeof upload,
+    pairedTargets: (): ReadonlyArray<PrimaryConnectionTarget> =>
+      Array.from(peers.values(), (peer) => peer.primaryTarget()),
     updateHost,
     subscribeWakeups(listener: () => void): () => void {
       if (disposed) return () => undefined;
@@ -707,7 +779,17 @@ export function createMagpieNativeTransport(
       };
     },
     getHostState: () => state,
-    preparePreviewSurface,
+    preparePreviewSurface: async (session: MagpieSessionHandle) => {
+      if (!current(layerHandle)) throw cancelled();
+      if (current(session)) return preparePreviewSurface(session);
+      for (const peer of peers.values()) {
+        const target = peer.getHostState();
+        if (target.hostId === session.hostId && target.generation === session.generation) {
+          return peer.preparePreviewSurface(session);
+        }
+      }
+      throw cancelled();
+    },
     openHostSettings: async () => {
       if (directOnly || disposed || suspended) throw cancelled();
       await bridge.requestHostAction({ kind: "openHostSettings" });
@@ -737,6 +819,12 @@ export function createMagpieNativeTransport(
     socketLayer: Layer.effect(
       Socket.WebSocketConstructor,
       Effect.map(Socket.WebSocketConstructor, (openDirect) => (url, options) => {
+        const peer = peerFor(url);
+        if (peer) {
+          if (options !== undefined && !Array.isArray(options) && typeof options !== "string")
+            throw failure();
+          return peer.createSocket(url, options);
+        }
         if (directOnly) throw cancelled();
         if (!isNativeUrl(url, true)) return openDirect(url, options);
         if (options !== undefined && !Array.isArray(options) && typeof options !== "string")
@@ -784,6 +872,8 @@ export function createMagpieNativeTransport(
     dispose() {
       if (disposed) return;
       disposed = true;
+      for (const peer of peers.values()) peer.dispose();
+      peers.clear();
       cancelAll();
       for (const sub of subscriptions) sub.remove();
       subscriptions.clear();

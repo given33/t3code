@@ -57,6 +57,7 @@ import { useSavedEnvironmentLabels } from "../../state/use-remote-environment-re
 import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
 import { NativePrimaryColumnContext } from "../../native/v5-workspace-context";
 import {
+  useDeviceType,
   useNativeColumnLayoutMetrics,
   useNativeLayoutMetrics,
 } from "../../native/native-layout-metrics";
@@ -260,6 +261,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const threadsTab = useWorkspaceTabsSelector((state) => state.tabs.threads);
   const [initialScrollOffset] = useState(() => workspace?.getScrollOffset("threads") ?? 0);
   const drawer = use(MagpieWorkspaceDrawerContext);
+  const padSidebar = useDeviceType() === "pad" && drawer;
   const [scrollAnchor] = useState(createListScrollAnchor);
   const primaryColumn = use(NativePrimaryColumnContext);
   const sidebarSurface = usePaneRole() === "sidebar" && primaryColumn !== null;
@@ -967,7 +969,7 @@ export function HomeScreen(props: HomeScreenProps) {
       {listHeader}
       {(Platform.OS === "ios" || drawer) && workspace ? (
         <ThreadListFilters
-          gutter={sidebarSurface ? 8 : 0}
+          gutter={sidebarSurface && !padSidebar ? 8 : 0}
           environments={props.environments}
           projects={pickableProjectGroups(
             sortHomeProjectScopes({
@@ -1055,6 +1057,7 @@ export function HomeScreen(props: HomeScreenProps) {
   return (
     <View className={containerClassName}>
       <ScreenContent surface="screen">
+        {padSidebar ? v2ListHeader : null}
         <View
           ref={bindContainer}
           className={cn("flex-1", Platform.OS !== "android" && contentBackground)}
@@ -1086,7 +1089,7 @@ export function HomeScreen(props: HomeScreenProps) {
                 maintainVisibleContentPosition={maintainVisibleContentPosition}
                 recycleItems
                 extraData={v2ExtraData}
-                ListHeaderComponent={v2ListHeader}
+                ListHeaderComponent={padSidebar ? undefined : v2ListHeader}
                 // Lifted above the rows so an iOS filter menu's dismissal morph is not covered.
                 ListHeaderComponentStyle={{ zIndex: 1 }}
                 ListFooterComponent={

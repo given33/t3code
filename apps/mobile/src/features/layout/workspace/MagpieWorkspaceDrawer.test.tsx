@@ -11,6 +11,9 @@ import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 const mocks = vi.hoisted(() => ({
+  deviceType: vi.fn(() => "phone"),
+  keyboardHeight: vi.fn(() => 0),
+  clearance: vi.fn(),
   prefetch: vi.fn(),
   setOptions: vi.fn(),
   navigate: vi.fn(),
@@ -86,7 +89,12 @@ vi.mock("react-native", () => ({
   View: ({ children, className }: { children?: ReactNode; className?: string }) => (
     <div className={className}>{children}</div>
   ),
-  Platform: { OS: "ios" },
+  Platform: {
+    OS: "ios",
+    get isPad() {
+      return mocks.deviceType() === "pad";
+    },
+  },
   Keyboard: { dismiss: vi.fn() },
   useWindowDimensions: () => ({ width: 390, height: 844, fontScale: 1 }),
   TextInput: ({
@@ -176,7 +184,7 @@ vi.mock("../../pull-requests/pullRequestGlyphs", () => ({ PullRequestGlyph: {} }
 vi.mock("../../settings/components/SettingsSection", async () => ({
   SettingsSidebarContext: (await import("react")).createContext(null),
 }));
-vi.mock("react-native-keyboard-controller", () => ({ useKeyboardState: () => 0 }));
+vi.mock("react-native-keyboard-controller", () => ({ useKeyboardState: mocks.keyboardHeight }));
 vi.mock("react-native-safe-area-context", async () => {
   const React = await import("react");
   return {
@@ -185,6 +193,7 @@ vi.mock("react-native-safe-area-context", async () => {
   };
 });
 vi.mock("expo", () => ({
+  requireOptionalNativeModule: () => ({ supportsWorkspaceColumns: true }),
   requireNativeView: () => (props: unknown) => {
     mocks.nativeDock(props);
     return <div data-testid="native-dock" />;
@@ -227,8 +236,9 @@ vi.mock("../../home/WorkspaceConnectionTitle", () => ({
   ),
 }));
 vi.mock("../../../native/native-layout-metrics", async () => ({
+  NATIVE_METRICS_TIMEOUT_MS: 1000,
   NativeColumnLayoutMetricsContext: (await import("react")).createContext(null),
-  useDeviceType: () => "phone",
+  useDeviceType: mocks.deviceType,
   useNativeColumnLayoutMetrics: () => null,
   useNativeLayoutMetrics: () => null,
 }));
@@ -345,6 +355,7 @@ function Page(props: { readonly name: "threads" | "pullRequests" | "issues" | "s
   const column = use(NativePrimaryColumnContext);
   mocks.homeVisible(column?.presented);
   const workspace = useWorkspaceTabs()!;
+  mocks.clearance(workspace.bottomClearance);
   const adaptive = useAdaptiveWorkspaceLayout();
   const searchActive = workspace.state.tabs.threads.searchMode !== "resting";
   return (
@@ -386,14 +397,14 @@ function Page(props: { readonly name: "threads" | "pullRequests" | "issues" | "s
     </div>
   );
 }
-function render(initialTab?: "threads" | "pullRequests" | "issues" | "settings") {
+function render(initialTab?: "threads" | "pullRequests" | "issues" | "settings", split = false) {
   vi.clearAllMocks();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const container = document.createElement("div");
   const root = createRoot(container);
   const close = vi.fn();
   const context = {
-    layout: { usesSplitView: false, variant: "compact" },
+    layout: { usesSplitView: split, variant: split ? "expanded" : "compact" },
     selectDetail: mocks.select,
     startNewTask: mocks.compose,
   } as unknown as NonNullable<ContextType<typeof AdaptiveWorkspaceContext>>;
@@ -478,6 +489,45 @@ describe("official workspace drawer", () => {
       showsCompose: true,
       tabs: ["threads", "pullRequests", "issues", "settings"],
     });
+  });
+  it("keeps iPad thread shelves beside the dock through search and keyboard changes", () => {
+    mocks.deviceType.mockReturnValue("pad");
+    try {
+      using screen = render("threads", true);
+      expect(mocks.clearance).toHaveBeenLastCalledWith(70);
+      mocks.keyboardHeight.mockReturnValue(68);
+      act(() =>
+        screen.container.querySelector<HTMLButtonElement>('[aria-label="Search"]')!.click(),
+      );
+      expect(screen.container.querySelector("input")?.value).toBe("");
+      expect(mocks.clearance).toHaveBeenLastCalledWith(70);
+      mocks.keyboardHeight.mockReturnValue(320);
+      screen.show(true);
+      expect(mocks.clearance).toHaveBeenLastCalledWith(320 - 34 + 6);
+      mocks.keyboardHeight.mockReturnValue(0);
+      act(() =>
+        screen.container.querySelector<HTMLButtonElement>('[aria-label="Cancel"]')!.click(),
+      );
+      expect(mocks.clearance).toHaveBeenLastCalledWith(70);
+    } finally {
+      mocks.keyboardHeight.mockReset();
+      mocks.deviceType.mockReset();
+    }
+  });
+  it.each([
+    { device: "pad", clearance: 320 - 34 - 10 + 6 },
+    { device: "phone", clearance: 320 + 80 },
+  ])("clears the keyboard in a compact $device drawer", ({ device, clearance }) => {
+    mocks.deviceType.mockReturnValue(device);
+    mocks.keyboardHeight.mockReturnValue(320);
+    try {
+      using screen = render("threads");
+      expect(screen.container.textContent).toContain("threads:");
+      expect(mocks.clearance).toHaveBeenLastCalledWith(clearance);
+    } finally {
+      mocks.keyboardHeight.mockReset();
+      mocks.deviceType.mockReset();
+    }
   });
   it("opens thread search beside Select and clears it from either search control", () => {
     using screen = render();
@@ -755,6 +805,35 @@ it("pushes a settings child directly over the covered embedded thread", () => {
   expect(mocks.openSettings).not.toHaveBeenCalled();
   expect(mocks.dispatch).not.toHaveBeenCalled();
   expect(screen.close).toHaveBeenCalledOnce();
+});
+it("uses the adaptive sidebar inside Magpie even on iPads with native workspace columns", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    mocks.deviceType.mockReturnValue("pad");
+    const { useNativeWorkspaceColumnsSupported } =
+      await import("../../../native/NativeWorkspaceColumns.ios");
+    function ColumnProbe() {
+      return useNativeWorkspaceColumnsSupported() ? "native" : "adaptive";
+    }
+    const show = (embeddedMode: "magpie-omni" | "standalone") =>
+      act(() =>
+        root.render(
+          <MagpieEmbedProvider value={{ embeddedMode, bottomTabInset: 20 }}>
+            <ColumnProbe />
+          </MagpieEmbedProvider>,
+        ),
+      );
+    show("magpie-omni");
+    expect(container.textContent).toBe("adaptive");
+    show("standalone");
+    expect(container.textContent).toBe("native");
+  } finally {
+    act(() => root.unmount());
+    mocks.deviceType.mockReset();
+    vi.unstubAllGlobals();
+  }
 });
 it("hides native tabs and the window dock whenever the Magpie host provides the tab bar", () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);

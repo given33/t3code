@@ -12,6 +12,7 @@ import {
   threadSteersDuringCompaction,
 } from "@t3tools/client-runtime/state/thread-workflows";
 import { resolvePendingHandoff } from "@t3tools/client-runtime/handoff";
+import { restoreHandoffTimeline } from "@t3tools/client-runtime/linked-thread";
 import {
   announcedRun,
   isDetailBehindShell,
@@ -322,7 +323,7 @@ export function useThreadComposerState(input: {
       !selectedThreadMessages?.some((message) => message.id === pendingCreationMessage.messageId)
         ? [pendingThreadCreationMessage(pendingCreationMessage)]
         : [];
-    const feed = buildThreadFeed(selectedThreadVisibleTurnItems, {
+    const feed = buildThreadFeed(restoreHandoffTimeline(selectedThreadVisibleTurnItems), {
       anchoredMessages: pendingCreation,
       attempts: selectedThreadAttempts,
       nodes: selectedThreadNodes,

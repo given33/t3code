@@ -8,6 +8,7 @@ import {
   type ToolActivityIcon,
   type OrchestrationV2TurnItem,
   type ThreadId,
+  type TurnItemId,
 } from "@t3tools/contracts";
 import type { ToolCallVisibility } from "@t3tools/contracts/settings";
 import {
@@ -520,6 +521,7 @@ export function workEntriesViewedImagePaths(
 
 export interface ViewedImage {
   readonly path: string;
+  readonly viewedItemId?: TurnItemId;
   /** Only running Reads opened it, so its file may not exist yet; show a placeholder, not a request. */
   readonly pending: boolean;
 }
@@ -528,15 +530,25 @@ export interface ViewedImage {
 export function workEntriesViewedImages(
   entries: ReadonlyArray<WorkLogPresentationEntry>,
 ): ViewedImage[] {
-  const pendingByPath = new Map<string, boolean>();
+  const images = new Map<string, ViewedImage>();
   for (const entry of entries) {
     if (entry.toolLifecycleStatus === "failed") continue;
     const path = viewedImagePathOf(entry);
     if (path === null) continue;
     const pending = entry.toolLifecycleStatus === "inProgress";
-    pendingByPath.set(path, (pendingByPath.get(path) ?? true) && pending);
+    const item = entry.structuredPayload;
+    const viewedItemId =
+      item?.type === "dynamic_tool" &&
+      item.toolName === "view_image" &&
+      item.nativeItemRef?.driver === "codex"
+        ? item.id
+        : undefined;
+    const key = viewedItemId ? JSON.stringify([path, viewedItemId]) : path;
+    if (!pending || !images.has(key)) {
+      images.set(key, { path, pending, ...(viewedItemId ? { viewedItemId } : {}) });
+    }
   }
-  return [...pendingByPath].map(([path, pending]) => ({ path, pending }));
+  return [...images.values()];
 }
 
 export interface ViewedImageAsset {

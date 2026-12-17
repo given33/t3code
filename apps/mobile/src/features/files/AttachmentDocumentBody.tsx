@@ -5,13 +5,15 @@ import { View } from "react-native";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { useContentTopInset } from "../../components/ui/useBarInset";
 import type { useAttachmentDocument } from "../../lib/attachmentDocument";
-import { HtmlRenderWebView } from "../threads/HtmlRenderWebView";
+import { HtmlRenderWebView, useHtmlRenderTheme } from "../threads/HtmlRenderWebView";
+import { EmbeddedHtmlRender } from "../threads/EmbeddedHtmlRender";
 import { AudioFilePreview } from "./AudioFilePreview";
 import { DelimitedFilePreview } from "./DelimitedFilePreview";
 import { EpubFilePreview } from "./EpubFilePreview";
 import { FileMarkdownPreview } from "./FileMarkdownPreview";
 import { FilePreviewLoading, FilePreviewNotice } from "./FilePreviewFeedback";
 import { SourceFileSurface } from "./SourceFileSurface";
+import { StaticHtmlPreview } from "./StaticHtmlPreview";
 import { WorkspaceFileWebPreview } from "./WorkspaceFileWebPreview";
 
 export function nativeViewerKind(kind: ReturnType<typeof useAttachmentDocument>["kind"]) {
@@ -19,6 +21,15 @@ export function nativeViewerKind(kind: ReturnType<typeof useAttachmentDocument>[
   if (kind === "pdf") return "pdf" as const;
   if (kind === "video" || kind === "unsupported") return "document" as const;
   return null;
+}
+
+function PublishedDocument(props: {
+  text: string;
+  title: string;
+  onRetry: () => void;
+  onFallback: () => void;
+}) {
+  return <EmbeddedHtmlRender {...props} theme={useHtmlRenderTheme()} />;
 }
 
 export function AttachmentDocumentBody(props: {
@@ -33,10 +44,11 @@ export function AttachmentDocumentBody(props: {
     | "needsText"
     | "retry"
     | "revision"
-  >;
+  > & { readonly publishedHtml?: boolean };
   readonly name: string;
   readonly environmentId: EnvironmentId | null;
   readonly htmlRender: boolean;
+  readonly onShowSource?: () => void;
   readonly nativeViewer: "pending" | "open" | "unavailable" | null;
   readonly nativeError: string | null;
   readonly onOpenNative: () => void;
@@ -65,6 +77,27 @@ export function AttachmentDocumentBody(props: {
   }
   if (document.needsText && document.content) {
     const { content, table } = document;
+    if (document.activeMode === "html" && !content.truncated && props.onShowSource) {
+      if (document.publishedHtml && props.htmlRender) {
+        return (
+          <PublishedDocument
+            key={document.revision}
+            title={props.name}
+            text={content.text}
+            onRetry={document.retry}
+            onFallback={props.onShowSource}
+          />
+        );
+      }
+      return (
+        <StaticHtmlPreview
+          key={document.revision}
+          title={props.name}
+          text={content.text}
+          onFallback={props.onShowSource}
+        />
+      );
+    }
     return (
       <View className="flex-1 bg-sheet" style={{ paddingTop: content.truncated ? headerInset : 0 }}>
         {content.truncated ? (

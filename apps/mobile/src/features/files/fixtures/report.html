@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>合成报告</title>
+    <style>
+      body {
+        margin: 24px;
+        color: #142d36;
+        background: #fff;
+        font: 16px system-ui;
+      }
+      h1 {
+        color: teal;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>合成报告</h1>
+    <p>完成 42 / 60</p>
+    <svg viewBox="0 0 300 16" width="300" height="16">
+      <rect width="300" height="16" rx="8" fill="#e4efef" />
+      <rect width="210" height="16" rx="8" fill="teal" />
+    </svg>
+    <p><a href="https://preview.invalid/" target="_blank">静态预览中此链接不会跳转</a></p>
+    <script>
+      document.querySelector("h1").textContent = "脚本已执行";
+    </script>
+  </body>
+</html>

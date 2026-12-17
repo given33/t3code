@@ -50,6 +50,7 @@ import * as Stream from "effect/Stream";
 
 import { base64UrlDecodeUtf8, base64UrlEncode } from "../auth/utils.ts";
 import * as AssetSigner from "./AssetSigner.ts";
+import { readCodexViewedImage } from "./CodexViewedImage.ts";
 import { makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
 import { parseAttachmentFileExtension, resolveAttachmentPathById } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
@@ -191,6 +192,14 @@ const AssetClaimsSchema = Schema.Union([
     version: Schema.Literal(1),
     kind: Schema.Literal("environment-theme-background"),
     themeId: EnvironmentThemeId,
+    expiresAt: Schema.Number,
+  }),
+  Schema.Struct({
+    version: Schema.Literal(1),
+    kind: Schema.Literal("viewed-image"),
+    threadId: ThreadId,
+    itemId: TurnItemId,
+    path: Schema.String,
     expiresAt: Schema.Number,
   }),
   Schema.Struct({
@@ -488,6 +497,7 @@ const finalizeAbsoluteMediaFileAsset = Effect.fn("AssetAccess.finalizeAbsoluteMe
               (dimensions) => ({
                 identity: { device: file.info.dev.toString(), inode: file.info.ino.toString() },
                 fileRevision: mediaFileRevision(file.info),
+                modifiedAt: Number(file.info.mtimeMs),
                 dimensions,
               }),
             ),
@@ -514,6 +524,7 @@ const finalizeAbsoluteMediaFileAsset = Effect.fn("AssetAccess.finalizeAbsoluteMe
       },
       fileName: path.basename(canonicalFile),
       fileRevision: opened.fileRevision,
+      modifiedAt: opened.modifiedAt,
       imageDimensions: opened.dimensions,
     };
   },
@@ -680,12 +691,37 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
           );
         requestedPath = path.resolve(workspaceRoot, requestedPath);
       }
-      const finalized = yield* finalizeAbsoluteMediaFileAsset({
+      const result = yield* finalizeAbsoluteMediaFileAsset({
         requestedPath,
         workspaceRoot: input.workspaceRoot,
         resource: input.resource,
         expiresAt,
-      });
+      }).pipe(Effect.result);
+      const { viewedItemId, threadId } = input.resource;
+      if (
+        viewedItemId &&
+        !isNetworkPath(requestedPath) &&
+        (result._tag === "Success" || result.failure._tag === "AssetWorkspaceAssetNotFoundError")
+      ) {
+        const reference = { threadId, itemId: viewedItemId, path: input.resource.path };
+        const snapshot = yield* readCodexViewedImage({
+          ...reference,
+          ...(result._tag === "Success" ? { modifiedAt: result.success.modifiedAt } : {}),
+        });
+        if (snapshot) {
+          claims = { version: 1, kind: "viewed-image", ...reference, expiresAt };
+          fileName = path.basename(requestedPath);
+          imageDimensions = readImageDimensions(snapshot.bytes);
+          const digest = yield* Digest.Digest;
+          fileRevision = yield* digest.digest(Digest.sha256, snapshot.bytes).pipe(
+            Effect.map(Hex.encode),
+            Effect.orElseSucceed(() => undefined),
+          );
+          break;
+        }
+      }
+      if (result._tag === "Failure") return yield* result.failure;
+      const finalized = result.success;
       claims = finalized.claims;
       fileName = finalized.fileName;
       imageDimensions = finalized.imageDimensions;
@@ -1107,6 +1143,11 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
   if (claims.kind === SOURCE_CONTROL_MEDIA_ASSET) {
     const { version: _version, ...media } = claims;
     return { ...media, kind: "source-control-media" } satisfies ResolvedAsset;
+  }
+
+  if (claims.kind === "viewed-image") {
+    const image = yield* readCodexViewedImage(claims);
+    return image ? ({ kind: "bytes", ...image } satisfies ResolvedAsset) : null;
   }
 
   if (claims.kind === "tool-output-image") {

@@ -127,42 +127,66 @@ const networkPathChanges = Stream.callback<"network-changed">((queue) =>
   ).pipe(Effect.asVoid),
 );
 
+const LONG_WINDOW_BLUR_MS = 30_000;
+
+export function subscribeWebForeground(
+  now: () => number,
+  emit: (reason: "application-active" | "application-focused") => void,
+) {
+  let blurredAt: number | undefined;
+  let awaitingRestore = false;
+  const activate = () => {
+    if (document.visibilityState !== "visible") return;
+    blurredAt = undefined;
+    awaitingRestore = false;
+    emit("application-active");
+  };
+  const blur = () => {
+    blurredAt ??= now();
+  };
+  const focus = () => {
+    if (document.visibilityState !== "visible") return;
+    if (blurredAt !== undefined && now() - blurredAt >= LONG_WINDOW_BLUR_MS) {
+      activate();
+    } else {
+      blurredAt = undefined;
+      emit("application-focused");
+    }
+  };
+  const hide = () => {
+    awaitingRestore = true;
+  };
+  const show = (event: PageTransitionEvent) => {
+    if (event.persisted && awaitingRestore) activate();
+  };
+  document.addEventListener("visibilitychange", activate);
+  window.addEventListener("blur", blur);
+  window.addEventListener("focus", focus);
+  window.addEventListener("pagehide", hide);
+  window.addEventListener("pageshow", show);
+  return () => {
+    document.removeEventListener("visibilitychange", activate);
+    window.removeEventListener("blur", blur);
+    window.removeEventListener("focus", focus);
+    window.removeEventListener("pagehide", hide);
+    window.removeEventListener("pageshow", show);
+  };
+}
+
 const layerWakeups = Wakeups.layer({
   changes: Stream.mergeAll(
     [
-      Stream.callback<"application-active">((queue) =>
+      Stream.callback<"application-active" | "application-focused">((queue) =>
         Effect.acquireRelease(
-          Effect.sync(() => {
-            const listener = () => {
-              if (document.visibilityState === "visible") {
-                Queue.offerUnsafe(queue, "application-active");
-              }
-            };
-            document.addEventListener("visibilitychange", listener);
-            return listener;
-          }),
-          (listener) =>
-            Effect.sync(() => {
-              document.removeEventListener("visibilitychange", listener);
-            }),
-        ).pipe(Effect.asVoid),
-      ),
-      // A window left visible beside another app never fires visibilitychange when refocused.
-      Stream.callback<"application-focused">((queue) =>
-        Effect.acquireRelease(
-          Effect.sync(() => {
-            const listener = () => {
-              if (document.visibilityState === "visible") {
-                Queue.offerUnsafe(queue, "application-focused");
-              }
-            };
-            window.addEventListener("focus", listener);
-            return listener;
-          }),
-          (listener) =>
-            Effect.sync(() => {
-              window.removeEventListener("focus", listener);
-            }),
+          Clock.Clock.pipe(
+            Effect.map((clock) =>
+              subscribeWebForeground(
+                () => clock.currentTimeMillisUnsafe(),
+                (reason) => Queue.offerUnsafe(queue, reason),
+              ),
+            ),
+          ),
+          (unsubscribe) => Effect.sync(unsubscribe),
         ).pipe(Effect.asVoid),
       ),
       managedRelayAccountChanges(appAtomRegistry).pipe(

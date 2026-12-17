@@ -34,6 +34,7 @@ export const AssetResource = Schema.Union([
   }),
   Schema.TaggedStruct("media-file", {
     threadId: ThreadId,
+    viewedItemId: Schema.optionalKey(TurnItemId),
     path: TrimmedNonEmptyString.check(Schema.isMaxLength(ASSET_PATH_MAX_LENGTH)),
     disposition: Schema.optionalKey(Schema.Literal("attachment")),
     // Written relative to the thread's workspace, so only that host's file is meant.

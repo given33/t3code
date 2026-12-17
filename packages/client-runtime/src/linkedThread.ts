@@ -3,6 +3,7 @@ import {
   type EnvironmentId,
   GitRefName,
   NodeId,
+  OrchestrationV2FileSearchResult,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2ThreadHistoryPage,
@@ -10,6 +11,7 @@ import {
   type OrchestrationV2ThreadStreamItem,
   type OrchestrationV2TurnItem,
   OrchestrationV2TurnItemStatus,
+  OrchestrationV2WebSearchResult,
   type PeerLinkClientPairingResult,
   PlanId,
   ProviderInstanceId,
@@ -103,6 +105,19 @@ const isAttachment = Schema.is(ChatAttachment);
 const isBranch = Schema.is(GitRefName);
 const isItemStatus = Schema.is(OrchestrationV2TurnItemStatus);
 const mirrorProvider = ProviderInstanceId.make("mirror");
+const isFileResults = Schema.is(Schema.Array(OrchestrationV2FileSearchResult));
+const isWebResults = Schema.is(Schema.Array(OrchestrationV2WebSearchResult));
+
+function mirrorValue(text: string | undefined): unknown {
+  if (text?.startsWith("[") || text?.startsWith("{")) {
+    try {
+      return JSON.parse(text);
+    } catch {
+      return text;
+    }
+  }
+  return text;
+}
 
 function mirrorTurnItem(
   threadId: ThreadId,
@@ -146,14 +161,37 @@ function mirrorTurnItem(
     return { ...base, type: "system_notice", message: message.text };
   }
   switch (item.type) {
+    case "reasoning":
+      return { ...base, type: item.type, text: item.output ?? item.title ?? "", streaming: false };
     case "dynamic_tool":
       return {
         ...base,
         type: item.type,
         toolName: item.toolName?.trim() || null,
-        input: item.input,
-        output: item.output,
+        input: mirrorValue(item.input),
+        output: mirrorValue(item.output),
       };
+    case "file_search": {
+      const results = mirrorValue(item.output);
+      if (results !== undefined && !isFileResults(results)) break;
+      return { ...base, type: item.type, pattern: item.input, results };
+    }
+    case "web_search": {
+      const patterns = mirrorValue(item.input);
+      const results = mirrorValue(item.output);
+      if (results !== undefined && !isWebResults(results)) break;
+      return {
+        ...base,
+        type: item.type,
+        patterns:
+          Array.isArray(patterns) && patterns.every((value) => typeof value === "string")
+            ? patterns
+            : item.input
+              ? [item.input]
+              : [],
+        results,
+      };
+    }
     case "command_execution":
       return {
         ...base,
@@ -220,22 +258,108 @@ function mirrorTurnItem(
           },
         ],
       };
-    default:
-      return {
-        ...base,
-        type: "system_notice",
-        importedItem: item,
-        message: [
-          item.title ?? item.toolName ?? item.type,
-          item.input,
-          item.output,
-          item.files?.join(", "),
-        ]
-          .filter(Boolean)
-          .join("\n"),
-      };
   }
+  return {
+    ...base,
+    type: "system_notice",
+    level: item.type === "error" || item.status === "failed" ? "error" : "info",
+    importedItem: item,
+    message: [
+      item.title ?? item.toolName ?? item.type,
+      item.input,
+      item.output,
+      item.files?.join(", "),
+    ]
+      .filter(Boolean)
+      .join("\n"),
+  };
 }
+
+const restoredRows = new WeakMap<
+  OrchestrationV2ProjectedTurnItem,
+  OrchestrationV2ProjectedTurnItem
+>();
+
+function restoreHandoffRow(row: OrchestrationV2ProjectedTurnItem) {
+  const notice = row.item;
+  if (notice.type !== "system_notice" || !notice.importedItem) return row;
+  const cached = restoredRows.get(row);
+  if (cached) return cached;
+  const original = notice.importedItem;
+  const item = mirrorTurnItem(
+    notice.threadId,
+    {
+      ...original,
+      id: notice.id,
+      ordinal: notice.ordinal,
+      runId: null,
+      parentItemId: null,
+      status:
+        original.type === "command_execution" &&
+        original.exitCode &&
+        original.status === "completed"
+          ? "failed"
+          : original.status,
+    },
+    undefined,
+  );
+  const restored = { ...row, item };
+  restoredRows.set(row, restored);
+  return restored;
+}
+
+export function restoreHandoffTimeline(rows: readonly OrchestrationV2ProjectedTurnItem[]) {
+  const cached = restoredTimelines.get(rows);
+  if (cached) return cached;
+  const first = rows.findIndex(
+    ({ item }) =>
+      item.type === "system_notice" &&
+      item.importedItem &&
+      item.id.startsWith("thread-import:history:"),
+  );
+  if (first < 0) {
+    restoredTimelines.set(rows, rows);
+    return rows;
+  }
+  const timeline = rows.slice(0, first);
+  for (let index = first; index < rows.length;) {
+    const row = rows[index]!;
+    if (
+      row.item.type !== "system_notice" ||
+      !row.item.importedItem ||
+      !row.item.id.startsWith("thread-import:history:")
+    ) {
+      timeline.push(row);
+      index++;
+      continue;
+    }
+    const belongs = (item: OrchestrationV2TurnItem) =>
+      item.threadId === row.item.threadId &&
+      item.runId === null &&
+      item.id.startsWith("thread-import:");
+    let start = timeline.length;
+    while (start > 0 && belongs(timeline[start - 1]!.item)) start--;
+    const history = timeline.splice(start);
+    do {
+      const entry = rows[index++]!;
+      const original = entry.item.type === "system_notice" ? entry.item.importedItem : undefined;
+      if (original?.type !== "checkpoint" && original?.type !== "run_interrupt_request") {
+        history.push(restoreHandoffRow(entry));
+      }
+    } while (index < rows.length && belongs(rows[index]!.item));
+    const time = ({ item }: OrchestrationV2ProjectedTurnItem) =>
+      DateTime.toEpochMillis(item.startedAt ?? item.updatedAt);
+    history.sort((left, right) => time(left) - time(right));
+    for (const entry of history) timeline.push(entry);
+  }
+  restoredTimelines.set(rows, timeline);
+  return timeline;
+}
+
+const restoredTimelines = new WeakMap<
+  readonly OrchestrationV2ProjectedTurnItem[],
+  readonly OrchestrationV2ProjectedTurnItem[]
+>();
 
 export function projectMirroredThreadToProjection(
   record: UnifiedMirrorThreadRecord,

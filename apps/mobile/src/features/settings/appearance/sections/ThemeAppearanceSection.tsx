@@ -315,6 +315,7 @@ export function ThemeAppearanceSection() {
   const gt = useGT();
   const m = useMessages();
   const {
+    hostAppearance,
     isReady,
     setThemeIdForAppearance,
     setThemeIdForBothAppearances,
@@ -331,7 +332,7 @@ export function ThemeAppearanceSection() {
         <View accessibilityRole="radiogroup" className="flex-row gap-2">
           {APPEARANCE_MODES.map((mode) => (
             <ModeCard
-              disabled={!isReady}
+              disabled={!hostAppearance && !isReady}
               key={mode.id}
               label={m(mode.label)}
               mode={mode.id}
@@ -343,6 +344,38 @@ export function ThemeAppearanceSection() {
         </View>
       </View>
 
+      {hostAppearance ? (
+        <View className="gap-2">
+          <SectionLabel>{gt`Color scheme`}</SectionLabel>
+          <View accessibilityRole="radiogroup" className="flex-row flex-wrap justify-evenly">
+            {["indigo", "1677E8", "009688", "29934F", "E87A18", "D7357A"].map((accent) => {
+              const selected = hostAppearance.accent === accent;
+              return (
+                <Pressable
+                  key={accent}
+                  accessibilityLabel={accent === "indigo" ? gt`System default` : `#${accent}`}
+                  accessibilityRole="radio"
+                  accessibilityState={{ checked: selected }}
+                  className="size-12 items-center justify-center rounded-full active:bg-subtle"
+                  onPress={() => hostAppearance.setAccent(accent)}
+                >
+                  <View
+                    className={cn(
+                      "rounded-full border-2 p-0.5",
+                      selected ? "border-foreground" : "border-transparent",
+                    )}
+                  >
+                    <View
+                      className="size-7 rounded-full"
+                      style={{ backgroundColor: accent === "indigo" ? "#5856D6" : `#${accent}` }}
+                    />
+                  </View>
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+      ) : null}
       <View className="gap-3">
         <SectionLabel>{gt`Themes`}</SectionLabel>
         <View className="flex-row flex-wrap gap-3">

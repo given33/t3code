@@ -3,7 +3,8 @@ import {
   getMagpieSessionTransport,
   localizeMagpieAssetUrl,
 } from "../connection/magpieSession";
-import { assetImageCacheKey } from "../lib/assetImageSource";
+import { assetImageCacheKey, assetImageSource, cachedImageOriginal } from "../lib/assetImageSource";
+import { mediaMimeType } from "@t3tools/shared/mediaPreview";
 import type { FileTransferProgress } from "../native/magpieBridge";
 import { useAtomMount, useAtomSubscribe, useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -19,7 +20,11 @@ import {
 import { executeAtomQuery, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { msg, useMessages } from "gt-react-native";
 import { m } from "../i18n/messages";
-import type { AssetResource, EnvironmentId } from "@t3tools/contracts";
+import {
+  AssetAttachmentNotFoundError,
+  type AssetResource,
+  type EnvironmentId,
+} from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -37,16 +42,32 @@ import { useEnvironmentQuery } from "./query";
 import { useAtomQueryRunner } from "./use-atom-query-runner";
 
 export type { AssetUrlFailureReason, AssetUrlState } from "./asset-url-state";
+const isAttachmentNotFoundError = Schema.is(AssetAttachmentNotFoundError);
 class NativeAssetDownloadError extends Schema.TaggedError<NativeAssetDownloadError>()(
   "NativeAssetDownloadError",
   {},
 ) {}
+function currentSessionId(environmentId: EnvironmentId) {
+  const session = appAtomRegistry.get(environmentSession.sessionStateAtom(environmentId));
+  return AsyncResult.isSuccess(session) && session.value.authenticated
+    ? session.value.sessionId
+    : null;
+}
+
 export function immutableMediaKey(environmentId: EnvironmentId, resource: AssetResource) {
   if (resource._tag !== "attachment" && resource._tag !== "tool-output-image") return undefined;
   const transport = getMagpieSessionTransport();
   if (!transport?.isActive() || transport.getHostState().environmentId !== environmentId)
     return undefined;
-  return assetImageCacheKey(environmentId, resource);
+  const sessionId = currentSessionId(environmentId);
+  return sessionId
+    ? JSON.stringify([sessionId, assetImageCacheKey(environmentId, resource)])
+    : undefined;
+}
+function nativeMediaLookup(environmentId: EnvironmentId, resource: AssetResource) {
+  const cacheKey = immutableMediaKey(environmentId, resource);
+  const host = getMagpieSessionTransport()?.getHostState();
+  return cacheKey && host ? { cacheKey, hostId: host.hostId, generation: host.generation } : null;
 }
 const cachedMediaAtom = Atom.family(
   (key: { readonly cacheKey: string; readonly generation: number; readonly hostId: string }) =>
@@ -55,35 +76,65 @@ const cachedMediaAtom = Atom.family(
         try: () => getCachedMedia(key.cacheKey),
         catch: () => new NativeAssetDownloadError({}),
       }),
-    ),
+    ).pipe(Atom.setIdleTTL(30_000)),
 );
 const noCachedMediaAtom = Atom.make(AsyncResult.success<string | null>(null));
 const localAssetUrlAtom = Atom.family(
   (key: {
     readonly url: string;
+    readonly environmentId: EnvironmentId;
     readonly generation: number;
     readonly hostId: string;
     readonly cacheKey: string | undefined;
+    readonly immutable: boolean;
   }) =>
-    Atom.make(
+    Atom.make((get) =>
       Effect.tryPromise({
         try: (signal) =>
-          localizeMagpieAssetUrl(key.url, signal, undefined, undefined, key.cacheKey),
+          localizeMagpieAssetUrl(
+            key.url,
+            signal,
+            undefined,
+            undefined,
+            key.cacheKey,
+            key.environmentId,
+          ),
         catch: () => new NativeAssetDownloadError({}),
-      }),
+      }).pipe(
+        Effect.tap((uri) =>
+          Effect.sync(() => {
+            if (key.immutable && key.cacheKey && uri.startsWith("file://")) {
+              get.refresh(
+                cachedMediaAtom({
+                  cacheKey: key.cacheKey,
+                  generation: key.generation,
+                  hostId: key.hostId,
+                }),
+              );
+            }
+          }),
+        ),
+      ),
     ),
 );
 const noLocalAssetUrlAtom = Atom.make(AsyncResult.initial<string, NativeAssetDownloadError>());
-function useNativeAssetState(state: AssetUrlState, cacheKey?: string): AssetUrlState {
+function useNativeAssetState(
+  state: AssetUrlState,
+  environmentId: EnvironmentId | null,
+  cacheKey?: string,
+  immutable = false,
+): AssetUrlState {
   const transport = getMagpieSessionTransport();
   const local = state._tag === "Success" && state.url.startsWith("file://");
   const result = useAtomValue(
-    transport && state._tag === "Success" && !local
+    transport && environmentId && state._tag === "Success" && !local
       ? localAssetUrlAtom({
           url: state.url,
+          environmentId,
           generation: transport.getHostState().generation,
           hostId: transport.getHostState().hostId,
           cacheKey,
+          immutable,
         })
       : noLocalAssetUrlAtom,
   );
@@ -131,15 +182,9 @@ export function useAssetUrlState(
   const blocked = blockedAssetUrlState(resource, fileAccess);
   const preparedConnection = usePreparedConnection(environmentId);
   const connectionPhase = fileEnvironment.presentation?.connection.phase ?? "available";
-  const cacheKey =
-    environmentId && resource ? immutableMediaKey(environmentId, resource) : undefined;
-  const host = getMagpieSessionTransport()?.getHostState();
-  const cached = useAtomValue(
-    cacheKey && host
-      ? cachedMediaAtom({ cacheKey, hostId: host.hostId, generation: host.generation })
-      : noCachedMediaAtom,
-  );
-  const checkingCache = cacheKey !== undefined && AsyncResult.isInitial(cached);
+  const lookup = environmentId && resource ? nativeMediaLookup(environmentId, resource) : null;
+  const cached = useAtomValue(lookup ? cachedMediaAtom(lookup) : noCachedMediaAtom);
+  const checkingCache = lookup !== null && AsyncResult.isInitial(cached);
   const cachedUri = AsyncResult.isSuccess(cached) ? cached.value : null;
   const result = useAtomValue(
     checkingCache || cachedUri || blocked !== null || environmentId === null || resource === null
@@ -154,7 +199,7 @@ export function useAssetUrlState(
       result,
       preparedConnection._tag === "Some" ? preparedConnection.value.httpBaseUrl : null,
     );
-  return useNativeAssetState(
+  const localized = useNativeAssetState(
     cachedUri
       ? { _tag: "Success", url: cachedUri, expiresAt: Number.MAX_SAFE_INTEGER }
       : checkingCache
@@ -163,10 +208,23 @@ export function useAssetUrlState(
             connectionPhase,
             shared: shared._tag === "Failure" && result.waiting ? { _tag: "Loading" } : shared,
           }),
+    environmentId,
     environmentId && resource && shared._tag === "Success"
-      ? assetImageCacheKey(environmentId, resource, shared.fileRevision)
+      ? resource._tag === "attachment" || resource._tag === "tool-output-image"
+        ? lookup?.cacheKey
+        : assetImageCacheKey(environmentId, resource, shared.fileRevision)
       : undefined,
+    lookup !== null,
   );
+  if (
+    localized._tag === "Failure" &&
+    localized.reason === "failed" &&
+    AsyncResult.isFailure(result) &&
+    isAttachmentNotFoundError(squashAtomCommandFailure(result))
+  ) {
+    return { _tag: "Failure", reason: "missing-attachment" };
+  }
+  return localized;
 }
 
 export function useAssetUrl(
@@ -198,7 +256,10 @@ export function useRefreshAssetUrlSuccess(
     reportFailure: false,
   });
   return async () => {
-    if (environmentId === null || resource === null || httpBaseUrl === null) return null;
+    if (environmentId === null || resource === null) return null;
+    const lookup = nativeMediaLookup(environmentId, resource);
+    if (lookup) appAtomRegistry.refresh(cachedMediaAtom(lookup));
+    if (httpBaseUrl === null) return null;
     const state = assetUrlStateFromResult(
       await createUrl({ environmentId, input: { resource } }),
       httpBaseUrl,
@@ -217,15 +278,32 @@ export async function refreshAssetUrl(
   signal?: AbortSignal,
   suggestedFilename?: string,
   onProgress?: (progress: FileTransferProgress) => void,
+  reload = false,
 ): Promise<string | null> {
-  const cacheKey = immutableMediaKey(environmentId, resource);
+  const sessionId = currentSessionId(environmentId);
+  const host = getMagpieSessionTransport()?.getHostState();
+  const readConnection = () =>
+    appAtomRegistry.get(environmentSession.preparedConnectionValueAtom(environmentId));
+  const connection = readConnection();
+  const current = () => {
+    const active = getMagpieSessionTransport();
+    const live = active?.getHostState();
+    return (
+      currentSessionId(environmentId) === sessionId &&
+      readConnection() === connection &&
+      live?.hostId === host?.hostId &&
+      live?.generation === host?.generation &&
+      (!active || active.isActive())
+    );
+  };
+  const cacheKey = reload ? undefined : immutableMediaKey(environmentId, resource);
   if (cacheKey) {
-    const uri = await getCachedMedia(cacheKey);
+    const uri = await getCachedMedia(cacheKey).catch(() => null);
     signal?.throwIfAborted();
+    if (!current()) return null;
     if (uri) return uri;
   }
-  const connectionAtom = environmentSession.preparedConnectionValueAtom(environmentId);
-  if (appAtomRegistry.get(connectionAtom)._tag === "None") return null;
+  if (connection._tag === "None") return null;
   const atom = assetEnvironment.createUrl({ environmentId, input: { resource } });
   const result = await executeAtomQuery(appAtomRegistry, atom, {
     label: atom.label?.[0] ?? "asset url",
@@ -234,19 +312,41 @@ export async function refreshAssetUrl(
     ...(signal ? { signal } : {}),
   });
   if (result._tag === "Failure") throw squashAtomCommandFailure(result);
-  // A route can change while the query runs; resolve against the connection now current.
-  const connection = appAtomRegistry.get(connectionAtom);
-  if (connection._tag === "None") return null;
+  if (!current()) return null;
   const state = assetUrlStateFromResult(result, connection.value.httpBaseUrl);
-  return state._tag === "Success"
-    ? localizeMagpieAssetUrl(
-        state.url,
-        signal,
-        suggestedFilename,
-        onProgress,
-        assetImageCacheKey(environmentId, resource, state.fileRevision),
-      )
-    : null;
+  if (state._tag !== "Success") return null;
+  const uri = await localizeMagpieAssetUrl(
+    state.url,
+    signal,
+    suggestedFilename,
+    onProgress,
+    reload
+      ? undefined
+      : resource._tag === "attachment" || resource._tag === "tool-output-image"
+        ? cacheKey
+        : assetImageCacheKey(environmentId, resource, state.fileRevision),
+    environmentId,
+  );
+  signal?.throwIfAborted();
+  if (!current()) return null;
+  if (reload || !suggestedFilename || uri.startsWith("file:")) return uri;
+  const imagePath = "path" in resource && resource.path ? resource.path : suggestedFilename;
+  if (
+    resource._tag !== "tool-output-image" &&
+    !(resource._tag === "attachment" && resource.mimeType?.startsWith("image/")) &&
+    !mediaMimeType(imagePath)?.startsWith("image/")
+  )
+    return uri;
+  const { cacheKey: imageKey } = assetImageSource(environmentId, resource, uri, state.fileRevision);
+  if (!imageKey || state.expiresAt <= Date.now()) return uri;
+  const original = await cachedImageOriginal(imageKey);
+  signal?.throwIfAborted();
+  if (
+    !current() ||
+    assetImageSource(environmentId, resource, uri, state.fileRevision).cacheKey !== imageKey
+  )
+    return null;
+  return original ?? uri;
 }
 
 export interface AuthorizedAssetUrl {
@@ -261,6 +361,7 @@ interface FreshAssetUrlKey {
   readonly httpBaseUrl: string | null;
   /** Bumped by Retry so a file replaced on disk is reauthorized. */
   readonly revision: number;
+  readonly renderScope: string | null;
 }
 
 class AssetUrlUnavailableError extends Schema.TaggedError<AssetUrlUnavailableError>()(
@@ -278,7 +379,14 @@ const freshAssetUrlFamily = Atom.family((key: FreshAssetUrlKey) =>
       try: async (signal) =>
         key.environmentId === null
           ? null
-          : await refreshAssetUrl(key.environmentId, key.resource, signal).catch(() => null),
+          : await refreshAssetUrl(
+              key.environmentId,
+              key.resource,
+              signal,
+              undefined,
+              undefined,
+              key.renderScope !== null && key.revision > 0,
+            ).catch(() => null),
       catch: (cause) =>
         new AssetUrlUnavailableError({
           message: errorDisplayMessage(cause, m) ?? m(msg("The attachment is unavailable.")),
@@ -314,13 +422,14 @@ export function useFreshAssetUrl(
   environmentId: EnvironmentId | null,
   resource: AssetResource | null,
   revision: number,
+  renderScope: string | null = null,
 ): AsyncResult.AsyncResult<AuthorizedAssetUrl, Error> {
   const connection = usePreparedConnection(environmentId);
   const httpBaseUrl = connection._tag === "Some" ? connection.value.httpBaseUrl : null;
   const atom =
     resource === null
       ? noFreshAssetUrl
-      : freshAssetUrlFamily({ environmentId, resource, httpBaseUrl, revision });
+      : freshAssetUrlFamily({ environmentId, resource, httpBaseUrl, revision, renderScope });
   // Minting fails at once while the environment is unreachable; mint again once a new session is
   // up instead of keeping the error until Retry.
   const sessionGeneration =
@@ -330,7 +439,11 @@ export function useFreshAssetUrl(
   // A listener alone does not compute the atom, so nothing would follow the connection.
   useAtomMount(sessionGeneration);
   useAtomSubscribe(sessionGeneration, () => {
-    if (AsyncResult.isFailure(appAtomRegistry.get(atom))) appAtomRegistry.refresh(atom);
+    if (!resource) return;
+    const result = appAtomRegistry.get(atom);
+    if (AsyncResult.isFailure(result) || (renderScope !== null && AsyncResult.isInitial(result))) {
+      appAtomRegistry.refresh(atom);
+    }
   });
   return useAtomValue(atom);
 }

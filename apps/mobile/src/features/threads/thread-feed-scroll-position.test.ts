@@ -41,6 +41,17 @@ describe("shouldScrollThreadFeedOnInput", () => {
   const lifted = { isAtEnd: true, isFollowingEnd: true, distanceFromEnd: 2 };
   const reading = { isAtEnd: false, isFollowingEnd: false, distanceFromEnd: 120 };
 
+  it("only repositions history on embedded composer focus, leaving native lift in progress alone", () => {
+    expect(shouldScrollThreadFeedOnInput(reading, "composer-focus")).toBe(true);
+    expect(
+      shouldScrollThreadFeedOnInput({ ...reading, distanceFromEnd: 1 }, "composer-focus"),
+    ).toBe(false);
+    expect(
+      shouldScrollThreadFeedOnInput({ ...lifted, distanceFromEnd: 240 }, "composer-focus"),
+    ).toBe(false);
+    expect(shouldScrollThreadFeedOnInput(lifted, "composer-focus")).toBe(false);
+  });
+
   it("leaves a precise native lift alone and repairs an inset missed by the keyboard", () => {
     const missed = { ...lifted, distanceFromEnd: 300 };
     for (const reason of ["keyboard-start", "keyboard-end"] as const) {

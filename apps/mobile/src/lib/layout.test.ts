@@ -1,9 +1,50 @@
-import { magpieDrawerGeometry, magpieDrawerSwipe } from "./layout";
+import {
+  magpieDrawerGeometry,
+  magpieDrawerSwipe,
+  magpiePadSidebarGeometry,
+  magpieSubagentPaneGeometry,
+} from "./layout";
 import { describe, expect, it } from "vite-plus/test";
 
 import { deriveLayout, deriveWorkspacePaneLayout, nativeInspectorColumnWidth } from "./layout";
 
 describe("native workspace sizing", () => {
+  it("keeps the subagent beside a usable main thread across sidebar toggles and resizing", () => {
+    expect(magpieSubagentPaneGeometry(1194)).toEqual({ split: true, width: 358 });
+    expect(magpieSubagentPaneGeometry(1194, 874)).toEqual({ split: true, width: 358 });
+    expect(magpieSubagentPaneGeometry(834)).toEqual({ split: true, width: 320 });
+    expect(magpieSubagentPaneGeometry(1194, 650)).toEqual({ split: true, width: 330 });
+    expect(magpieSubagentPaneGeometry(1194, 600)).toEqual({ split: false, width: 420 });
+    expect(magpieSubagentPaneGeometry(390).width).toBeCloseTo(343.2);
+    expect(magpieSubagentPaneGeometry(340)).toEqual({ split: false, width: 320 });
+    expect(magpieSubagentPaneGeometry(300)).toEqual({ split: false, width: 300 });
+  });
+
+  it("matches Magpie's 320pt column and reflows when the host or orientation changes", () => {
+    for (const [width, height, expectedSidebar] of [
+      [1194, 834, 320],
+      [874, 834, null],
+      [834, 1194, null],
+      [1194, 834, 320],
+      [1366, 1024, 320],
+      [1046, 1024, 320],
+      [1024, 500, null],
+    ] as const) {
+      const layout = deriveLayout({ width, height, embedded: true });
+      expect(layout.listPaneWidth).toBe(expectedSidebar);
+      for (const visible of [true, false]) {
+        const panes = deriveWorkspacePaneLayout({
+          layout,
+          viewportWidth: width,
+          primarySidebarPreferredVisible: visible,
+          auxiliaryPanePreferredVisible: false,
+        });
+        expect(panes.contentPaneWidth).toBe(width - (visible ? (expectedSidebar ?? 0) : 0));
+      }
+    }
+    expect(deriveLayout({ width: 1194, height: 834 }).listPaneWidth).toBe(380);
+  });
+
   it.each([
     [834, 1194, false],
     [870, 834, false],
@@ -111,6 +152,21 @@ describe("deriveWorkspacePaneLayout", () => {
 });
 
 describe("Magpie compact drawer", () => {
+  it("uses the full iPad column and keeps the host toggle outside the list", () => {
+    const safe = { top: 24, left: 0, right: 0, bottom: 20 };
+    const wide = magpiePadSidebarGeometry(1194, safe, 0);
+    expect(wide.column).toEqual({ paddingTop: 24, paddingBottom: 20, paddingLeft: 0 });
+    expect(deriveLayout({ width: 1194, height: 834, embedded: true }).listPaneWidth).toBe(320);
+    const portrait = magpiePadSidebarGeometry(834, safe, 20);
+    expect(portrait.drawer).toMatchObject({ top: 34, left: 10, width: 320, bottom: 30 });
+    const narrow = magpiePadSidebarGeometry(360, { ...safe, left: 12, right: 8 }, 84);
+    expect(narrow.drawer.bottom).toBe(94);
+    expect(narrow.column.paddingLeft).toBe(12);
+    expect(narrow.drawer.left).toBe(22);
+    expect(narrow.drawer.width).toBeGreaterThan(0);
+    expect(narrow.drawer.left + narrow.drawer.width + 44 + 8).toBeLessThanOrEqual(360);
+  });
+
   it("uses measured safe edges and caps width at 320 points", () => {
     const geometry = magpieDrawerGeometry(390, { top: 59, left: 0, bottom: 34 });
     expect(geometry.width).toBeCloseTo(319.8);
@@ -123,8 +179,13 @@ describe("Magpie compact drawer", () => {
     });
     expect(magpieDrawerGeometry(500, { top: 0, left: 20, bottom: 0 }).width).toBe(320);
   });
-  it("requires 52 points and a horizontal movement greater than 1.5 times vertical", () => {
-    expect(magpieDrawerSwipe(51, 0)).toBeNull();
+  it("accepts short directional flicks without stealing taps or vertical drags", () => {
+    expect(magpieDrawerSwipe(17, 0, 800)).toBeNull();
+    expect(magpieDrawerSwipe(35, 0)).toBeNull();
+    expect(magpieDrawerSwipe(20, 2, -600)).toBeNull();
+    expect(magpieDrawerSwipe(20, 2, 600)).toBe("open");
+    expect(magpieDrawerSwipe(-20, 2, -600)).toBe("close");
+    expect(magpieDrawerSwipe(36, 10)).toBe("open");
     expect(magpieDrawerSwipe(52, 35)).toBeNull();
     expect(magpieDrawerSwipe(52, 20)).toBe("open");
     expect(magpieDrawerSwipe(-52, 20)).toBe("close");

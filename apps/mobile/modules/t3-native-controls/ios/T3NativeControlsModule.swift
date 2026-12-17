@@ -42,7 +42,7 @@ public final class T3NativeControlsModule: Module {
   private var finishedFilePreview: String?
 
   public func definition() -> ModuleDefinition {
-    Events("videoPlaybackChange")
+    Events("videoPlaybackChange", "filePreviewRetry")
     Constants {
       if #available(iOS 26.0, *) {
         return [
@@ -72,12 +72,19 @@ public final class T3NativeControlsModule: Module {
       Prop("showsCompose") { (view: T3SidebarTabBarView, value: Bool) in view.showsCompose = value }
       Prop("composeLabel") { (view: T3SidebarTabBarView, value: String) in view.composeLabel = value }
       Prop("compact") { (view: T3SidebarTabBarView, value: Bool) in view.compact = value }
+      Prop("frosted") { (view: T3SidebarTabBarView, value: Bool) in view.frosted = value }
       Prop("appearance") { (view: T3SidebarTabBarView, value: String) in view.appearance = value }
     }
 
     View(T3LayoutMetricsView.self) {
       ViewName("LayoutMetrics")
       Events("onMetricsChange")
+    }
+
+    View(T3KeyboardViewport.self) {
+      ViewName("KeyboardViewport")
+      Prop("bottomReservation") { (view: T3KeyboardViewport, value: Double) in view.bottomReservation = value }
+      Prop("followsKeyboard") { (view: T3KeyboardViewport, value: Bool) in view.followsKeyboard = value }
     }
 
     View(T3ScrollEdgeBleedView.self) {
@@ -123,6 +130,9 @@ public final class T3NativeControlsModule: Module {
       else { throw URLError(.cannotLoadFromNetwork) }
       let viewer = T3NativeImageViewer(
         identifier: identifier, sources: self.presentationSources, sourceIdentifiers: sourceIdentifiers,
+        refresh: { [weak self] index in
+          self?.sendEvent("filePreviewRetry", ["identifier": identifier, "index": index])
+        },
         onFinish: { [weak self] in self?.setFinishedFilePreview(identifier) },
         completion: { [weak self] error in
           if self?.imageViewer?.identifier == identifier { self?.imageViewer = nil }
@@ -142,6 +152,12 @@ public final class T3NativeControlsModule: Module {
     // A nil URL marks the item as one that could not be resolved.
     AsyncFunction("updateFile") { (identifier: String, index: Int, url: URL?) in
       if self.imageViewer?.identifier == identifier { self.imageViewer?.update(index: index, url: url) }
+    }.runOnQueue(.main)
+
+    AsyncFunction("updateRemoteImage") { (identifier: String, index: Int, url: URL?, message: String?) in
+      if self.imageViewer?.identifier == identifier {
+        self.imageViewer?.update(index: index, url: url, remote: true, message: message)
+      }
     }.runOnQueue(.main)
 
     OnDestroy {

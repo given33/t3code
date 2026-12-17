@@ -137,6 +137,7 @@ export function MobileReasoningPowerSlider(props: {
   readonly onSelect: (id: string) => void;
 }) {
   const gradientId = useId();
+  const [labelSize, setLabelSize] = useState({ width: 0, height: 0 });
   const [trackWidth, setTrackWidth] = useState(0);
   const reducedMotion = useReducedMotion();
   const reduceMotionEnabled = useReduceMotionEnabled();
@@ -153,9 +154,15 @@ export function MobileReasoningPowerSlider(props: {
     count: props.choices.length,
   });
 
-  const fillWidth =
-    trackWidth > 0 ? Math.max(TRACK_HEIGHT, Math.round(trackWidth * visuals.ratio)) : 0;
-  const labelFitsInside = visuals.ratio >= 0.28;
+  const fillWidth = Math.min(
+    trackWidth,
+    Math.max(TRACK_HEIGHT, Math.round(trackWidth * visuals.ratio)),
+  );
+  const insideWidth = fillWidth - THUMB_SIZE - THUMB_INSET - 18;
+  const outsideWidth = trackWidth - fillWidth - 16;
+  const labelBelow =
+    labelSize.height > TRACK_HEIGHT - 4 || labelSize.width > Math.max(insideWidth, outsideWidth);
+  const labelFitsInside = !labelBelow && insideWidth >= labelSize.width && visuals.ratio >= 0.28;
   const duration = durationForDensity(visuals.density);
   // Use RN's native-driver Animated loop instead of Reanimated withRepeat so 120Hz frames
   // never starve Fabric shadow-tree commits (see docs/internals/16_performance-regressions.md).
@@ -229,7 +236,6 @@ export function MobileReasoningPowerSlider(props: {
 
   return (
     <GestureDetector gesture={gesture}>
-      {/* 44pt invisible touch area wrapping the sleek 34pt visual capsule */}
       <View
         accessible
         accessibilityRole="adjustable"
@@ -257,7 +263,7 @@ export function MobileReasoningPowerSlider(props: {
             }
           }
         }}
-        style={{ paddingVertical: 6, opacity: props.disabled ? 0.55 : 1 }}
+        style={{ paddingVertical: 10, opacity: props.disabled ? 0.55 : 1 }}
       >
         <View
           onLayout={(event) => setTrackWidth(event.nativeEvent.layout.width)}
@@ -393,21 +399,6 @@ export function MobileReasoningPowerSlider(props: {
                 </Svg>
               </Animated.View>
 
-              {labelFitsInside && activeChoice ? (
-                <Text
-                  numberOfLines={1}
-                  style={{
-                    position: "absolute",
-                    left: 12,
-                    color: "#ffffff",
-                    fontSize: 11,
-                    fontWeight: "600",
-                  }}
-                >
-                  {activeChoice.label}
-                </Text>
-              ) : null}
-
               {/* Pure-white concentric circular thumb */}
               <View
                 style={{
@@ -424,17 +415,34 @@ export function MobileReasoningPowerSlider(props: {
               />
             </View>
           ) : null}
-
-          {!labelFitsInside && activeChoice ? (
-            <Text
-              numberOfLines={1}
-              className="text-foreground-muted"
-              style={{ marginLeft: 8, fontSize: 11, fontWeight: "500" }}
-            >
-              {activeChoice.label}
-            </Text>
-          ) : null}
         </View>
+        {activeChoice ? (
+          <Text
+            pointerEvents="none"
+            className={labelFitsInside ? "text-white" : "text-foreground-muted"}
+            onLayout={({ nativeEvent: { layout } }) => {
+              const { width, height } = layout;
+              setLabelSize((previous) =>
+                previous.width === width && previous.height === height
+                  ? previous
+                  : { width, height },
+              );
+            }}
+            style={[
+              { alignSelf: "flex-start", maxWidth: "100%", fontSize: 11, fontWeight: "600" },
+              labelBelow
+                ? { marginTop: 6 }
+                : {
+                    position: "absolute",
+                    top: 10 + (TRACK_HEIGHT - labelSize.height) / 2,
+                    left: 0,
+                    transform: [{ translateX: labelFitsInside ? 12 : fillWidth + 8 }],
+                  },
+            ]}
+          >
+            {activeChoice.label}
+          </Text>
+        ) : null}
       </View>
     </GestureDetector>
   );

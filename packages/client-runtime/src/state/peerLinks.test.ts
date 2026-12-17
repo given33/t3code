@@ -24,7 +24,38 @@ import type { LinkedThreadView } from "../linkedThread.ts";
 import { offersUnifiedMirror } from "../linkRequest.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import { v2MessageRow, v2Projection, v2ThreadId } from "./orchestrationV2TestFixtures.ts";
-import { createPeerLinkEnvironmentAtoms, linkThroughRoutes } from "./peerLinks.ts";
+import {
+  createPeerLinkEnvironmentAtoms,
+  handoffReason,
+  isHandoffProbeTimeout,
+  linkThroughRoutes,
+} from "./peerLinks.ts";
+import { mFallback } from "gt-i18n";
+
+it("distinguishes an unanswered probe from access and project restrictions", () => {
+  expect(isHandoffProbeTimeout("Not answering right now.")).toBe(true);
+  expect(isHandoffProbeTimeout(null)).toBe(false);
+  for (const [reason, detail] of [
+    ["The link expired.", "pairing code"],
+    ["This link is read-only, so nothing can be moved over it.", "read-only"],
+    [
+      "The linked environment no longer accepts this link. It may have been revoked there; link it again.",
+      "rejected",
+    ],
+    ["This thread's folder is not available. Restore it before moving the thread.", "Restore"],
+    ["Choose the destination project for this thread.", "Choose a project"],
+    ["Several projects there have this repository; pick one: Docs, src.", "Several projects"],
+    ["No project there has this repository (repo). Add it there first.", "Add this repository"],
+    [
+      "The connection to the linked environment dropped before its reply arrived.",
+      "Check the result",
+    ],
+    ["Unknown diagnostic", "Unknown diagnostic"],
+  ] as const) {
+    expect(isHandoffProbeTimeout(reason)).toBe(false);
+    expect(handoffReason(reason, mFallback)).toContain(detail);
+  }
+});
 
 it("requires both mirror and link capabilities and respects managed link policy", () => {
   const config = (peerLinks: boolean, linkUnifiedMirror?: boolean, linkedEnvironments = true) =>

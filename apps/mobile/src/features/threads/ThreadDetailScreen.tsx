@@ -1,4 +1,5 @@
 import { useMagpieCanvasColor } from "./magpieTheme";
+import { requireNativeView } from "expo";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { MAGPIE_THREAD_HEADER_HEIGHT } from "../../lib/layoutMetrics";
 import { MagpieExternalKeyboardOverlayContext, useMagpieEmbed } from "./MagpieEmbedContext";
@@ -123,6 +124,7 @@ import {
   View,
   type GestureResponderEvent,
   type LayoutChangeEvent,
+  type ViewProps,
 } from "react-native";
 import {
   KeyboardController,
@@ -471,6 +473,30 @@ export function ThreadDetailScreen(props: ThreadDetailScreenProps) {
   );
 }
 
+const KeyboardViewport =
+  Platform.OS === "ios"
+    ? requireNativeView<ViewProps & { followsKeyboard: boolean; bottomReservation: number }>(
+        "T3NativeControls",
+        "KeyboardViewport",
+      )
+    : null;
+
+function ConversationLayer(
+  props: ViewProps & {
+    readonly composer?: boolean;
+    readonly enabled: boolean;
+    readonly offset: number;
+    readonly embedded: boolean;
+  },
+) {
+  const { composer, enabled, offset, embedded, ...view } = props;
+  if (embedded && KeyboardViewport) {
+    return <KeyboardViewport {...view} followsKeyboard={enabled} bottomReservation={offset} />;
+  }
+  if (!composer) return <View {...view} />;
+  return <KeyboardStickyView {...view} enabled={enabled} offset={{ closed: 0, opened: offset }} />;
+}
+
 function ThreadDetailBody(
   props: ThreadDetailScreenProps & {
     statusRequests: Record<string, BackgroundWorkStopRequest | undefined>;
@@ -524,12 +550,13 @@ function ThreadDetailBody(
     threadId: props.selectedThread.id,
     enabled: serverBrowserEnabled,
   });
-  const openBrowserPreview = (tabId?: string) => {
+  const openBrowserPreview = (tabId?: string, takeControl = false) => {
     Keyboard.dismiss();
     navigation.navigate("ThreadBrowserPreview", {
       environmentId: props.environmentId,
       threadId: props.selectedThread.id,
       ...(tabId === undefined ? {} : { tabId }),
+      ...(takeControl ? { takeControl: true } : {}),
     });
   };
   const isKeyboardVisible = useKeyboardState((state) => state.isVisible);
@@ -1323,6 +1350,7 @@ function ThreadDetailBody(
   const composerPopoverHeight = useSharedValue(0);
   const { freeze, scrollMessageToEnd } = useKeyboardScrollToEnd({ listRef });
   const reduceMotion = useReducedMotion();
+  const nativeComposerLift = Platform.OS === "ios" && embed.embeddedMode === "magpie-omni";
   const canReturnToEndOnInput =
     !props.draftMode &&
     contentPresentationKind === "ready" &&
@@ -1348,10 +1376,10 @@ function ThreadDetailBody(
     }, [canReturnToEndOnInput, cancelInputScroll]),
   );
   const scrollForInput = useCallback(
-    (reason: "keyboard-start" | "keyboard-end" | "edit") => {
+    (reason: "keyboard-start" | "keyboard-end" | "composer-focus" | "edit") => {
       const list = listRef.current;
       if (list && shouldScrollThreadFeedOnInput(list.getState(), reason)) {
-        void list.scrollToEnd({ animated: !reduceMotion });
+        void list.scrollToEnd({ animated: reason !== "composer-focus" && !reduceMotion });
       }
     },
     [reduceMotion],
@@ -1399,6 +1427,12 @@ function ThreadDetailBody(
     if (deviceType === "duo-folded" || deviceType === "duo-unfolded") setComposerOwnsKeyboard(true);
     setKeyboardStateSuspect(false);
     if (!canReturnToEndOnInput) return;
+    // Move back from history once. The composer and feed share the keyboard
+    // frame and offset; don't race them with a JS scroll.
+    if (nativeComposerLift) {
+      scrollForInput("composer-focus");
+      return;
+    }
     returnToEndOnInputRef.current = true;
     handleInputKeyboard("focus");
   };
@@ -1406,14 +1440,14 @@ function ThreadDetailBody(
     {
       onStart: (event) => {
         "worklet";
-        runOnJS(handleInputKeyboard)(event.height > 0 ? "start" : "hide");
+        if (!nativeComposerLift) runOnJS(handleInputKeyboard)(event.height > 0 ? "start" : "hide");
       },
       onEnd: (event) => {
         "worklet";
-        runOnJS(handleInputKeyboard)(event.height > 0 ? "end" : "hide");
+        if (!nativeComposerLift) runOnJS(handleInputKeyboard)(event.height > 0 ? "end" : "hide");
       },
     },
-    [handleInputKeyboard],
+    [handleInputKeyboard, nativeComposerLift],
   );
   const handleChangeDraftMessage = (next: string) => {
     if (
@@ -1433,6 +1467,7 @@ function ThreadDetailBody(
   const userInputCoverageApplies = Platform.OS === "ios" && activeUserInputRequestId !== null;
   const questionStatusSpace = useAnimatedStyle(() => ({ height: floatingControlCoverage.value }));
   const combinedContentInsetEndAdjustment = useSharedValue(estimatedOverlayHeight);
+  const liftFeed = nativeComposerLift && keyboardStickyEnabled;
   useAnimatedReaction(
     () =>
       questionInFlow
@@ -1802,7 +1837,10 @@ function ThreadDetailBody(
           draftViewportHeight,
         )
       ) : showContent ? (
-        <View
+        <ConversationLayer
+          embedded={nativeComposerLift}
+          enabled={keyboardStickyEnabled}
+          offset={composerKeyboardOffset}
           style={{ flex: 1 }}
           onTouchStart={trackFeedTouch ? handleFeedTouchStart : undefined}
           onTouchMove={trackFeedTouch ? handleFeedTouchMove : undefined}
@@ -1881,7 +1919,12 @@ function ThreadDetailBody(
                     jumpToMessageId={jumpMessageLoaded ? jumpMessageId : null}
                     onJumpedToMessage={() => finishThreadMessageJump(selectedThreadKey)}
                     contentInsetEndAdjustment={combinedContentInsetEndAdjustment}
-                    keyboardOffset={composerKeyboardOffset}
+                    // The embedded list moves with its parent. Consume the full
+                    // keyboard height here to prevent a second, independent scroll.
+                    keyboardOffset={nativeComposerLift ? windowHeight : composerKeyboardOffset}
+                    keyboardTopInset={
+                      liftFeed ? Math.max(0, liveKeyboardHeight - composerKeyboardOffset) : 0
+                    }
                     contentTopInset={
                       embed.embeddedMode === "magpie-omni" ? navigationHeaderHeight : undefined
                     }
@@ -1917,7 +1960,7 @@ function ThreadDetailBody(
               </ColumnWidth>
             </WorkspaceMutationIdProvider>
           </RenderErrorBoundary>
-        </View>
+        </ConversationLayer>
       ) : (
         <View className="flex-1" />
       )}
@@ -1934,9 +1977,12 @@ function ThreadDetailBody(
       ) : null}
 
       {showContent ? (
-        <KeyboardStickyView
-          enabled={keyboardStickyEnabled}
+        <ConversationLayer
+          composer
           pointerEvents="box-none"
+          embedded={nativeComposerLift}
+          enabled={keyboardStickyEnabled}
+          offset={composerKeyboardOffset}
           style={
             questionInFlow
               ? {
@@ -1946,7 +1992,6 @@ function ThreadDetailBody(
                 }
               : { position: "absolute", bottom: 0, left: 0, right: 0, top: 0 }
           }
-          offset={{ closed: 0, opened: composerKeyboardOffset }}
         >
           <ComposerPopoverHost
             hidden={composerSlotHidden}
@@ -2367,7 +2412,7 @@ function ThreadDetailBody(
               </View>
             </Animated.View>
           </ComposerPopoverHost>
-        </KeyboardStickyView>
+        </ConversationLayer>
       ) : null}
       {goalSheetOpen ? (
         <ThreadGoalSheet

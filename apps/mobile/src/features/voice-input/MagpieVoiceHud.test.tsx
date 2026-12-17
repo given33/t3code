@@ -245,10 +245,55 @@ it.each([
   expect(frame(0, 0).width).toBe(162);
   expect(frame(1, 0).width).toBeLessThan(frame(0.5, 0).width);
   expect(frame(1, 0).offset).toBeLessThan(frame(0.5, 0).offset);
-  expect(frame(0, 1).width).toBeLessThanOrEqual(420);
+  expect(frame(0, 1).width).toBeLessThanOrEqual(Math.min(width * 0.9, 720 * 0.84));
+  if (width < 420) expect(frame(0, 1).width).toBeLessThanOrEqual(420);
+  else expect(frame(0, 1).width).toBeGreaterThan(420);
   expect(frame(0, 1).tail).toBeGreaterThan(frame(0, 0.5).tail);
   expect(width / 2 + frame(0, 1).tail).toBeGreaterThan(geometry.edit.left);
   expect(height - geometry.bubbleBottom).toBeLessThan(geometry.cancel.top);
+});
+it("tracks both wings after the portal moves and resizes during a hold", async () => {
+  await hold();
+  const responder = mocks.gesture;
+  const hud = (): ReturnType<typeof useVoiceHud> => mocks.render.mock.lastCall![0];
+  for (const [side, pageX, pageY, width, height] of [
+    ["cancel", 340, 50, 494, 740],
+    ["edit", 28, 92, 820, 510],
+  ] as const) {
+    await act(async () => hud().setViewport({ width, height, pageX, pageY }));
+    const bounds = hud().geometry[side];
+    const moveX = pageX + (bounds.left + bounds.right) / 2;
+    const moveY = pageY + (bounds.top + bounds.bottom) / 2;
+    const x0 = pageX + width / 2;
+    await act(async () =>
+      responder.onPanResponderMove(null, { x0, y0: moveY, dx: moveX - x0, dy: 0, moveX, moveY }),
+    );
+    expect(hud().state.target).toBe(side);
+    expect(hud().handlers).toBe(responder);
+  }
+  await act(async () => responder.onPanResponderRelease());
+  await event("final", "after resize");
+  expect(insert).toHaveBeenCalledWith("after resize", true);
+});
+it("keeps controls and enlarged transcript inside an asymmetric keyboard-open viewport", () => {
+  const safe = { top: 28, left: 72, right: 12, keyboardHeight: 282, fontScale: 2 };
+  const geometry = voiceStageGeometry(840, 620, 20, 88, safe);
+  const frame = voiceBubbleFrame(
+    geometry.stageWidth,
+    geometry.editWidth,
+    0,
+    1,
+    geometry.editHeight,
+  );
+  const center = 840 / 2 + geometry.centerOffset;
+  expect(center).toBe((safe.left + 840 - safe.right) / 2);
+  expect(geometry.cancel.left).toBeGreaterThanOrEqual(safe.left);
+  expect(geometry.edit.right).toBeLessThanOrEqual(840 - safe.right);
+  expect(geometry.top + geometry.stageHeight).toBeLessThanOrEqual(620 - safe.keyboardHeight);
+  expect(620 - geometry.bubbleBottom - frame.height).toBeGreaterThanOrEqual(safe.top);
+  expect(620 - geometry.bubbleBottom).toBeLessThan(geometry.cancel.top);
+  expect(center - frame.width / 2).toBeGreaterThanOrEqual(safe.left);
+  expect(center + frame.width / 2).toBeLessThanOrEqual(840 - safe.right);
 });
 it("only shows the remaining recording time during the final ten seconds", async () => {
   await hold();

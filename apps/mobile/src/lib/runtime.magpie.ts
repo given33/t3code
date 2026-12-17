@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as ManagedRuntime from "effect/ManagedRuntime";
-import { ManagedRelay } from "@t3tools/client-runtime/relay";
+import { DpopProof, ManagedRelay } from "@t3tools/client-runtime/relay";
 import * as Dpop from "../features/cloud/dpop";
 import * as Persistence from "../persistence/layer";
 import * as NativeWebSocket from "../native/nativeWebSocket";
@@ -36,10 +36,10 @@ export const layer = Layer.unwrap(
       Persistence.layer,
       Dpop.layer,
       relay,
-      Layer.succeed(ManagedRelay.ManagedRelayDpopSigner, {
-        thumbprint: unavailable(),
-        createProof: unavailable,
-      }),
+      DpopProof.layerSigner({
+        keyStore: "expo-secure-store",
+        loadOrCreateKey: Dpop.loadOrCreateProofKey(),
+      }).pipe(Layer.provide(Dpop.layer)),
       transport.httpLayer,
       transport.socketLayer.pipe(Layer.provide(NativeWebSocket.layer)),
       transport.capabilitiesLayer,

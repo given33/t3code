@@ -1,4 +1,5 @@
 import type { createMagpieNativeTransport } from "./magpieNativeTransport";
+import type { EnvironmentId } from "@t3tools/contracts";
 import type { FileTransferProgress } from "../native/magpieBridge";
 export type MagpieNativeTransport = ReturnType<typeof createMagpieNativeTransport>;
 let current: MagpieNativeTransport | null = null;
@@ -38,6 +39,7 @@ export async function localizeMagpieAssetUrl(
   suggestedFilename?: string,
   onProgress?: (progress: FileTransferProgress) => void,
   cacheKey?: string,
+  environmentId?: EnvironmentId,
 ): Promise<string> {
   const transport = current;
   if (/^(file|content|data):/.test(url)) return url;
@@ -45,7 +47,7 @@ export async function localizeMagpieAssetUrl(
     if (embedded) throw new Error("Magpie host is unavailable.");
     return url;
   }
-  if (!transport.usesNativeAssetTransport(url)) return url;
+  if (!transport.usesNativeAssetTransport(url, environmentId)) return url;
   const result = await transport.download(
     url,
     signal || suggestedFilename || onProgress || cacheKey

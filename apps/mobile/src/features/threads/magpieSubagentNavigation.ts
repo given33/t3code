@@ -4,6 +4,28 @@ import {
   projectedSubagentsToRuntime,
 } from "@t3tools/client-runtime/state/subagentRuntime";
 
+export type MagpieSubagentTabs = {
+  readonly ids: readonly string[];
+  readonly activeId: string | null;
+};
+
+export const emptySubagentTabs: MagpieSubagentTabs = { ids: [], activeId: null };
+
+export function openSubagentTab(tabs: MagpieSubagentTabs, id: string): MagpieSubagentTabs {
+  if (!id.trim() || tabs.activeId === id) return tabs;
+  return { ids: tabs.ids.includes(id) ? tabs.ids : [...tabs.ids, id], activeId: id };
+}
+
+export function closeSubagentTab(tabs: MagpieSubagentTabs, id: string): MagpieSubagentTabs {
+  const index = tabs.ids.indexOf(id);
+  if (index < 0) return tabs;
+  const ids = tabs.ids.filter((entry) => entry !== id);
+  return {
+    ids,
+    activeId: tabs.activeId === id ? (ids[index] ?? ids[index - 1] ?? null) : tabs.activeId,
+  };
+}
+
 /** Keep the same phase/member order as the official workflow rail. */
 export function magpieSubagentGroups(subagents: readonly OrchestrationV2Subagent[]) {
   const runtime = projectedSubagentsToRuntime(subagents);

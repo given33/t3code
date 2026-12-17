@@ -1,9 +1,11 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { handoffReason } from "@t3tools/client-runtime/state/peerLinks";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { useEnvironmentMachines } from "../state/environments";
+import { useEnvironmentPresentation } from "../state/presentation";
 import { useEnvironmentQuery } from "../state/query";
 import { threadHandoffEnvironment, type ThreadHandoffMenuProps } from "../state/threadHandoff";
 import { useAtomCommand } from "../state/use-atom-command";
@@ -191,14 +193,21 @@ function HandoffMenuItems({
   onThreadHandoff,
 }: ThreadHandoffMenuProps & { current: EnvironmentOption }) {
   const gt = useGT();
+  const m = useMessages();
   const machines = useEnvironmentMachines();
+  const { presentation } = useEnvironmentPresentation(current.environmentId);
+  const phase = presentation?.connection.phase;
   const targets = useEnvironmentQuery(
     target
-      ? threadHandoffEnvironment.options({
-          environmentId: target.environmentId,
-          input: { threadId: target.threadId },
-        })
+      ? threadHandoffEnvironment.options(
+          {
+            environmentId: target.environmentId,
+            input: { threadId: target.threadId },
+          },
+          "menu",
+        )
       : null,
+    m,
   );
   const start = useAtomCommand(threadHandoffEnvironment.start, { reportFailure: false });
   return (
@@ -210,7 +219,15 @@ function HandoffMenuItems({
         <MenuItem disabled>
           <EnvironmentMachineIcon kind={current.machine} className="size-4 shrink-0" />
           <span className="min-w-0 flex-1 truncate">{current.label}</span>
-          <span className="text-xs">{active ? gt`Running` : gt`Online`}</span>
+          <span className="text-xs">
+            {phase === "connected"
+              ? active
+                ? gt`Running`
+                : gt`Online`
+              : phase === "connecting" || phase === "reconnecting" || phase === undefined
+                ? gt`Connecting…`
+                : gt`Offline`}
+          </span>
           <CheckIcon aria-hidden className="size-4 shrink-0" />
         </MenuItem>
       </MenuGroup>
@@ -219,13 +236,20 @@ function HandoffMenuItems({
           <MenuGroupLabel>
             <T>Linked machines</T>
           </MenuGroupLabel>
-          {targets.error ? (
-            <MenuItem disabled>{targets.error}</MenuItem>
-          ) : targets.data === null ? (
+          {targets.isPending || (!targets.data && !targets.error) ? (
             <MenuItem disabled>
               <Spinner size="sm" />
               <T>Asking linked machines…</T>
             </MenuItem>
+          ) : targets.error ? (
+            <MenuItem disabled className="whitespace-normal break-words">
+              {gt`Could not load linked machines.`} {handoffReason(targets.error, m)}
+            </MenuItem>
+          ) : !targets.data?.options.length ? (
+            <MenuItem
+              disabled
+              className="whitespace-normal"
+            >{gt`This machine has no linked machines.`}</MenuItem>
           ) : (
             targets.data.options.map((option) => (
               <MenuItem
@@ -248,7 +272,9 @@ function HandoffMenuItems({
                       stackedThreadToast({
                         type: "error",
                         title: gt`Could not move the thread to ${{ machine: option.label }}`,
-                        ...(error instanceof Error ? { description: error.message } : {}),
+                        ...(error instanceof Error
+                          ? { description: handoffReason(error.message, m) }
+                          : {}),
                       }),
                     );
                   });
@@ -261,13 +287,19 @@ function HandoffMenuItems({
                 <span className="flex min-w-0 flex-col">
                   <span className="truncate">{option.label}</span>
                   <span className="text-xs whitespace-normal text-muted-foreground">
-                    {option.reason ??
-                      (option.projectSelectionRequired ? gt`Choose a project` : gt`Online`)}
+                    {option.reason
+                      ? handoffReason(option.reason, m)
+                      : option.projectSelectionRequired
+                        ? gt`Choose a project`
+                        : gt`Online`}
                   </span>
                 </span>
               </MenuItem>
             ))
           )}
+          <MenuItem closeOnClick={false} disabled={targets.isPending} onClick={targets.refresh}>
+            {gt`Check again`}
+          </MenuItem>
         </MenuGroup>
       ) : null}
       {onThreadHandoff ? (

@@ -147,7 +147,7 @@ type WorkContentIcon =
   | "t3-code"
   | "pull-request";
 
-function WorkLogIcon(props: {
+export function WorkLogIcon(props: {
   readonly icon: WorkContentIcon;
   readonly color: ColorValue;
   readonly colorClassName?: string;
@@ -405,7 +405,7 @@ export function ShimmeringWorkContent(props: {
   );
 }
 
-function workRowSymbolName(icon: ThreadFeedActivity["icon"]): WorkContentIcon {
+export function workRowSymbolName(icon: ThreadFeedActivity["icon"]): WorkContentIcon {
   switch (icon) {
     case "agent":
       return "robot";
@@ -930,7 +930,7 @@ function ToolCodeText({
   return <HighlightedCodeText code={code} lines={lines} />;
 }
 
-function CommandCodeText({
+export function CommandCodeText({
   command,
   theme,
 }: {
@@ -1092,11 +1092,13 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
     signInNotice.type === "system_notice" &&
     signInNotice.mcpSignIn !== undefined &&
     isAgentMcpServerOff(noticeSettings, signInNotice.mcpSignIn.server);
+  const historicalOutput = row.projectedItem.item.id.startsWith("thread-import:history:");
   const streamsOutput =
     useCommandOutputStreaming(props.environmentId) &&
+    !historicalOutput &&
     row.projectedItem.item.type === "command_execution";
   const fetchedDetail = useTurnItemDetail(
-    expanded && row.fetchesDetail && !streamsOutput
+    expanded && row.fetchesDetail && !streamsOutput && !historicalOutput
       ? { environmentId: props.environmentId, row: row.projectedItem }
       : null,
   );
@@ -1226,7 +1228,11 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
       : reasoning.text
     : null;
   const reasoningStatus =
-    !expanded || reasoning === null || !row.fetchesDetail || fetchedReasoning !== null
+    !expanded ||
+    reasoning === null ||
+    historicalOutput ||
+    !row.fetchesDetail ||
+    fetchedReasoning !== null
       ? null
       : fetchedDetail.error
         ? gt`Couldn't load output: ${{ error: fetchedDetail.error }}`
@@ -1264,7 +1270,7 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
   const fetchedOutput =
     !expanded || streamsOutput || reasoning !== null
       ? null
-      : shownItem.type === "file_search" || shownItem.type === "web_search"
+      : historicalOutput || shownItem.type === "file_search" || shownItem.type === "web_search"
         ? turnItemOutputText(shownItem)
         : fetchedItem
           ? (turnItemOutputText(fetchedItem) ??
@@ -1517,7 +1523,17 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
           ) : null}
           {viewedImagePath ? (
             <View className="pb-1.5">
-              {props.renderImage({ href: viewedImagePath, alt: null, title: null })}
+              {props.renderImage({
+                href: viewedImagePath,
+                alt: null,
+                title: null,
+                viewedItemId:
+                  shownItem.type === "dynamic_tool" &&
+                  shownItem.toolName === "view_image" &&
+                  shownItem.nativeItemRef?.driver === "codex"
+                    ? shownItem.id
+                    : undefined,
+              })}
             </View>
           ) : null}
           <FilePreviewGallery

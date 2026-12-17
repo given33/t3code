@@ -15,7 +15,7 @@ import {
   type NavigationState,
 } from "@react-navigation/native";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { AppState, StatusBar, View } from "react-native";
+import { AppState, Settings, StatusBar, View } from "react-native";
 import * as Dialog from "./components/ui/Dialog";
 import { OverlayPortalHost } from "./components/ui/OverlayPortal";
 import { createMagpieNativeTransport } from "./connection/magpieNativeTransport";
@@ -32,6 +32,7 @@ import {
   installAppearanceRuntime,
 } from "./features/settings/appearance/AppearancePreferencesProvider";
 import { MagpieEmbedProvider } from "./features/threads/MagpieEmbedContext";
+import { MagpieTaskProvider } from "./features/threads/MagpieTaskProvider";
 import { ThreadArrangementHost } from "./features/threads/ThreadArrangementSheet";
 import { I18nProvider } from "./i18n/I18nProvider";
 import { replaceMagpieRuntime, runtime } from "./lib/runtime.magpie";
@@ -41,6 +42,7 @@ import {
   rootNavigationRef,
 } from "./lib/rootNavigation";
 import { useMobileNavigationTheme } from "./lib/useMobileNavigationTheme";
+import { normalizeMobileThemeMode } from "./lib/mobileTheme";
 import { installUiRuntimeMemoryWarningGc } from "./lib/useUiRuntimeMemoryWarningGc";
 import { MagpieConnectingView, type MagpieSessionsSession } from "./MagpieSessionsRoot";
 import { ProjectChipIconRasterizer } from "./native/ProjectChipIconImages";
@@ -89,6 +91,9 @@ function makeSession(bridge: MagpieOmniBridge, host: MagpieHostInitialProps, dir
         environmentId: host.environmentId,
         bottomTabInset: host.bottomTabInset,
         permissions: { readOnly: true, actions: false, terminal: false },
+        pairedPermissions: new Map(
+          host.pairedHosts?.map((peer) => [peer.environmentId, peer.permissions]),
+        ),
         initialThreadId: host.initialThreadId ?? null,
         onNotifyFirstPaint: createMagpieEmbedConfig(bridge, host, transport).onNotifyFirstPaint,
       }
@@ -105,6 +110,7 @@ function makeSession(bridge: MagpieOmniBridge, host: MagpieHostInitialProps, dir
       const changed = transport.activateHost(next);
       if (!changed) return;
       this.embed = createMagpieEmbedConfig(bridge, next, transport);
+      if (!rootNavigationRef.isReady()) return;
       notifySessionNavigation(this, rootNavigationRef.getRootState());
       this.embed.onNotifyFirstPaint?.();
     },
@@ -165,6 +171,29 @@ export default function MagpieSessionsApp(props: {
   if (sessionDisposed) return <MagpieConnectingView />;
   return <MagpieSessionProviders host={props.host} session={session} />;
 }
+const modeKey = "magpie.appearance.mode";
+const accentKey = "magpie.appearance.accent";
+const appearanceListeners = new Set<() => void>();
+
+function subscribeAppearance(listener: () => void) {
+  const watch = Settings.watchKeys([modeKey, accentKey], listener);
+  appearanceListeners.add(listener);
+  return () => {
+    Settings.clearWatch(watch);
+    appearanceListeners.delete(listener);
+  };
+}
+
+function setAppearance(key: typeof modeKey | typeof accentKey, value: string) {
+  Settings.set({ [key]: value });
+  for (const listener of appearanceListeners) listener();
+}
+
+function readAccent() {
+  const value: unknown = Settings.get(accentKey);
+  return typeof value === "string" && /^[0-9a-f]{6}$/i.test(value) ? value : "indigo";
+}
+
 function MagpieSessionProviders(props: {
   readonly host: MagpieHostInitialProps;
   readonly session: ReturnType<typeof makeSession>;
@@ -173,15 +202,27 @@ function MagpieSessionProviders(props: {
     () => ({ ...props.session.embed, bottomTabInset: props.host.bottomTabInset }),
     [props.session.embed, props.host.bottomTabInset],
   );
+  const mode = useSyncExternalStore(subscribeAppearance, () =>
+    normalizeMobileThemeMode(Settings.get(modeKey)),
+  );
+  const accent = useSyncExternalStore(subscribeAppearance, readAccent);
   return (
     <RegistryContext.Provider value={props.session.registry}>
       <MagpieEmbedProvider value={embed}>
         <AppearancePreferencesProvider
           {...(props.host.colorScheme ? { hostColorScheme: props.host.colorScheme } : {})}
+          hostAppearance={{
+            mode,
+            accent,
+            setMode: (value) => setAppearance(modeKey, value),
+            setAccent: (value) => setAppearance(accentKey, value),
+          }}
         >
           <I18nProvider>
             <ThreadPrefetchContext value={true}>
-              <SessionsContent session={props.session} />
+              <MagpieTaskProvider embed={embed}>
+                <SessionsContent session={props.session} />
+              </MagpieTaskProvider>
             </ThreadPrefetchContext>
           </I18nProvider>
         </AppearancePreferencesProvider>
@@ -292,7 +333,7 @@ function SessionsContent({ session }: { readonly session: ReturnType<typeof make
         return () => subscription.remove();
       },
       installUiRuntimeMemoryWarningGc,
-      installAppearanceRuntime,
+      () => installAppearanceRuntime({ hostOwnsAppearance: true }),
       installPermissionUpdateNotice,
       installComposerAttachmentUploads,
       installThreadOutboxDelivery,

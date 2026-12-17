@@ -25,6 +25,7 @@ import {
   NativeWorkspaceTabActivityContext,
 } from "../../../native/v5-workspace-context";
 import { isDuoDevice } from "../../../lib/device-type";
+import { magpiePadSidebarGeometry } from "../../../lib/layout";
 import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../../native/native-glass";
 import {
   useDeviceType,
@@ -57,6 +58,8 @@ import {
 import { openSettings } from "../../settings/settings-navigation";
 
 const TAB_TITLES = WORKSPACE_TAB_LABELS;
+const MAGPIE_DOCK_CLEARANCE = 54 + 10;
+const MAGPIE_PAD_SHELF_GAP = 6;
 
 function WorkspaceRootTitle(props: {
   readonly columnWidth: number;
@@ -140,8 +143,20 @@ function WorkspaceRootContent() {
     drawer &&
     workspaceUsesColumns(state.selectedTab, settingsOpen) &&
     (searchTab !== "threads" || searchActive);
+  const padSidebar =
+    drawer && deviceType === "pad" && searchTab === "threads"
+      ? magpiePadSidebarGeometry(windowWidth, insets, embed.bottomTabInset)
+      : null;
+  const drawerBottom = padSidebar
+    ? layout.usesSplitView
+      ? padSidebar.column.paddingBottom
+      : padSidebar.drawer.bottom
+    : 0;
+  const drawerClearance = padSidebar
+    ? Math.max(MAGPIE_DOCK_CLEARANCE, keyboardHeight - drawerBottom) + MAGPIE_PAD_SHELF_GAP
+    : workspaceDockBottomClearance({ bottomInset: 0, keyboardHeight });
   const bottomClearance = drawer
-    ? workspaceDockBottomClearance({ bottomInset: 0, keyboardHeight })
+    ? drawerClearance
     : layout.variant === "medium" && !workspaceUsesColumns(state.selectedTab)
       ? workspaceDockBottomClearance({ bottomInset: insets.bottom, keyboardHeight })
       : isDuoDevice(deviceType)

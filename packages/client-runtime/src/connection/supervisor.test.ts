@@ -875,6 +875,38 @@ describe("EnvironmentSupervisor", () => {
     }),
   );
 
+  it.effect("confirms an explicit retry that joins a foreground probe on the same session", () =>
+    Effect.gen(function* () {
+      const probing = yield* Deferred.make<void>();
+      const answer = yield* Deferred.make<void>();
+      const harness = yield* makeHarness({
+        probe: () =>
+          Deferred.succeed(probing, undefined).pipe(Effect.andThen(Deferred.await(answer))),
+      });
+      const supervisor = yield* EnvironmentSupervisor.make(TARGET_ENTRY, {
+        initiallyDesired: true,
+      }).pipe(Effect.provide(harness.dependencies));
+      yield* awaitState(supervisor.state, (state) => state.phase === "connected");
+      const confirmations = yield* Queue.unbounded<RpcSession.RpcSession>();
+      yield* supervisor.confirmedRetries!.pipe(
+        Stream.runForEach((session) => Queue.offer(confirmations, session)),
+        Effect.forkScoped,
+      );
+      yield* harness.wake("application-active");
+      yield* Deferred.await(probing);
+      yield* supervisor.retryNow;
+      yield* TestClock.adjust("100 millis");
+      expect(yield* Queue.size(confirmations)).toBe(0);
+      yield* Deferred.succeed(answer, undefined);
+      yield* TestClock.adjust("1 second");
+      expect(yield* Queue.size(confirmations)).toBe(1);
+      expect(yield* Queue.take(confirmations)).toBe(
+        Option.getOrThrow(yield* SubscriptionRef.get(supervisor.session)),
+      );
+      expect(yield* Ref.get(harness.sessionCount)).toBe(1);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
   it.effect("keeps a live mobile session after a long background resume", () =>
     Effect.gen(function* () {
       const probeCount = yield* Ref.make(0);

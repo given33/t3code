@@ -5,13 +5,17 @@ import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import { use, useLayoutEffect, useSyncExternalStore, type ReactNode } from "react";
 import { useScreenOptionsWriter } from "../../native/StackHeader";
 import { useMagpieEmbed } from "./MagpieEmbedContext";
+import { threadDetailsTriggerId } from "./magpieThreadDetailsWebViewBridge";
 import { Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { Menu } from "../../components/ui/Menu";
 import { useSideChatVisibility } from "./useSideChatVisibility";
-import type { MenuAction } from "@react-native-menu/menu";
+import {
+  findAppBarMenuItem,
+  menuActionsFromAppBarItems,
+} from "../../components/ui/menuActionItems";
 import type { AppBarMenuItem } from "../../components/ui/AppBar.types";
 import { useGT, useMessages } from "gt-react-native";
 import { useAtomValue } from "@effect/atom-react";
@@ -157,19 +161,24 @@ export function ThreadHeader(props: {
   }
 
   if (embed.embeddedMode === "magpie-omni") {
-    const leafActions = new Map<string, () => void>();
-    const toMenu = (item: AppBarMenuItem): MenuAction => {
-      if ("items" in item)
-        return { id: item.id, title: item.title ?? "", subactions: item.items.map(toMenu) };
-      leafActions.set(item.id, item.onPress);
-      return {
-        id: item.id,
-        title: item.title,
-        image: item.icon,
-        attributes: { disabled: item.disabled, destructive: item.destructive },
-        state: item.selected ? "on" : "off",
-      };
-    };
+    const items: AppBarMenuItem[] = [
+      ...actions.map((action, index) => ({
+        id: `files-${index}`,
+        title: action.accessibilityLabel,
+        icon: typeof action.icon === "string" ? action.icon : action.icon.ios,
+        disabled: action.disabled,
+        onPress: action.onPress,
+      })),
+      ...menus.flatMap((menu) => menu.items),
+    ];
+    if (threadRef && linked.size > 0) {
+      items.push({
+        id: "continue-elsewhere",
+        title: gt`Continue on another machine`,
+        icon: "arrow.up.right",
+        onPress: () => navigation.navigate("ThreadHandoff", threadRef),
+      });
+    }
     return (
       <MagpieThreadHeader
         title={props.title}
@@ -178,6 +187,11 @@ export function ThreadHeader(props: {
       >
         {!embed.environmentId || props.gitControls.environmentId === embed.environmentId ? (
           <Pressable
+            id={
+              threadRef
+                ? threadDetailsTriggerId(threadRef.environmentId, threadRef.threadId)
+                : undefined
+            }
             accessibilityLabel={gt`Toggle thread details`}
             accessibilityRole="button"
             accessibilityState={{ expanded: props.detailsVisible }}
@@ -220,29 +234,11 @@ export function ThreadHeader(props: {
         </Pressable>
         <Menu
           accessibilityLabel={gt`More actions`}
-          actions={[
-            ...actions.map((action, index) =>
-              toMenu({
-                id: `files-${index}`,
-                title: action.accessibilityLabel,
-                icon: typeof action.icon === "string" ? action.icon : action.icon.ios,
-                disabled: action.disabled,
-                onPress: action.onPress,
-              }),
-            ),
-            ...menus.flatMap((menu) => menu.items.map(toMenu)),
-            ...(threadRef && linked.size > 0
-              ? [
-                  toMenu({
-                    id: "continue-elsewhere",
-                    title: gt`Continue on another machine`,
-                    icon: "arrow.up.right",
-                    onPress: () => navigation.navigate("ThreadHandoff", threadRef),
-                  }),
-                ]
-              : []),
-          ]}
-          onPressAction={({ nativeEvent }) => leafActions.get(nativeEvent.event)?.()}
+          actions={menuActionsFromAppBarItems(items)}
+          onPressAction={({ nativeEvent }) => {
+            const action = findAppBarMenuItem(items, nativeEvent.event);
+            if (action && !action.disabled) action.onPress();
+          }}
         >
           <View style={{ width: 32, height: 32, alignItems: "center", justifyContent: "center" }}>
             <SymbolView name="ellipsis" size={18} tintColorClassName="accent-foreground" />

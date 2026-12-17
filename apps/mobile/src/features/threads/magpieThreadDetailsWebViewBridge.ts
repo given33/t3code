@@ -3,6 +3,9 @@ import { requireMagpieSessionTransport } from "../../connection/magpieSession";
 export const threadDetailsPath = (environmentId: string, threadId: string) =>
   `/${encodeURIComponent(environmentId)}/${encodeURIComponent(threadId)}`;
 
+export const threadDetailsTriggerId = (environmentId: string, threadId: string) =>
+  `magpie-details${threadDetailsPath(environmentId, threadId)}`;
+
 export async function prepareThreadDetailsSurface(environmentId: string, threadId: string) {
   const { getMagpieOmniBridge } = await import("../../native/magpieBridge");
   const bridge = getMagpieOmniBridge();
@@ -14,7 +17,16 @@ export async function prepareThreadDetailsSurface(environmentId: string, threadI
     generation: state.generation,
     routePath: threadDetailsPath(environmentId, threadId),
   });
-  if (transport.getHostState() !== state || !transport.isActive()) throw new Error("Host changed");
+  const current = transport.getHostState();
+  if (
+    !transport.isActive() ||
+    current.hostId !== state.hostId ||
+    current.generation !== state.generation ||
+    current.environmentId !== state.environmentId ||
+    current.httpBaseUrl !== state.httpBaseUrl ||
+    current.wsUrl !== state.wsUrl
+  )
+    throw new Error("Host changed");
   const url = new URL(result.url);
   if (
     url.protocol !== "http:" ||
@@ -76,15 +88,32 @@ export function detailsCoordinatorScript(routePath: string) {
       html.magpie-booting body{opacity:0!important;pointer-events:none!important}
       html.magpie-thread-route:not(.magpie-feature),html.magpie-thread-route:not(.magpie-feature) body{background:transparent!important}
       html.magpie-thread-route:not(.magpie-feature) body{visibility:hidden!important;pointer-events:none!important}
+      html.magpie-details,html.magpie-details body{overflow:hidden!important;overscroll-behavior:none!important;touch-action:pan-y!important}
+      html.magpie-details body{isolation:isolate!important}
       html.magpie-feature,html.magpie-feature body{background:var(--background)!important}
+      html.magpie-panel [data-side-chat-pane] [data-chat-composer-mobile-collapsed="true"]:has([data-chat-composer-resting-controls]):not(:has([data-chat-composer-footer])){
+        position:relative;
+        & > :has(> [data-chat-composer-transition-prompt]){min-height:48px}
+        & [data-chat-composer-transition-actions]{position:absolute;right:8px;bottom:8px}
+        & :has(> [data-chat-composer-resting-controls]){left:8px;right:48px;bottom:8px;height:32px;display:flex;align-items:center}
+      }
+      html.magpie-panel [data-side-chat-pane] [data-chat-provider-model-picker]{min-width:0;flex-shrink:1}
+      html.magpie-panel [data-side-chat-pane] [data-chat-provider-model-picker-label]{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      html.magpie-pad.magpie-panel:not(.magpie-resized) [data-preview-panel-mode="inline"][data-preview-panel-maximized="false"]:not([data-workspace-unavailable="true"]):has([data-side-chat-pane]){--resizable-width:var(--magpie-panel-width,clamp(320px,30vw,420px))!important}
+      html.magpie-pad.magpie-panel [data-testid="timeline-minimap"]{left:auto!important;right:0!important;width:44px!important}
+      html.magpie-pad.magpie-panel [data-testid="timeline-minimap"]>div>div{left:auto!important;right:0!important;width:44px!important;touch-action:none}
+      html.magpie-pad.magpie-panel [data-minimap-strip]{left:auto!important;right:12px!important;transform-origin:right center!important;width:24px!important}
+      html.magpie-pad.magpie-panel [data-minimap-strip]:is(.scale-x-100,[class*="0.667"],[class*="0.417"]){width:48px!important}
+      html.magpie-pad.magpie-panel [data-minimap-strip]~span:not([data-minimap-strip]){left:auto!important;right:64px!important;max-width:min(320px,calc(100vw - 80px))}
+      html.magpie-pad.magpie-panel [data-testid="timeline-minimap"]>div>div>span{left:50%!important}
       html.magpie-thread-route [data-thread-details-card],html.magpie-thread-route [data-thread-details-card] *{visibility:visible!important;pointer-events:auto!important}
-      html.magpie-thread-route [data-thread-details-card]{position:fixed!important;top:6px!important;right:12px!important;left:auto!important;bottom:auto!important;width:min(calc(var(--thread-details-panel-width,17.5rem) + 1rem),calc(100vw - 24px))!important;max-height:calc(100dvh - 16px)!important;z-index:40!important}
+      html.magpie-thread-route [data-thread-details-card]{position:fixed!important;top:6px!important;right:12px!important;left:auto!important;bottom:auto!important;translate:var(--magpie-details-shift,none)!important;box-sizing:border-box!important;min-width:0!important;width:min(296px,var(--magpie-details-limit,calc(100vw - 24px)))!important;max-height:calc(100dvh - 16px)!important;z-index:40!important}
       html.magpie-thread-route [data-thread-details-card]{background:#ffffff!important;opacity:1!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;border:1px solid rgba(0,0,0,.1)!important;box-shadow:0 8px 30px rgba(0,0,0,.14)!important}
       html.dark.magpie-thread-route [data-thread-details-card]{background:#18181b!important;border-color:rgba(255,255,255,.16)!important}
       html.magpie-thread-route [data-thread-details-card] [data-slot="scroll-area-viewport"]{-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
-      html.magpie-thread-route .magpie-details-ancestor{overflow:visible!important;contain:none!important;transform:none!important;translate:none!important;scale:none!important;filter:none!important;perspective:none!important;clip-path:none!important;isolation:auto!important;will-change:auto!important;pointer-events:none!important}
+      html.magpie-thread-route .magpie-details-ancestor{overflow:visible!important;contain:none!important;transform:none!important;translate:none!important;scale:none!important;filter:none!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;perspective:none!important;clip-path:none!important;isolation:auto!important;will-change:auto!important;pointer-events:none!important}
       [data-magpie-details-dismiss]{display:none}
-      html.magpie-details [data-magpie-details-dismiss]{display:block!important;position:fixed!important;inset:0!important;background:transparent!important;visibility:visible!important;pointer-events:auto!important;z-index:39!important}
+      html.magpie-details [data-magpie-details-dismiss]{display:block!important;position:fixed!important;inset:0!important;background:transparent!important;visibility:visible!important;pointer-events:auto!important;z-index:-1!important}
       html.magpie-thread-route :is([data-slot="sheet-backdrop"],[data-slot="sheet-viewport"],[data-slot="sheet-popup"],[data-right-panel-sheet]){visibility:visible!important;pointer-events:auto!important;z-index:60!important}
       html.magpie-thread-route :is([data-slot="sheet-backdrop"],[data-slot="sheet-viewport"],[data-slot="sheet-popup"],[data-right-panel-sheet]) *{visibility:visible!important;pointer-events:auto!important}
       html.magpie-thread-route :is([data-slot="sheet-backdrop"],[data-slot="sheet-viewport"],[data-slot="sheet-popup"],[data-right-panel-sheet]){position:fixed!important;inset:0!important;width:100%!important;max-width:none!important;height:100%!important;max-height:none!important;border-radius:0!important}
@@ -99,6 +128,28 @@ export function detailsCoordinatorScript(routePath: string) {
     \`;root.appendChild(style);
     const dismissLayer=document.createElement("div");dismissLayer.setAttribute("data-magpie-details-dismiss","");dismissLayer.setAttribute("aria-hidden","true");
     const mountDismissLayer=()=>{if(document.body&&!dismissLayer.isConnected)document.body.appendChild(dismissLayer);};
+    let placement={},observedCard=null,shift=0;
+    const positionCard=card=>{
+      const viewport=window.visualViewport;
+      const pageWidth=root.clientWidth||window.innerWidth;
+      const start=Math.max(0,viewport?.offsetLeft||0);
+      const width=Math.min(pageWidth-start,viewport?.width||pageWidth);
+      if(width<=0)return;
+      const scale=placement.width?width/placement.width:1;
+      const left=start+12+(placement.left||0)*scale;
+      const right=start+width-12-(placement.right||0)*scale;
+      const limit=Math.max(0,right-left)+"px";
+      if(root.style.getPropertyValue("--magpie-details-limit")!==limit)root.style.setProperty("--magpie-details-limit",limit);
+      const rect=card.getBoundingClientRect();
+      if(!rect.width)return;
+      const center=placement.anchor==null?right:start+placement.anchor*scale;
+      const target=Math.max(left,Math.min(center-rect.width/2,right-rect.width));
+      const delta=target-rect.left;
+      if(Math.abs(delta)>0.25){
+        shift+=delta;
+        root.style.setProperty("--magpie-details-shift",shift+"px");
+      }
+    };
     const sheetsSelector='[data-slot="sheet-popup"],[data-right-panel-sheet]';
     const dialogsSelector='[data-slot="dialog-popup"],[role="dialog"],[role="alertdialog"]';
     const floatingSelector='[data-slot="popover-popup"],[data-slot="menu-popup"],[role="menu"],[role="listbox"]';
@@ -110,48 +161,18 @@ export function detailsCoordinatorScript(routePath: string) {
     };
     const resetRetries=()=>{window.clearTimeout(retryTimer);retryTimer=0;attempts=0;};
     const pathParts=path=>{try{return path.split("/").slice(1).map(decodeURIComponent);}catch{return [];}};
-    const routeChild=path=>{
-      const [environmentId,parent]=pathParts(route),parts=pathParts(path);
-      return parts.length===2&&parts[0]===environmentId&&parts[1]!==parent?parts[1]:null;
-    };
     const isHandoff=path=>{
       const [source]=pathParts(route),parts=pathParts(path);
       if(!source||!parts.every(part=>part.trim()&&!part.includes("/")&&!part.includes("\\\\")))return false;
       if(parts.length===4)return parts[0]==="linked"&&parts[1]===source&&parts[2]!==source;
       return parts.length===2&&parts[0]!==source&&!["settings","projects","draft","threads","linked"].includes(parts[0]);
     };
-    let handedOff=false,childIds=new Set();
-    const openChild=threadId=>{
-      const [environmentId,parent]=pathParts(route);
-      if(!threadId||threadId===parent||!environmentId||!window.ReactNativeWebView||handedOff)return false;
-      handedOff=true;last="";
-      window.ReactNativeWebView.postMessage(JSON.stringify({type:"openSubagent",environmentId,threadId,route}));
-      return true;
-    };
-    const panelChild=sheet=>{
-      const pane=sheet.querySelector("[data-side-chat-pane]");
-      if(pane&&visible(pane))return pane.getAttribute("data-side-chat-pane");
-      if(!sheet.matches("[data-right-panel-sheet]")&&!sheet.querySelector("[data-right-panel-surface-content]"))return null;
-      try{
-        const panel=JSON.parse(localStorage.getItem("t3code:right-panel-state:v2"))?.state?.byThreadKey?.[pathParts(route).join(":")];
-        return panel?.isOpen!==false&&panel?.activeSurfaceId?.startsWith("thread:")?panel.activeSurfaceId.slice(7):null;
-      }catch{return null;}
-    };
-    const click=event=>{
-      if(disposed||paused||!shown||!matchesRoute()||event.target.closest?.("[data-subagent-action]"))return;
-      const button=event.target.closest?.("[data-subagent-panel-row] > button:not(:disabled)");
-      const rowId=button?.parentElement?.getAttribute("data-subagent-panel-row");
-      if(childIds.has(rowId)&&openChild(rowId)){event.preventDefault();event.stopImmediatePropagation();return;}
-      const link=event.target.closest?.("[data-thread-details-card] a[href],[data-subagent-panel-row] a[href]");
-      if(!link)return;
-      const href=link.getAttribute("href");
-      let child=null;
-      try{
-        const url=new URL(href,location.href);
-        if(url.origin===location.origin)child=routeChild(url.pathname);
-        else if(href.startsWith("thread:"))child=decodeURIComponent(href.slice(7));
-      }catch{return;}
-      if(openChild(child)){event.preventDefault();event.stopImmediatePropagation();}
+    let handedOff=false,webPanel=false;
+    const workspaceSelector='[data-preview-panel-mode="inline"],[data-preview-panel-mode="sheet"],[data-right-panel-sheet]';
+    const panelOpen=panel=>{
+      if(panel.closest('[hidden],[data-closed],[data-ending-style],[data-state="closed"],[data-workspace-unavailable="true"]')||!panel.getClientRects().length)return false;
+      const key=panel.getAttribute("data-workspace-focus-key");
+      return webPanel||key?.startsWith("panel:"+pathParts(route)[0]+":thread:")||!!panel.querySelector("[data-side-chat-pane]");
     };
     function update(){
       frame=0;
@@ -165,26 +186,27 @@ export function detailsCoordinatorScript(routePath: string) {
         }
         return;
       }
-      if(shown&&!onRoute&&openChild(routeChild(location.pathname))){
-        history.replaceState(null,"",route);window.dispatchEvent(new PopStateEvent("popstate"));return;
-      }
-      setClass("magpie-thread-route",onRoute);
+      webPanel=shown&&onRoute&&Array.from(document.querySelectorAll(workspaceSelector)).some(panelOpen);
+      setClass("magpie-panel",webPanel);
+      if(!webPanel)setClass("magpie-resized",false);
+      setClass("magpie-thread-route",onRoute&&!webPanel);
       const focusKey="details:"+route.slice(1).split("/").map(decodeURIComponent).join(":");
-      const candidate=document.querySelector("[data-thread-details-card]");
-      const cardKey=candidate?.closest('[data-workspace-focus-key^="details:"]')?.getAttribute("data-workspace-focus-key");
-      const card=onRoute&&candidate&&(!cardKey||cardKey===focusKey)&&visible(candidate)?candidate:null;
+      const candidate=Array.from(document.querySelectorAll("[data-thread-details-card]")).find(element=>{
+        const key=element.closest('[data-workspace-focus-key^="details:"]')?.getAttribute("data-workspace-focus-key");
+        return (!key||key===focusKey)&&visible(element);
+      });
+      const card=onRoute&&!webPanel&&candidate?candidate:null;
       for(const e of document.querySelectorAll(".magpie-details-ancestor"))if(!card||!e.contains(card))e.classList.remove("magpie-details-ancestor");
       if(card)for(let e=card.parentElement;e&&e!==document.body;e=e.parentElement)if(!e.classList.contains("magpie-details-ancestor"))e.classList.add("magpie-details-ancestor");
-      const sheets=[...document.querySelectorAll(sheetsSelector)].filter(visible);
-      if(shown&&onRoute)for(const sheet of sheets){
-        if(!openChild(panelChild(sheet)))continue;
-        sheet.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",code:"Escape",bubbles:true}));
-        if(visible(sheet))sheet.querySelector('[data-slot="sheet-close"]')?.click();
-        return;
+      if(observedCard!==card){
+        resize?.disconnect();observedCard=card;
+        if(card)resize?.observe(card);
       }
+      if(card)positionCard(card);
+      const sheets=[...document.querySelectorAll(sheetsSelector)].filter(visible);
       const dialogs=[...document.querySelectorAll(dialogsSelector)].filter(e=>visible(e)&&!e.contains(card)&&!e.closest(sheetsSelector+","+floatingSelector));
       if(card)shown=true;
-      const mode=!shown?"details":sheets.length?"sheet":!onRoute?"feature":dialogs.length?"dialog":"details";
+      const mode=!shown?"details":webPanel?"panel":sheets.length?"sheet":!onRoute?"feature":dialogs.length?"dialog":"details";
       const ready=mode!=="details"||!!card;
       setClass("magpie-dialog",mode==="dialog");
       setClass("magpie-details",mode==="details"&&!!card);
@@ -204,22 +226,27 @@ export function detailsCoordinatorScript(routePath: string) {
       if(state!==last){last=state;window.ReactNativeWebView?.postMessage(state);}
     }
     const schedule=()=>{if(!disposed&&!paused&&!frame)frame=requestAnimationFrame(update);};
-    window.__MAGPIE_WEB_DETAILS__={setRoute(nextRoute){
+    const resize=window.ResizeObserver?new window.ResizeObserver(schedule):null;
+    window.__MAGPIE_WEB_DETAILS__={setPlacement(next){
+      setClass("magpie-pad",!!next.pad);
+      if(next.panelWidth)root.style.setProperty("--magpie-panel-width",next.panelWidth+"px");
+      else root.style.removeProperty("--magpie-panel-width");
+      placement=next;schedule();
+    },setRoute(nextRoute){
       if(typeof nextRoute!=="string"||!nextRoute.startsWith("/")||nextRoute.startsWith("//"))return;
       if(nextRoute===route&&matchesRoute())return;
       tap=null;this.backToDetails();route=nextRoute;last="";shown=false;handedOff=false;resetRetries();setClass("magpie-booting",true);
       history.replaceState(null,"",route);window.dispatchEvent(new PopStateEvent("popstate"));schedule();
     },pause(){
       if(disposed||paused)return;
-      tap=null;paused=true;observer.disconnect();resetRetries();window.cancelAnimationFrame(frame);frame=0;
+      tap=null;paused=true;observer.disconnect();resize?.disconnect();observedCard=null;resetRetries();window.cancelAnimationFrame(frame);frame=0;
       if(shown&&!isHandoff(location.pathname))this.backToDetails();
     },resume(nextRoute){
       if(disposed)return;
       if(paused){paused=false;last="";observe();}
       this.setRoute(nextRoute);schedule();
-    },refreshVisible(nextRoute,children=[]){
+    },refreshVisible(nextRoute){
       if(disposed)return;
-      childIds=new Set(children);
       handedOff=false;
       this.resume(nextRoute);
       window.dispatchEvent(new Event("focus"));
@@ -234,36 +261,51 @@ export function detailsCoordinatorScript(routePath: string) {
       if(!matchesRoute()){history.replaceState(null,"",route);window.dispatchEvent(new PopStateEvent("popstate"));}
       schedule();
     }};
-    let tap=null;
+    let tap=null,scrub=null;
+    const minimapMouse=(type,e)=>scrub.button.dispatchEvent(new MouseEvent(type,{bubbles:true,clientX:e.clientX,clientY:e.clientY}));
     const outside=e=>{
       if(disposed||paused||openingCard||!matchesRoute()||!root.classList.contains("magpie-details"))return false;
-      const card=document.querySelector("[data-thread-details-card]");
+      const card=observedCard;
       if(e.target!==dismissLayer||!card||!visible(card))return false;
       if([...document.querySelectorAll(panelsSelector+','+floatingSelector)].some(panel=>visible(panel)&&!panel.contains(card)))return false;
       e.preventDefault();e.stopImmediatePropagation();return true;
     };
     const pointerdown=e=>{
       tap=null;
+      if(webPanel&&placement.pad&&e.isPrimary!==false){
+        if(e.target.closest?.('[data-preview-panel-mode="inline"]>[role="separator"]'))setClass("magpie-resized",true);
+        const button=e.target.closest?.('[data-testid="timeline-minimap"] button:has([data-minimap-strip])');
+        if(button&&e.pointerType==="touch"){
+          scrub={button,id:e.pointerId};button.setPointerCapture(e.pointerId);minimapMouse("mousemove",e);
+        }
+      }
       if(e.isPrimary!==false&&e.button===0&&outside(e))tap={id:e.pointerId,x:e.clientX,y:e.clientY};
     };
     const moved=e=>Math.hypot(e.clientX-tap.x,e.clientY-tap.y)>=8;
-    const pointermove=e=>{if(tap&&(tap.id!==e.pointerId||moved(e)))tap=null;};
-    const pointercancel=()=>{tap=null;};
+    const pointermove=e=>{
+      if(tap&&(tap.id!==e.pointerId||moved(e)))tap=null;
+      if(scrub&&scrub.id===e.pointerId)minimapMouse("mousemove",e);
+    };
+    const pointercancel=e=>{tap=null;if(scrub)minimapMouse("mouseout",e);scrub=null;};
     const pointerup=e=>{
+      if(scrub&&scrub.id===e.pointerId){minimapMouse("mouseout",e);scrub=null;}
       const dismiss=tap&&tap.id===e.pointerId&&!moved(e)&&outside(e);
       tap=null;
       if(dismiss)window.ReactNativeWebView?.postMessage(JSON.stringify({type:"dismiss",route}));
     };
     dismissLayer.addEventListener("click",outside);
-    const handlers={pointerdown,pointermove,pointerup,pointercancel,click};
+    const handlers={pointerdown,pointermove,pointerup,pointercancel};
     for(const [name,handler] of Object.entries(handlers))document.addEventListener(name,handler,true);
     window.addEventListener("popstate",schedule);
+    window.addEventListener("resize",schedule);
+    window.visualViewport?.addEventListener("resize",schedule);
+    window.visualViewport?.addEventListener("scroll",schedule);
     window.navigation?.addEventListener("currententrychange",schedule);
-    const watched=panelsSelector+',[data-thread-details-card],[data-thread-panel-toggle],[data-side-chat-pane],[data-right-panel-surface-content]';
+    const watched=panelsSelector+','+workspaceSelector+',[data-thread-details-card],[data-thread-panel-toggle],[data-side-chat-pane]';
     const affectsPanel=node=>node.nodeType===1&&(node.matches(watched)||node.querySelector(watched));
     const observer=new MutationObserver(records=>{
       if(frame||paused)return;
-      if(matchesRoute()!==root.classList.contains("magpie-thread-route")){schedule();return;}
+      if(matchesRoute()!==(webPanel||root.classList.contains("magpie-thread-route"))){schedule();return;}
       for(const record of records){
         if(record.target===root)continue;
         if(record.type==="childList"?Array.from(record.addedNodes).some(affectsPanel)||Array.from(record.removedNodes).some(affectsPanel):affectsPanel(record.target)||record.target.closest("[data-thread-panel-toggle]")){
@@ -271,14 +313,22 @@ export function detailsCoordinatorScript(routePath: string) {
         }
       }
     });
-    const observe=()=>observer.observe(root,{subtree:true,childList:true,attributes:true,attributeFilter:["data-workspace-focus-key","data-state","data-open","data-closed","data-ending-style","aria-expanded","aria-hidden","hidden","style","class","disabled"]});
+    const observe=()=>observer.observe(root,{subtree:true,childList:true,attributes:true,attributeFilter:["data-workspace-focus-key","data-workspace-unavailable","data-preview-panel-mode","data-state","data-open","data-closed","data-ending-style","aria-expanded","aria-hidden","hidden","style","class","disabled"]});
     observe();
-    window.__MAGPIE_WEB_DETAILS__.dispose=()=>{disposed=true;observer.disconnect();resetRetries();window.cancelAnimationFrame(frame);window.removeEventListener("popstate",schedule);window.navigation?.removeEventListener("currententrychange",schedule);for(const e of document.querySelectorAll(".magpie-details-ancestor"))e.classList.remove("magpie-details-ancestor");root.classList.remove("magpie-booting","magpie-thread-route","magpie-details","magpie-dialog","magpie-feature");for(const [name,handler] of Object.entries(handlers))document.removeEventListener(name,handler,true);dismissLayer.remove();style.remove();};
+    window.__MAGPIE_WEB_DETAILS__.dispose=()=>{
+      root.classList.remove("magpie-pad","magpie-panel","magpie-resized");root.style.removeProperty("--magpie-panel-width");
+      disposed=true;observer.disconnect();resize?.disconnect();resetRetries();window.cancelAnimationFrame(frame);
+      window.removeEventListener("resize",schedule);
+      window.visualViewport?.removeEventListener("resize",schedule);
+      window.visualViewport?.removeEventListener("scroll",schedule);
+      root.style.removeProperty("--magpie-details-limit");root.style.removeProperty("--magpie-details-shift");
+      window.removeEventListener("popstate",schedule);window.navigation?.removeEventListener("currententrychange",schedule);for(const e of document.querySelectorAll(".magpie-details-ancestor"))e.classList.remove("magpie-details-ancestor");root.classList.remove("magpie-booting","magpie-thread-route","magpie-details","magpie-dialog","magpie-feature");for(const [name,handler] of Object.entries(handlers))document.removeEventListener(name,handler,true);dismissLayer.remove();style.remove();
+    };
     schedule();
   })();true;`;
 }
 
-export type DetailsViewMode = "details" | "dialog" | "sheet" | "feature";
+export type DetailsViewMode = "details" | "dialog" | "sheet" | "panel" | "feature";
 
 export function parseDetailsViewState(
   data: string,
@@ -286,7 +336,6 @@ export function parseDetailsViewState(
   | { mode: DetailsViewMode; ready: boolean; route?: string }
   | { type: "dismiss"; route?: string }
   | { type: "handoff"; route: string }
-  | { type: "openSubagent"; environmentId: string; threadId: string; route?: string }
   | null {
   let state: unknown;
   try {
@@ -313,26 +362,6 @@ export function parseDetailsViewState(
     return { type: "handoff", route: route.route };
   }
   if (
-    typeof state === "object" &&
-    state !== null &&
-    "type" in state &&
-    state.type === "openSubagent" &&
-    "environmentId" in state &&
-    typeof state.environmentId === "string" &&
-    state.environmentId.trim() &&
-    "threadId" in state &&
-    typeof state.threadId === "string" &&
-    state.threadId.trim() &&
-    !/[\x00-\x1f/\\]/.test(state.threadId)
-  ) {
-    return {
-      type: "openSubagent",
-      environmentId: state.environmentId,
-      threadId: state.threadId,
-      ...route,
-    };
-  }
-  if (
     typeof state !== "object" ||
     state === null ||
     !("type" in state) ||
@@ -341,6 +370,7 @@ export function parseDetailsViewState(
     (state.mode !== "details" &&
       state.mode !== "dialog" &&
       state.mode !== "sheet" &&
+      state.mode !== "panel" &&
       state.mode !== "feature")
   )
     return null;
