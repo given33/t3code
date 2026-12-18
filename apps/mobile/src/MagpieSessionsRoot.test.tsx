@@ -441,7 +441,16 @@ it("adapts dictation code to error, forwards calls and detaches the native subsc
     listener = vi.fn();
   const remove = adapter.subscribe(listener);
   await adapter.start({ requestId: "voice", locale: "zh-CN" });
-  expect(h.bridge.dictationStart).toHaveBeenCalledWith({ requestId: "voice", locale: "zh-CN" });
+  const owner = {
+    hostId: host.hostId,
+    environmentId: host.environmentId,
+    generation: host.generation,
+  };
+  expect(h.bridge.dictationStart).toHaveBeenCalledWith({
+    ...owner,
+    requestId: "voice",
+    locale: "zh-CN",
+  });
   h.emit("dictationEvent", {
     hostId: host.hostId,
     generation: 1,
@@ -465,8 +474,8 @@ it("adapts dictation code to error, forwards calls and detaches the native subsc
     text: "ignored",
   });
   expect(listener).toHaveBeenCalledOnce();
-  expect(h.bridge.dictationStop).toHaveBeenCalledWith("voice2");
-  expect(h.bridge.dictationCancel).toHaveBeenCalledWith("voice2");
+  expect(h.bridge.dictationStop).toHaveBeenCalledWith({ ...owner, requestId: "voice2" });
+  expect(h.bridge.dictationCancel).toHaveBeenCalledWith({ ...owner, requestId: "voice2" });
   transport.dispose();
 });
 it("notifies first paint once per generation and validates route ownership", () => {

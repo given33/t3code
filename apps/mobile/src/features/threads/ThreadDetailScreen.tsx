@@ -1258,11 +1258,24 @@ function ThreadDetailBody(
     );
   };
   const screenAreaHeight = screenHeight ?? windowHeight;
-  const draftViewportHeight = screenAreaHeight - navigationHeaderHeight - liveKeyboardHeight;
+  const draftViewportHeight =
+    screenAreaHeight -
+    navigationHeaderHeight -
+    controlInsets.bottom -
+    (keyboardStickyEnabled ? liveKeyboardHeight : 0);
   // The question card reads the keyboard frame on the UI thread, in the same frame the sticky
   // view translates, so it gets the full height while the keyboard is closed and never crosses
   // the header while the keyboard moves.
-  const { height: keyboardTranslation } = useReanimatedKeyboardAnimation();
+  const { height: keyboardTranslation, progress: keyboardProgress } =
+    useReanimatedKeyboardAnimation();
+  const isDraft = props.draftMode !== undefined;
+  const draftViewportStyle = useAnimatedStyle(() => {
+    if (!isDraft) return {};
+    const lift = keyboardStickyEnabled
+      ? Math.max(0, -keyboardTranslation.value - keyboardProgress.value * composerKeyboardOffset)
+      : 0;
+    return { bottom: contentInsetEndAdjustment.value + lift };
+  });
   const pendingUserInputMaxHeight = useDerivedValue(() =>
     derivePendingUserInputMaxHeight({
       windowHeight: screenAreaHeight,
@@ -1831,11 +1844,17 @@ function ThreadDetailBody(
       <ThreadViewEffects threadRef={props.selectedThreadDetailRef} />
       {!usesNativeWorkspaceColumns ? <NativeLayoutObserver onChange={setScreenMetrics} /> : null}
       {props.draftMode ? (
-        props.draftMode.content(
-          navigationHeaderHeight,
-          liveKeyboardHeight + estimatedOverlayHeight + 24,
-          draftViewportHeight,
-        )
+        <Animated.View
+          className="absolute inset-x-0 top-0"
+          style={draftViewportStyle}
+          pointerEvents="box-none"
+        >
+          {props.draftMode.content(
+            navigationHeaderHeight,
+            controlInsets.bottom,
+            draftViewportHeight,
+          )}
+        </Animated.View>
       ) : showContent ? (
         <ConversationLayer
           embedded={nativeComposerLift}

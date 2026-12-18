@@ -249,6 +249,9 @@ it("keeps cached Magpie threads or waits for their host without masking unrelate
   const embed = { embeddedMode: "magpie-omni", environmentId: "host" } as const;
   expect(pendingHostThreadRoute(embed, "host", false, true)).toBe("keep");
   expect(pendingHostThreadRoute(embed, "host", false, false)).toBe("wait");
+  expect(pendingHostThreadRoute(embed, "host", false, false, true)).toBe("unreachable");
+  expect(pendingHostThreadRoute(embed, "host", false, true, true)).toBe("keep");
+  expect(pendingHostThreadRoute(embed, "host", true, false, true)).toBeNull();
   expect(pendingHostThreadRoute(embed, "other", false, false)).toBeNull();
   expect(pendingHostThreadRoute(embed, "host", true, true)).toBeNull();
   expect(

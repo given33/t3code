@@ -17,15 +17,21 @@ import {
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AppState, Settings, StatusBar, View } from "react-native";
 import * as Dialog from "./components/ui/Dialog";
+import { AppActivityIndicator } from "./components/ui/AppActivityIndicator";
 import { OverlayPortalHost } from "./components/ui/OverlayPortal";
 import { createMagpieNativeTransport } from "./connection/magpieNativeTransport";
 import { environmentCatalog } from "./connection/catalog";
 import { attachMagpieSessionTransport } from "./connection/magpieSession";
 import { createMagpieEmbedConfig } from "./connection/magpieEmbedConfig";
 import { installPermissionUpdateNotice } from "./features/connection/permissionUpdateNotice";
+import { resolveMagpieLaunch } from "./features/home/MagpieEnvironmentFocus";
+import { workspaceConnections, workspaceStateAtom } from "./state/workspace";
 import {
+  currentWorkspaceSelections,
   hydrateWorkspaceSelections,
-  recordWorkspaceSelections,
+  markWorkspaceThreadReopened,
+  recordMagpieWorkspaceSelections,
+  workspaceSelectionCheck,
 } from "./features/layout/workspace/workspace-selection-store";
 import {
   AppearancePreferencesProvider,
@@ -81,23 +87,11 @@ function makeSession(bridge: MagpieOmniBridge, host: MagpieHostInitialProps, dir
   );
   const detach = attachMagpieSessionTransport(transport);
   const registry = replaceComposerDraftsRegistry(replaceMagpieAtomRegistry);
-  ensureComposerDraftsLoaded();
-  void hydrateWorkspaceSelections();
   void replaceMagpieRuntime();
   const managedRuntime = runtime;
-  const embed: ReturnType<typeof createMagpieEmbedConfig> = directOnly
-    ? {
-        embeddedMode: host.embeddedMode,
-        environmentId: host.environmentId,
-        bottomTabInset: host.bottomTabInset,
-        permissions: { readOnly: true, actions: false, terminal: false },
-        pairedPermissions: new Map(
-          host.pairedHosts?.map((peer) => [peer.environmentId, peer.permissions]),
-        ),
-        initialThreadId: host.initialThreadId ?? null,
-        onNotifyFirstPaint: createMagpieEmbedConfig(bridge, host, transport).onNotifyFirstPaint,
-      }
-    : createMagpieEmbedConfig(bridge, host, transport);
+  ensureComposerDraftsLoaded();
+  const selectionsReady = hydrateWorkspaceSelections();
+  const embed = createMagpieEmbedConfig(bridge, host, transport);
   const cleanups = new Set<() => void>();
   const disposedListeners = new Set<() => void>();
   let disposed = false;
@@ -105,14 +99,22 @@ function makeSession(bridge: MagpieOmniBridge, host: MagpieHostInitialProps, dir
     transport,
     registry,
     embed,
+    selectionsReady,
+    paintedGeneration: 0,
+    reportFirstPaint() {
+      const { generation } = transport.getHostState();
+      if (disposed || this.paintedGeneration === generation) return;
+      this.paintedGeneration = generation;
+      this.embed.onNotifyFirstPaint?.();
+    },
     activateHost(next: MagpieHostInitialProps) {
       if (disposed) return;
       const changed = transport.activateHost(next);
       if (!changed) return;
       this.embed = createMagpieEmbedConfig(bridge, next, transport);
-      if (!rootNavigationRef.isReady()) return;
+      if (!this.paintedGeneration || !rootNavigationRef.isReady()) return;
       notifySessionNavigation(this, rootNavigationRef.getRootState());
-      this.embed.onNotifyFirstPaint?.();
+      this.reportFirstPaint();
     },
     isDisposed: () => disposed,
     subscribeDisposed(listener: () => void) {
@@ -231,14 +233,17 @@ function MagpieSessionProviders(props: {
   );
 }
 function buildInitialMagpieState(
-  embed: ReturnType<typeof createMagpieEmbedConfig>,
-): InitialState | undefined {
-  const { environmentId, initialThreadId } = embed;
-  if (!environmentId || !initialThreadId) return undefined;
-  startOpeningEnvironmentThread(environmentId as EnvironmentId, initialThreadId as ThreadId);
-  return getStateFromPath(
-    `/threads/${encodeURIComponent(environmentId)}/${encodeURIComponent(initialThreadId)}`,
-    pathConfig,
+  target: { environmentId: EnvironmentId; threadId: ThreadId } | null,
+) {
+  markWorkspaceThreadReopened(target ?? undefined);
+  if (!target) return null;
+  const { environmentId, threadId } = target;
+  startOpeningEnvironmentThread(environmentId, threadId);
+  return (
+    getStateFromPath(
+      `/threads/${encodeURIComponent(environmentId)}/${encodeURIComponent(threadId)}`,
+      pathConfig,
+    ) ?? null
   );
 }
 const liveEnvironments = Atom.make((get) =>
@@ -320,10 +325,21 @@ function installSessionPrefetch({ registry }: ReturnType<typeof makeSession>) {
 
 function SessionsContent({ session }: { readonly session: ReturnType<typeof makeSession> }) {
   const theme = useMobileNavigationTheme();
-  const [initialState] = useState(() => buildInitialMagpieState(session.embed));
+  const [initialState, setInitialState] = useState<InitialState | null>();
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own native runtime listeners and registry subscriptions for the mounted session.
   useEffect(() => {
     const releases = [
+      () =>
+        resolveMagpieLaunch(
+          session,
+          {
+            environments: workspaceConnections.environmentsAtom,
+            state: workspaceStateAtom,
+            selections: currentWorkspaceSelections,
+            canReopen: (target) => workspaceSelectionCheck.thread(target),
+          },
+          (target) => setInitialState(buildInitialMagpieState(target)),
+        ),
       () => {
         const subscription = AppState.addEventListener("change", (state) => {
           if (state === "inactive" || state === "background") {
@@ -354,18 +370,25 @@ function SessionsContent({ session }: { readonly session: ReturnType<typeof make
   const paint = useRef<{ cancel: () => void } | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Cancel pending native frame and fallback timer when the surface unmounts.
   useEffect(() => () => paint.current?.cancel(), []);
-  const onStateChange = (state: NavigationState | undefined) =>
+  const onStateChange = (state: NavigationState | undefined) => {
+    if (!state || !session.transport.isActive()) return;
+    recordMagpieWorkspaceSelections(state);
     notifySessionNavigation(session, state);
+  };
   const onReady = () => {
+    if (session.isDisposed()) return;
     flushRootNavigationQueue();
-    onStateChange(rootNavigationRef.getRootState());
-    if (paint.current || session.isDisposed()) return;
+    notifySessionNavigation(session, rootNavigationRef.getRootState());
+    if (paint.current) return;
+    const readyEmbed = session.embed;
     let notified = false;
     const notify = () => {
       if (notified || session.isDisposed()) return;
       notified = true;
       cancel();
-      session.embed.onNotifyFirstPaint?.();
+      if (readyEmbed !== session.embed)
+        notifySessionNavigation(session, rootNavigationRef.getRootState());
+      session.reportFirstPaint();
     };
     const frame = requestAnimationFrame(notify);
     const fallback = setTimeout(notify, 50);
@@ -376,12 +399,19 @@ function SessionsContent({ session }: { readonly session: ReturnType<typeof make
     });
     paint.current = { cancel };
   };
+  if (initialState === undefined) {
+    return (
+      <View className="flex-1 items-center justify-center bg-screen">
+        <AppActivityIndicator size="small" />
+      </View>
+    );
+  }
   return (
     <View style={{ flex: 1 }}>
       <StatusBar barStyle={theme.dark ? "light-content" : "dark-content"} />
       <Navigation
         ref={attachRootNavigation}
-        initialState={initialState}
+        initialState={initialState ?? undefined}
         theme={theme}
         onReady={onReady}
         onStateChange={onStateChange}
@@ -399,7 +429,7 @@ function notifySessionNavigation(
   state: NavigationState | undefined,
 ) {
   if (!state || !session.transport.isActive()) return;
-  recordWorkspaceSelections(state);
+  if (session.transport.directOnly) return;
   const { pathname } = workspaceLocationFromState(state);
   const match = /^\/threads\/[^/]+\/([^/?#]+)/.exec(pathname);
   if (match) {

@@ -8,6 +8,7 @@ import {
 } from "../threads/MagpieVoiceSession";
 
 export type MagpieVoiceHudProps = {
+  readonly environmentId?: string | null;
   readonly threadKey: string;
   readonly disabled?: boolean;
   readonly onFocus?: () => void;
@@ -91,8 +92,8 @@ export function voiceBubbleFrame(
 }
 
 export function useVoiceSessionKey(props: MagpieVoiceHudProps) {
-  const { generation } = useMagpieEmbed();
-  return `${props.threadKey}:${generation}:${!!props.disabled}`;
+  const { hostId, environmentId, generation } = useMagpieEmbed(props.environmentId);
+  return JSON.stringify([hostId, environmentId, generation, props.threadKey, !!props.disabled]);
 }
 
 type Gesture = { dx: number; dy: number; x0: number; y0: number; moveX: number; moveY: number };
@@ -111,7 +112,7 @@ export function useVoiceHud(
     readonly dismissKeyboard?: () => void;
   },
 ) {
-  const { dictationAdapter: adapter, bottomTabInset } = useMagpieEmbed();
+  const { dictationAdapter: adapter, bottomTabInset } = useMagpieEmbed(props.environmentId);
   const gt = useGT();
   const [state, setState] = useState<MagpieVoiceState>({
     phase: "idle",

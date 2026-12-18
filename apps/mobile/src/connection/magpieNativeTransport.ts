@@ -17,6 +17,7 @@ import type {
   MagpieBridgeDownloadResponse,
   MagpieBridgeEvents,
   MagpieBridgeFetchResponse,
+  MagpieDictationRequest,
   MagpieHostInitialProps,
   MagpieOmniBridge,
   MagpieSessionHandle,
@@ -154,6 +155,15 @@ function canonicalRequestPath(path: string, websocket: boolean): boolean {
   }
 }
 
+function isLaunchPreview(host: MagpieHostInitialProps) {
+  return (
+    host.generation === 1 &&
+    host.permissions.readOnly &&
+    !host.permissions.actions &&
+    !host.permissions.terminal
+  );
+}
+
 export function createMagpieNativeTransport(
   bridge: MagpieOmniBridge,
   initial: MagpieHostInitialProps,
@@ -162,11 +172,12 @@ export function createMagpieNativeTransport(
   listenForHostChanges = true,
 ) {
   let state = magpieHostState(initial);
+  directOnly ||= isLaunchPreview(state);
   let disposed = false;
   let suspended = false;
   const pending = new Map<string, () => void>();
   const sockets = new Map<string, { cancel(): void }>();
-  const dictations = new Set<string>();
+  const dictations = new Map<string, MagpieDictationRequest>();
   const subscriptions = new Set<{ remove(): void }>();
   const wakeups = new Set<() => void>();
   const current = (handle: MagpieSessionHandle) =>
@@ -174,11 +185,11 @@ export function createMagpieNativeTransport(
     !suspended &&
     handle.hostId === state.hostId &&
     handle.generation === state.generation;
-  const preparePreviewSurface = async (session: MagpieSessionHandle) => {
+  const prepareSurface = async (session: MagpieSessionHandle, routePath: string) => {
     if (directOnly || !current(session)) throw cancelled();
-    const routePath = "/__magpie_preview_stream";
+    const base = state.httpBaseUrl;
     const result = await bridge.prepareWebSurface({ ...session, routePath });
-    if (!current(session)) throw cancelled();
+    if (!current(session) || base !== state.httpBaseUrl) throw cancelled();
     const entry = new URL(result.url);
     if (
       entry.protocol !== "http:" ||
@@ -192,9 +203,14 @@ export function createMagpieNativeTransport(
       entry.searchParams.get("to") !== routePath
     )
       throw failure();
+    return entry;
+  };
+  const preparePreviewSurface = async (session: MagpieSessionHandle) => {
+    const routePath = "/__magpie_preview_stream";
+    const entry = await prepareSurface(session, routePath);
     const httpBase = entry.origin + PREVIEW_STREAM_BASE_PATH;
     return {
-      uri: result.url,
+      uri: entry.href,
       documentUrl: entry.origin + routePath,
       access: {
         httpBase,
@@ -254,7 +270,8 @@ export function createMagpieNativeTransport(
     pending.clear();
     for (const socket of sockets.values()) socket.cancel();
     sockets.clear();
-    for (const id of dictations) void bridge.dictationCancel(id).catch(() => undefined);
+    for (const request of dictations.values())
+      void bridge.dictationCancel(request).catch(() => undefined);
     dictations.clear();
   };
   const updateHost = (next: MagpieHostInitialProps | null) => {
@@ -262,11 +279,13 @@ export function createMagpieNativeTransport(
     if (next === null) {
       suspended = true;
       cancelAll();
+      syncPeers({ ...state, pairedHosts: [] });
       return;
     }
     const safe = magpieHostState(next);
     if (disposed || safe.generation <= state.generation) return;
     cancelAll();
+    syncPeers({ ...state, pairedHosts: [] });
     state = safe;
     suspended = false;
   };
@@ -275,7 +294,8 @@ export function createMagpieNativeTransport(
       bridge.addListener("hostStateChanged", (next) => {
         if (
           next &&
-          directOnly &&
+          !suspended &&
+          (directOnly || next.generation === state.generation) &&
           next.hostId === state.hostId &&
           next.environmentId === state.environmentId
         ) {
@@ -597,7 +617,61 @@ export function createMagpieNativeTransport(
   let layerHandle = handle();
   let authority = new URL(state.httpBaseUrl).host;
   const previousAuthorities = new Set<string>();
+  function createDictation() {
+    const owner = { ...handle(), environmentId: state.environmentId };
+    const epoch = layerHandle;
+    const active = () =>
+      !directOnly &&
+      epoch === layerHandle &&
+      current(owner) &&
+      state.permissions.actions &&
+      !state.permissions.readOnly;
+    return {
+      async start(requestId: string, locale?: string) {
+        if (!active() || dictations.has(requestId)) throw cancelled();
+        const request = { ...owner, requestId };
+        dictations.set(requestId, request);
+        try {
+          await bridge.dictationStart({ ...request, ...(locale === undefined ? {} : { locale }) });
+        } catch {
+          if (dictations.get(requestId) === request) dictations.delete(requestId);
+          throw failure();
+        }
+        if (!active()) throw cancelled();
+      },
+      async stop(requestId: string) {
+        if (!active() || !dictations.has(requestId)) return;
+        await bridge.dictationStop({ ...owner, requestId }).catch(() => {
+          throw failure();
+        });
+      },
+      async cancel(requestId: string) {
+        if (!active() || !dictations.delete(requestId)) return;
+        await bridge.dictationCancel({ ...owner, requestId }).catch(() => {
+          throw failure();
+        });
+      },
+      subscribe(listener: (event: MagpieBridgeEvents["dictationEvent"]) => void) {
+        if (!active()) return { remove() {} };
+        const subscription = bridge.addListener("dictationEvent", (event) => {
+          if (!active() || !current(event) || !dictations.has(event.requestId)) return;
+          if (event.type === "final" || event.type === "error" || event.type === "permissionReady")
+            dictations.delete(event.requestId);
+          listener(event);
+        });
+        subscriptions.add(subscription);
+        return {
+          remove() {
+            if (subscriptions.delete(subscription)) subscription.remove();
+          },
+        };
+      },
+    };
+  }
+  let dictation = createDictation();
   type Peer = {
+    dictation: typeof dictation;
+    prepareSurface: typeof prepareSurface;
     preparePreviewSurface: typeof preparePreviewSurface;
     fetch: typeof fetchNative;
     createSocket: typeof createSocket;
@@ -641,6 +715,17 @@ export function createMagpieNativeTransport(
     return changed;
   }
   syncPeers(state);
+  function nativeSessionForEnvironment(environmentId: string) {
+    if (!current(layerHandle)) return null;
+    if (state.environmentId === environmentId)
+      return directOnly ? null : { state, dictation, prepareSurface };
+    for (const peer of peers.values()) {
+      const target = peer.getHostState();
+      if (target.environmentId === environmentId)
+        return { state: target, dictation: peer.dictation, prepareSurface: peer.prepareSurface };
+    }
+    return null;
+  }
   function peerFor(raw: string): Peer | undefined {
     if (!current(layerHandle)) throw cancelled();
     return peers.get(new URL(raw).host);
@@ -655,21 +740,17 @@ export function createMagpieNativeTransport(
       safe.generation < state.generation
     )
       throw cancelled();
-    const preview =
-      safe.generation === 1 &&
-      safe.permissions.readOnly &&
-      !safe.permissions.actions &&
-      !safe.permissions.terminal;
+    const preview = isLaunchPreview(safe);
     const replace =
       directOnly !== preview ||
       safe.generation !== state.generation ||
       safe.httpBaseUrl !== state.httpBaseUrl ||
-      safe.wsUrl !== state.wsUrl;
+      safe.wsUrl !== state.wsUrl ||
+      safe.permissions.readOnly !== state.permissions.readOnly ||
+      safe.permissions.actions !== state.permissions.actions;
     const changed =
       replace ||
       safe.hostLabel !== state.hostLabel ||
-      safe.permissions.readOnly !== state.permissions.readOnly ||
-      safe.permissions.actions !== state.permissions.actions ||
       safe.permissions.terminal !== state.permissions.terminal;
     if (replace) {
       previousAuthorities.add(authority);
@@ -677,7 +758,10 @@ export function createMagpieNativeTransport(
     }
     state = safe;
     directOnly = preview;
-    layerHandle = handle();
+    if (replace) {
+      layerHandle = handle();
+      dictation = createDictation();
+    }
     authority = new URL(state.httpBaseUrl).host;
     const pairedChanged = syncPeers(state);
     for (const wake of wakeups) wake();
@@ -779,6 +863,8 @@ export function createMagpieNativeTransport(
       };
     },
     getHostState: () => state,
+    nativeSessionForEnvironment,
+    prepareSurface,
     preparePreviewSurface: async (session: MagpieSessionHandle) => {
       if (!current(layerHandle)) throw cancelled();
       if (current(session)) return preparePreviewSurface(session);
@@ -832,42 +918,8 @@ export function createMagpieNativeTransport(
         return createSocket(url, options);
       }),
     ),
-    dictation: {
-      async start(requestId: string, locale?: string) {
-        if (directOnly || disposed || suspended) throw cancelled();
-        const session = handle();
-        dictations.add(requestId);
-        try {
-          await bridge.dictationStart({ requestId, ...(locale === undefined ? {} : { locale }) });
-        } catch {
-          dictations.delete(requestId);
-          throw failure();
-        }
-        if (!current(session)) {
-          await bridge.dictationCancel(requestId);
-          throw cancelled();
-        }
-      },
-      stop: (requestId: string) =>
-        bridge.dictationStop(requestId).catch(() => {
-          throw failure();
-        }),
-      cancel: (requestId: string) => {
-        dictations.delete(requestId);
-        return bridge.dictationCancel(requestId).catch(() => {
-          throw failure();
-        });
-      },
-      subscribe(listener: (event: MagpieBridgeEvents["dictationEvent"]) => void) {
-        const subscription = bridge.addListener("dictationEvent", (event) => {
-          if (!current(event) || !dictations.has(event.requestId)) return;
-          if (event.type === "final" || event.type === "error" || event.type === "permissionReady")
-            dictations.delete(event.requestId);
-          listener(event);
-        });
-        subscriptions.add(subscription);
-        return subscription;
-      },
+    get dictation() {
+      return dictation;
     },
     dispose() {
       if (disposed) return;

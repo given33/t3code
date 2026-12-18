@@ -23,10 +23,7 @@ export interface MagpieEmbedConfig {
   generation?: number;
   bottomTabInset: number;
   permissions?: { readOnly: boolean; actions: boolean; terminal: boolean };
-  pairedPermissions?: ReadonlyMap<
-    string,
-    { readOnly: boolean; actions: boolean; terminal: boolean }
-  >;
+  pairedHosts?: ReadonlyMap<string, MagpieEmbedConfig>;
   initialThreadId?: string | null;
   dictationAdapter?: MagpieDictationAdapter | null;
   onNotifyRouteChanged?: (payload: { threadId: string | null; route: string }) => void;
@@ -46,11 +43,16 @@ export function MagpieEmbedProvider(props: {
   return <MagpieEmbedContext value={props.value}>{props.children}</MagpieEmbedContext>;
 }
 
+export function magpieEmbedForEnvironment(
+  embed: MagpieEmbedConfig,
+  environmentId?: string | null,
+): MagpieEmbedConfig {
+  if (environmentId == null || !embed.environmentId || environmentId === embed.environmentId)
+    return embed;
+  const peer = embed.pairedHosts?.get(environmentId);
+  return { embeddedMode: embed.embeddedMode, ...peer, bottomTabInset: embed.bottomTabInset };
+}
+
 export function useMagpieEmbed(environmentId?: string | null): MagpieEmbedConfig {
-  const embed = use(MagpieEmbedContext);
-  if (!environmentId || !embed.environmentId || environmentId === embed.environmentId) return embed;
-  const { permissions: _nativePermissions, ...remote } = embed;
-  const permissions = embed.pairedPermissions?.get(environmentId);
-  if (permissions) return { ...remote, permissions, dictationAdapter: null };
-  return remote;
+  return magpieEmbedForEnvironment(use(MagpieEmbedContext), environmentId);
 }

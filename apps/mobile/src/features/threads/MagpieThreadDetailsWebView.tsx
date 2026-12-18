@@ -82,8 +82,15 @@ function DetailsLoadingMask({ onClose }: Pick<DetailsProps, "onClose">) {
 }
 
 export function MagpieThreadDetailsWebView(props: DetailsProps) {
-  const embed = useMagpieEmbed();
-  return <DetailsSession key={`${embed.hostId}:${embed.generation}`} {...props} />;
+  const embed = useMagpieEmbed(props.environmentId);
+  if (!embed.hostId || !embed.generation || embed.environmentId !== props.environmentId)
+    return null;
+  return (
+    <DetailsSession
+      key={JSON.stringify([embed.hostId, embed.environmentId, embed.generation])}
+      {...props}
+    />
+  );
 }
 
 function DetailsSession(props: DetailsProps) {
@@ -120,7 +127,7 @@ function ThreadDetailsSurface(
   const gt = useGT();
   const locale = useLocale();
   const insets = useSafeAreaInsets();
-  const embed = useMagpieEmbed();
+  const embed = useMagpieEmbed(props.environmentId);
   const canvas = useMagpieCanvasColor();
   const { themeAppearance } = useAppearancePreferences();
   const motion = useMagpiePanelMotion(props.visible, -12);
@@ -137,7 +144,12 @@ function ThreadDetailsSurface(
   const { error, onRetry, onFailure } = props;
   const [mode, setMode] = useState<DetailsViewMode>("details");
   const { environmentId, threadId, visible } = props;
-  const [initialRoute] = useState(() => ({ environmentId, threadId }));
+  const [initialRoute] = useState(() => ({
+    environmentId,
+    threadId,
+    hostId: embed.hostId!,
+    generation: embed.generation!,
+  }));
   const routePath = threadDetailsPath(environmentId, threadId);
   const initialPath = threadDetailsPath(initialRoute.environmentId, initialRoute.threadId);
   if (readyRoute && readyRoute !== routePath) setReadyRoute(null);
@@ -217,7 +229,11 @@ function ThreadDetailsSurface(
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Acquires a native generation-scoped surface and ignores its response after unmount.
   useEffect(() => {
     let active = true;
-    void prepareThreadDetailsSurface(initialRoute.environmentId, initialRoute.threadId).then(
+    void prepareThreadDetailsSurface(
+      initialRoute.environmentId,
+      initialRoute.threadId,
+      initialRoute,
+    ).then(
       (value) => {
         if (active) setUrl(value);
       },
@@ -308,6 +324,7 @@ function ThreadDetailsSurface(
             bounces={false}
             allowsBackForwardNavigationGestures={false}
             scrollEnabled={mode !== "details"}
+            incognito
             sharedCookiesEnabled={false}
             thirdPartyCookiesEnabled={false}
             javaScriptCanOpenWindowsAutomatically={false}

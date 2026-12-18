@@ -7,6 +7,8 @@ import { ThreadHeader } from "./ThreadHeader";
 const mocks = vi.hoisted(() => ({
   embed: {
     embeddedMode: "magpie-omni" as string | undefined,
+    hostId: "local" as string | undefined,
+    environmentId: "desk",
     permissions: { terminal: false, readOnly: false },
   },
   navigate: vi.fn(),
@@ -148,6 +150,7 @@ function setup(previous: "Home" | "Thread" | null, onReturnToThread?: () => void
   mocks.linked.clear();
   mocks.embed.permissions.readOnly = false;
   mocks.embed.embeddedMode = "magpie-omni";
+  mocks.embed.hostId = "local";
   mocks.insets = { top: 0, right: 0, bottom: 0, left: 0 };
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const container = document.createElement("div");
@@ -252,6 +255,11 @@ describe("Magpie thread navigation", () => {
         .click(),
     );
     expect(mocks.details).toHaveBeenCalledOnce();
+    mocks.embed.hostId = undefined;
+    screen.render();
+    expect(screen.container.querySelector('[aria-label="Toggle thread details"]')).toBeNull();
+    mocks.embed.hostId = "local";
+    screen.render();
     expect(mocks.terminal).toHaveBeenCalledOnce();
     const menu = mocks.menu.mock.lastCall![0];
     expect(menu.actions).toContainEqual(

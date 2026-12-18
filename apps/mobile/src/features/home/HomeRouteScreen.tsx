@@ -207,10 +207,7 @@ export function HomeRouteScreen() {
     split: layout.usesSplitView,
     primary: Boolean(nativePrimaryColumn),
     embeddedDetail: embed.embeddedMode === "magpie-omni" && !drawer,
-    openingThread: !visible && Boolean(embed.initialThreadId),
-    loading:
-      catalogState.isLoadingConnections ||
-      (catalogState.hasPendingShellSnapshot && !catalogState.hasLoadedShellSnapshot),
+    openingThread: !visible && !navigation.isFocused(),
   });
   if (surface === "empty-detail") {
     return (

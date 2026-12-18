@@ -292,6 +292,7 @@ function useRouteConnectionState(
 const EMPTY_THREAD_KEYBOARD_COMMANDS: ReadonlyArray<never> = [];
 const AGENTS_THREAD_KEYBOARD_COMMANDS = ["agents"] as const;
 const UNREACHABLE_WAIT_SETTLE_MS = 1_000;
+const MAGPIE_THREAD_WAIT_MS = 8_000;
 
 // The inspector pane's bar belongs to ThreadInspectorHeader; the fallback must not draw its own.
 const InspectorHeaderShownContext = createContext(false);
@@ -716,6 +717,7 @@ export function pendingHostThreadRoute(
   environmentId: string,
   registered: boolean,
   cached: boolean,
+  timedOut = false,
 ) {
   if (
     registered ||
@@ -724,7 +726,7 @@ export function pendingHostThreadRoute(
     environmentId !== embed.environmentId
   )
     return null;
-  return cached ? "keep" : "wait";
+  return cached ? "keep" : timedOut ? "unreachable" : "wait";
 }
 
 function LiveThreadRouteController(props: ThreadRouteScreenProps) {
@@ -755,7 +757,7 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
       ? null
       : scopedThreadKey(selectedThread.environmentId, selectedThread.id);
   const selectedThreadDetailState = useSelectedThreadQuietDetailState();
-  const embed = useMagpieEmbed();
+  const embed = useMagpieEmbed(environmentId);
   const isFocused = useIsFocused();
   const foreground = useAppForeground();
   usePrewarmRecentThreads({
@@ -846,6 +848,12 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
       attemptWait === "unreachable" ? "unreachable" : null,
       UNREACHABLE_WAIT_SETTLE_MS,
     ) !== null;
+  const hostTimedOut =
+    useDelayedStatus(
+      `magpie-host:${routeThreadKey ?? ""}`,
+      embed.embeddedMode === "magpie-omni" && !routeThreadShown ? "unreachable" : null,
+      MAGPIE_THREAD_WAIT_MS,
+    ) !== null;
   const waitedBefore = unreachableThreadKey === routeThreadKey;
   const connectionWait =
     attemptWait === "unreachable" && !attemptFailed && !waitedBefore ? "connecting" : attemptWait;
@@ -886,6 +894,7 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
     environmentId,
     routeEnvironmentRuntime !== null,
     routeThreadShown,
+    hostTimedOut,
   );
   const reopened =
     pendingHost ??
@@ -930,11 +939,16 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
   });
 
   // Once an attempt has failed, later attempts show on the wait screen instead of the loading screen.
-  if (connectionWait === "unreachable" || (connectionWait === "connecting" && waitedBefore)) {
+  if (
+    pendingHost === "unreachable" ||
+    (hostTimedOut && (stillHydrating || connectionWait === "connecting")) ||
+    connectionWait === "unreachable" ||
+    (connectionWait === "connecting" && waitedBefore)
+  ) {
     return withInspectorHeader(
       <ThreadConnectionWaitScreen
         environment={routeEnvironmentPresentation?.entry.target.label ?? environmentId}
-        connecting={connectionWait === "connecting"}
+        connecting={connectionWait === "connecting" && !hostTimedOut}
         onRetry={() => onReconnectEnvironment(environmentId)}
         onOpenConnections={() => {
           if (embed.embeddedMode === "magpie-omni") navigation.navigate("SettingsEnvironments");
@@ -1958,6 +1972,7 @@ function ThreadRouteContent(
           embed.embeddedMode === "magpie-omni" &&
           isFocused &&
           !props.inspectorPresentation &&
+          embed.hostId &&
           selectedThread.environmentId === embed.environmentId
             ? {
                 environmentId: String(selectedThread.environmentId),

@@ -65,6 +65,11 @@ export interface MagpieBridgeWSRequest extends MagpieSessionHandle {
 export interface MagpieBridgeSocketEvent extends MagpieSessionHandle {
   readonly socketId: string;
 }
+export interface MagpieDictationRequest extends MagpieSessionHandle {
+  readonly environmentId: string;
+  readonly requestId: string;
+  readonly locale?: string;
+}
 export interface MagpieBridgeDictationEvent extends MagpieSessionHandle {
   readonly requestId: string;
   readonly type: "recording" | "level" | "partial" | "final" | "error" | "permissionReady";
@@ -132,9 +137,9 @@ export interface MagpieOmniBridge {
   wsOpen(request: MagpieBridgeWSRequest): Promise<void>;
   wsSend(socketId: string, data: string, isBinary: boolean): Promise<void>;
   wsClose(socketId: string, code?: number, reason?: string): Promise<void>;
-  dictationStart(request: { readonly requestId: string; readonly locale?: string }): Promise<void>;
-  dictationStop(requestId: string): Promise<void>;
-  dictationCancel(requestId: string): Promise<void>;
+  dictationStart(request: MagpieDictationRequest): Promise<void>;
+  dictationStop(request: MagpieDictationRequest): Promise<void>;
+  dictationCancel(request: MagpieDictationRequest): Promise<void>;
   notifyRouteChanged(
     request: MagpieSessionHandle & { readonly threadId: string; readonly route: string },
   ): Promise<void>;

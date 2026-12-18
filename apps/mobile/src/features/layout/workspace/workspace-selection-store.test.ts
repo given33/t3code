@@ -1,4 +1,5 @@
 import * as NodeModule from "node:module";
+import type { NavigationState } from "@react-navigation/native";
 import { afterAll, expect, it, vi } from "vite-plus/test";
 
 const requireFromNative = NodeModule.createRequire(
@@ -45,11 +46,12 @@ vi.mock("expo-constants", () => ({
 }));
 vi.mock("expo/internal/bundle-origin", () => ({ getBundleOrigin: () => null }));
 vi.mock("expo-linking", () => import(expoLinking.createURL));
+const savePatch = vi.hoisted(() => vi.fn(async (_patch: unknown) => undefined));
 vi.mock("../../../persistence/imperative", () => ({
   loadPreferences: async () => ({
     workspaceSelections: { threads: { environmentId: ENVIRONMENT_ID, threadId: MCP_THREAD_ID } },
   }),
-  savePreferencesPatch: async () => undefined,
+  savePreferencesPatch: savePatch,
 }));
 const nativeMetrics = vi.hoisted(() => ({ first: vi.fn(async () => null) }));
 vi.mock("../../../native/native-layout-metrics", () => ({
@@ -169,4 +171,25 @@ it("returns the embedded route without even requesting native layout metrics", a
   const url = await launchWorkspaceURL({ embeddedMode: "magpie-omni", bottomTabInset: 0 });
   expect(url).toContain("magpieomni:///threads/");
   expect(nativeMetrics.first).not.toHaveBeenCalled();
+});
+
+it("persists a peer change and an explicit return to Home even before hydration finishes", async () => {
+  vi.resetModules();
+  const store = await import("./workspace-selection-store");
+  const loading = store.hydrateWorkspaceSelections();
+  const home = { key: "home", name: "Home" };
+  store.recordMagpieWorkspaceSelections({ index: 0, routes: [home] } as NavigationState);
+  await loading;
+  expect(store.currentWorkspaceSelections()).toEqual({ magpieHome: true });
+  expect(savePatch).toHaveBeenLastCalledWith({ workspaceSelections: { magpieHome: true } });
+  const params = { environmentId: "peer", threadId: "chosen" };
+  store.recordMagpieWorkspaceSelections({
+    index: 1,
+    routes: [home, { key: "runtime-key", name: "Thread", params }],
+  } as NavigationState);
+  expect(savePatch).toHaveBeenLastCalledWith({
+    workspaceSelections: { magpieHome: false, threads: params },
+  });
+  store.recordMagpieWorkspaceSelections({ index: 0, routes: [home] } as NavigationState);
+  expect(savePatch).toHaveBeenLastCalledWith({ workspaceSelections: { magpieHome: true } });
 });

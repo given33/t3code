@@ -10,6 +10,10 @@ import {
 import { EnvironmentId } from "@t3tools/contracts";
 import * as Socket from "effect/socket/Socket";
 import { createMagpieNativeTransport, magpieHostState } from "./magpieNativeTransport";
+import { createMagpieEmbedConfig } from "./magpieEmbedConfig";
+import { magpieEmbedForEnvironment } from "../features/threads/MagpieEmbedContext";
+import { attachMagpieSessionTransport } from "./magpieSession";
+import { prepareThreadDetailsSurface } from "../features/threads/magpieThreadDetailsWebViewBridge";
 import type {
   MagpieBridgeEvents,
   MagpieBridgeFetchRequest,
@@ -110,6 +114,97 @@ describe("Magpie native transport", () => {
     wsUrl: "wss://cloud.invalid/t3-local/ws",
     generation: 3,
   };
+  it("binds dictation to the selected verified host even during primary preview and role reversal", async () => {
+    for (const [primary, secondary] of [
+      [initial, peer],
+      [peer, initial],
+    ] as const) {
+      const { bridge, emit } = harness();
+      const host = {
+        ...primary,
+        generation: 1,
+        permissions: { readOnly: true, actions: false, terminal: false },
+        pairedHosts: [secondary],
+        bottomTabInset: 49,
+      };
+      const transport = createMagpieNativeTransport(bridge, host, undefined, true);
+      const config = createMagpieEmbedConfig(bridge, host, transport);
+      expect(config.dictationAdapter).toBeFalsy();
+      expect(config.hostId).toBeUndefined();
+      const target = magpieEmbedForEnvironment(config, secondary.environmentId);
+      const { hostId, environmentId, generation } = secondary;
+      const request = { hostId, environmentId, generation, requestId: "speech" };
+      expect(target).toMatchObject({ hostId, environmentId, generation, bottomTabInset: 49 });
+      expect(target.onNotifyRouteChanged).toBeUndefined();
+      const adapter = target.dictationAdapter!;
+      const listener = vi.fn();
+      const unsubscribe = adapter.subscribe(listener);
+      await adapter.start({ requestId: request.requestId });
+      expect(bridge.dictationStart).toHaveBeenCalledWith(request);
+      emit("dictationEvent", { ...request, hostId: primary.hostId, type: "final" });
+      emit("dictationEvent", { ...request, generation: generation + 1, type: "final" });
+      emit("dictationEvent", { ...request, type: "partial", text: "draft" });
+      expect(listener).toHaveBeenCalledOnce();
+      const live = { ...primary, generation: 4, pairedHosts: [secondary] };
+      transport.activateHost(live);
+      const upgraded = createMagpieEmbedConfig(bridge, live, transport);
+      expect(magpieEmbedForEnvironment(upgraded, environmentId).dictationAdapter).toBe(adapter);
+      const direct = magpieEmbedForEnvironment(upgraded, "direct");
+      expect(direct.hostId).toBeUndefined();
+      expect(direct.dictationAdapter).toBeFalsy();
+      expect(direct.permissions).toBeUndefined();
+      const restricted = {
+        ...live,
+        pairedHosts: [{ ...secondary, generation: generation + 1, permissions: host.permissions }],
+      };
+      transport.activateHost(restricted);
+      expect(bridge.dictationCancel).toHaveBeenCalledWith(request);
+      const readOnly = createMagpieEmbedConfig(bridge, restricted, transport);
+      expect(magpieEmbedForEnvironment(readOnly, environmentId).dictationAdapter).toBeFalsy();
+      expect(readOnly.dictationAdapter).toBeTruthy();
+      await expect(adapter.start({ requestId: "late" })).rejects.toThrow();
+      emit("dictationEvent", { ...request, type: "final", text: "late" });
+      expect(listener).toHaveBeenCalledOnce();
+      unsubscribe();
+      transport.dispose();
+    }
+  });
+  it("pins a delegated details route to the peer and rejects late entries on removal", async () => {
+    const { bridge, transport } = harness();
+    transport.activateHost({ ...initial, pairedHosts: [peer] });
+    const detach = attachMagpieSessionTransport(transport);
+    try {
+      const routePath = "/cloud-env/delegate%253Achild%3A1";
+      const url = `http://127.0.0.1:4567/__magpie_enter/${"a".repeat(43)}?to=${encodeURIComponent(routePath)}`;
+      bridge.prepareWebSurface.mockResolvedValueOnce({ url });
+      const open = () =>
+        prepareThreadDetailsSurface(peer.environmentId, "delegate%3Achild:1", peer);
+      await expect(
+        prepareThreadDetailsSurface(peer.environmentId, "other", initial),
+      ).rejects.toThrow();
+      await expect(open()).resolves.toBe(url);
+      expect(bridge.prepareWebSurface).toHaveBeenCalledWith({
+        hostId: peer.hostId,
+        generation: peer.generation,
+        routePath,
+      });
+      bridge.prepareWebSurface.mockResolvedValueOnce({
+        url: url.replace("cloud-env", "native-env"),
+      });
+      await expect(open()).rejects.toThrow();
+      const response = deferred<{ url: string }>();
+      bridge.prepareWebSurface.mockReturnValueOnce(response.promise);
+      const pending = open();
+      transport.activateHost(initial);
+      response.resolve({ url });
+      await expect(pending).rejects.toThrow();
+      await expect(open()).rejects.toThrow();
+      expect(bridge.prepareWebSurface).toHaveBeenCalledTimes(3);
+    } finally {
+      detach();
+      transport.dispose();
+    }
+  });
   it("keeps paired requests isolated from a primary preview and cancels them on removal", async () => {
     const { bridge, calls } = harness();
     const preview = {
@@ -706,7 +801,12 @@ describe("Magpie native transport", () => {
     expect(words).toEqual(["current"]);
     expect(socket.readyState).toBe(3);
     expect(h.bridge.wsClose).toHaveBeenCalled();
-    expect(h.bridge.dictationCancel).toHaveBeenCalledWith("speech");
+    expect(h.bridge.dictationCancel).toHaveBeenCalledWith({
+      hostId: initial.hostId,
+      environmentId: initial.environmentId,
+      generation: initial.generation,
+      requestId: "speech",
+    });
     h.transport.dispose();
   });
   it("routes file operations through native and cancels downloads", async () => {

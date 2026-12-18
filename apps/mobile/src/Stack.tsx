@@ -56,7 +56,6 @@ import { ConnectOnboardingRouteScreen } from "./features/cloud/ConnectOnboarding
 import { AttachmentFileScreen } from "./features/files/AttachmentFileScreen";
 import { ThreadFilesTreeScreen, ThreadFileScreen } from "./features/files/ThreadFilesRouteScreen";
 import { AdaptiveWorkspaceLayout } from "./features/layout/AdaptiveWorkspaceLayout";
-import { MagpieEnvironmentFocus } from "./features/home/MagpieEnvironmentFocus";
 import {
   HardwareKeyboardCommandOverlay,
   HardwareKeyboardCommandProvider,
@@ -528,9 +527,6 @@ function RootStackLayout(props: {
       ) : (
         props.children
       )}
-      {embedded && embed.environmentId ? (
-        <MagpieEnvironmentFocus state={props.state} primary={embed.environmentId} />
-      ) : null}
       <HardwareKeyboardCommandOverlay />
     </AdaptiveWorkspaceLayout>
   );

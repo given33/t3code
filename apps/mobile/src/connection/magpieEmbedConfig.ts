@@ -1,18 +1,37 @@
 import { ThreadId } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
-import type { MagpieEmbedConfig } from "../features/threads/MagpieEmbedContext";
+import type {
+  MagpieDictationAdapter,
+  MagpieEmbedConfig,
+} from "../features/threads/MagpieEmbedContext";
 import type { MagpieHostInitialProps, MagpieOmniBridge } from "../native/magpieBridge";
 import type { MagpieNativeTransport } from "./magpieSession";
 
 const isThreadId = Schema.is(ThreadId);
+const adapters = new WeakMap<MagpieNativeTransport["dictation"], MagpieDictationAdapter>();
 
-export function createMagpieEmbedConfig(
-  bridge: MagpieOmniBridge,
+function dictationAdapter(dictation: MagpieNativeTransport["dictation"]) {
+  const existing = adapters.get(dictation);
+  if (existing) return existing;
+  const adapter: MagpieDictationAdapter = {
+    start: ({ requestId, locale }) => dictation.start(requestId, locale),
+    stop: (requestId) => dictation.stop(requestId),
+    cancel: (requestId) => dictation.cancel(requestId),
+    subscribe: (listener) => {
+      const subscription = dictation.subscribe(({ code, ...event }) =>
+        listener({ ...event, ...(code === undefined ? {} : { error: code }) }),
+      );
+      return () => subscription.remove();
+    },
+  };
+  adapters.set(dictation, adapter);
+  return adapter;
+}
+
+function hostConfig(
   host: MagpieHostInitialProps,
-  transport: MagpieNativeTransport,
+  dictation: MagpieNativeTransport["dictation"],
 ): MagpieEmbedConfig {
-  let painted = false;
-  const handle = { hostId: host.hostId, generation: host.generation };
   return {
     embeddedMode: "magpie-omni",
     hostId: host.hostId,
@@ -21,21 +40,49 @@ export function createMagpieEmbedConfig(
     generation: host.generation,
     bottomTabInset: host.bottomTabInset,
     permissions: host.permissions,
-    pairedPermissions: new Map(
-      host.pairedHosts?.map((peer) => [peer.environmentId, peer.permissions]),
-    ),
+    dictationAdapter:
+      host.permissions.actions && !host.permissions.readOnly ? dictationAdapter(dictation) : null,
+  };
+}
+
+export function createMagpieEmbedConfig(
+  bridge: MagpieOmniBridge,
+  host: MagpieHostInitialProps,
+  transport: MagpieNativeTransport,
+): MagpieEmbedConfig {
+  let painted = false;
+  const handle = { hostId: host.hostId, generation: host.generation };
+  const pairedHosts = new Map<string, MagpieEmbedConfig>();
+  for (const peer of host.pairedHosts ?? []) {
+    const session = transport.nativeSessionForEnvironment(peer.environmentId);
+    if (
+      session &&
+      session.state.hostId === peer.hostId &&
+      session.state.generation === peer.generation
+    )
+      pairedHosts.set(peer.environmentId, hostConfig(session.state, session.dictation));
+  }
+  const shared = {
+    pairedHosts,
     initialThreadId: host.initialThreadId ?? null,
-    dictationAdapter: {
-      start: ({ requestId, locale }) => transport.dictation.start(requestId, locale),
-      stop: (requestId) => transport.dictation.stop(requestId),
-      cancel: (requestId) => transport.dictation.cancel(requestId),
-      subscribe: (listener) => {
-        const subscription = transport.dictation.subscribe(({ code, ...event }) =>
-          listener({ ...event, ...(code === undefined ? {} : { error: code }) }),
-        );
-        return () => subscription.remove();
-      },
+    onNotifyFirstPaint: () => {
+      if (painted || !transport.isActive()) return;
+      painted = true;
+      void bridge.notifyFirstPaint(handle).catch(() => undefined);
     },
+  };
+  if (transport.directOnly) {
+    return {
+      ...shared,
+      embeddedMode: "magpie-omni",
+      environmentId: host.environmentId,
+      bottomTabInset: host.bottomTabInset,
+      permissions: { readOnly: true, actions: false, terminal: false },
+    };
+  }
+  return {
+    ...shared,
+    ...hostConfig(host, transport.dictation),
     onNotifyRouteChanged: ({ threadId, route }) => {
       if (!transport.isActive() || !isThreadId(threadId)) return;
       const match = /^\/threads\/([^/?#]+)\/([^/?#]+)(?:\/[^?#]*)?$/.exec(route);
@@ -50,11 +97,6 @@ export function createMagpieEmbedConfig(
         return;
       }
       void bridge.notifyRouteChanged({ ...handle, threadId, route }).catch(() => undefined);
-    },
-    onNotifyFirstPaint: () => {
-      if (painted || !transport.isActive()) return;
-      painted = true;
-      void bridge.notifyFirstPaint(handle).catch(() => undefined);
     },
   };
 }

@@ -1,4 +1,5 @@
 import { requireMagpieSessionTransport } from "../../connection/magpieSession";
+import type { MagpieSessionHandle } from "../../native/magpieBridge";
 
 export const threadDetailsPath = (environmentId: string, threadId: string) =>
   `/${encodeURIComponent(environmentId)}/${encodeURIComponent(threadId)}`;
@@ -6,38 +7,34 @@ export const threadDetailsPath = (environmentId: string, threadId: string) =>
 export const threadDetailsTriggerId = (environmentId: string, threadId: string) =>
   `magpie-details${threadDetailsPath(environmentId, threadId)}`;
 
-export async function prepareThreadDetailsSurface(environmentId: string, threadId: string) {
-  const { getMagpieOmniBridge } = await import("../../native/magpieBridge");
-  const bridge = getMagpieOmniBridge();
+export async function prepareThreadDetailsSurface(
+  environmentId: string,
+  threadId: string,
+  expected: MagpieSessionHandle,
+) {
   const transport = requireMagpieSessionTransport();
-  const state = transport.getHostState();
-  if (!bridge || state.environmentId !== environmentId) throw new Error("Host unavailable");
-  const result = await bridge.prepareWebSurface({
-    hostId: state.hostId,
-    generation: state.generation,
-    routePath: threadDetailsPath(environmentId, threadId),
-  });
-  const current = transport.getHostState();
+  const session = transport.nativeSessionForEnvironment(environmentId);
   if (
-    !transport.isActive() ||
-    current.hostId !== state.hostId ||
-    current.generation !== state.generation ||
-    current.environmentId !== state.environmentId ||
-    current.httpBaseUrl !== state.httpBaseUrl ||
-    current.wsUrl !== state.wsUrl
+    !session ||
+    session.state.hostId !== expected.hostId ||
+    session.state.generation !== expected.generation
+  )
+    throw new Error("Host unavailable");
+  const { hostId, generation } = session.state;
+  const entry = await session.prepareSurface(
+    { hostId, generation },
+    threadDetailsPath(environmentId, threadId),
+  );
+  const current = transport.nativeSessionForEnvironment(environmentId)?.state;
+  if (
+    !current ||
+    current.hostId !== hostId ||
+    current.generation !== generation ||
+    current.httpBaseUrl !== session.state.httpBaseUrl ||
+    current.wsUrl !== session.state.wsUrl
   )
     throw new Error("Host changed");
-  const url = new URL(result.url);
-  if (
-    url.protocol !== "http:" ||
-    url.hostname !== "127.0.0.1" ||
-    !url.port ||
-    url.username ||
-    url.password ||
-    !/^\/__magpie_enter\/[A-Za-z0-9_-]{43}$/.test(url.pathname)
-  )
-    throw new Error("Invalid surface");
-  return result.url;
+  return entry.href;
 }
 
 export function allowsDetailsNavigation(url: string, surface: string) {

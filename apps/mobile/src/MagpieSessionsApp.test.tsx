@@ -15,6 +15,10 @@ const mocks = vi.hoisted(() => ({
   removeListener: vi.fn(),
   replaceRuntime: vi.fn(async () => {}),
   hydrate: vi.fn<() => Promise<void>>(),
+  selections: vi.fn<() => { threads?: { environmentId: string; threadId: string } }>(),
+  record: vi.fn(),
+  unsubscribeLaunch: vi.fn(),
+  workspace: { hasConnections: true, hasLoadedShellSnapshot: true },
   open: vi.fn(),
   navigation: vi.fn(),
   navigationReady: vi.fn(() => true),
@@ -45,6 +49,7 @@ vi.mock("react-native", () => ({
     clearWatch: (id: number) => mocks.watchers.delete(id),
   },
   AppState: { addEventListener: mocks.listen },
+  ActivityIndicator: () => <span role="progressbar" />,
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   StatusBar: () => null,
 }));
@@ -91,12 +96,21 @@ vi.mock("./state/threads", () => ({
   startOpeningEnvironmentThread: mocks.open,
 }));
 vi.mock("./state/shell", () => ({ environmentShell: {} }));
+vi.mock("./state/workspace", () => ({
+  workspaceStateAtom: mocks.workspace,
+  workspaceConnections: { environmentsAtom: [] },
+}));
 vi.mock("./connection/catalog", () => ({ environmentCatalog: {} }));
 vi.mock("./state/atom-registry.magpie", () => ({
   isCurrentMagpieAtomRegistry: (registry: unknown) => mocks.currentRegistry === registry,
   replaceMagpieAtomRegistry: () => {
     mocks.currentRegistry?.dispose();
-    const registry = { dispose: mocks.disposeRegistry, subscribe: () => mocks.unsubscribePrefetch };
+    const registry = {
+      dispose: mocks.disposeRegistry,
+      get: (atom: unknown) => atom,
+      subscribe: (atom: unknown) =>
+        atom === mocks.workspace ? mocks.unsubscribeLaunch : mocks.unsubscribePrefetch,
+    };
     mocks.currentRegistry = registry;
     return mocks.currentRegistry;
   },
@@ -110,7 +124,9 @@ vi.mock("./lib/useMobileNavigationTheme", () => ({
 }));
 vi.mock("./features/layout/workspace/workspace-selection-store", () => ({
   hydrateWorkspaceSelections: mocks.hydrate,
-  recordWorkspaceSelections: vi.fn(),
+  currentWorkspaceSelections: mocks.selections,
+  markWorkspaceThreadReopened: vi.fn(),
+  recordMagpieWorkspaceSelections: mocks.record,
 }));
 vi.mock("./features/threads/MagpieEmbedContext", () => ({
   MagpieEmbedProvider: (props: { value: unknown; children?: ReactNode }) => {
@@ -141,19 +157,46 @@ vi.mock("@react-navigation/native", async () => {
   };
 });
 vi.mock("./connection/magpieNativeTransport", () => ({
-  createMagpieNativeTransport: () => ({
-    activateHost: () => true,
-    dispose: () => {
-      mocks.disposed = true;
-    },
-    isActive: () => !mocks.disposed,
-    dictation: {
-      start: vi.fn(),
-      stop: vi.fn(),
-      cancel: vi.fn(),
-      subscribe: () => ({ remove() {} }),
-    },
-  }),
+  createMagpieNativeTransport: (
+    _bridge: MagpieOmniBridge,
+    initial: MagpieHostInitialProps,
+    _catalog: unknown,
+    preview: boolean,
+  ) => {
+    let current = initial;
+    let directOnly = preview;
+    const listeners = new Set<() => void>();
+    return {
+      get directOnly() {
+        return directOnly;
+      },
+      getHostState: () => current,
+      subscribeWakeups(listener: () => void) {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      nativeSessionForEnvironment(environmentId: string) {
+        const state = current.pairedHosts?.find((peer) => peer.environmentId === environmentId);
+        return state && { state, dictation: this.dictation };
+      },
+      activateHost(next: MagpieHostInitialProps) {
+        current = next;
+        directOnly = false;
+        for (const listener of listeners) listener();
+        return true;
+      },
+      dispose: () => {
+        mocks.disposed = true;
+      },
+      isActive: () => !mocks.disposed,
+      dictation: {
+        start: vi.fn(),
+        stop: vi.fn(),
+        cancel: vi.fn(),
+        subscribe: () => ({ remove() {} }),
+      },
+    };
+  },
 }));
 import MagpieSessionsApp, { createMagpieSessionsSession } from "./MagpieSessionsApp";
 const host: MagpieHostInitialProps = {
@@ -176,6 +219,7 @@ beforeEach(() => {
   mocks.watchers.clear();
   mocks.currentRegistry = undefined;
   mocks.hydrate.mockResolvedValue(undefined);
+  mocks.selections.mockReturnValue({});
   mocks.listen.mockReturnValue({ remove: mocks.removeListener });
   mocks.disposed = false;
   mocks.frames = [];
@@ -196,7 +240,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
-it("opens the thread synchronously while storage is pending and cleans the generation services", async () => {
+it("bounds storage waits before using the native fallback and cleans the generation services", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   mocks.hydrate.mockReturnValue(new Promise(() => {}));
   const bridge = {
@@ -209,6 +253,9 @@ it("opens the thread synchronously while storage is pending and cleans the gener
   await act(async () =>
     root.render(<MagpieSessionsApp host={host} bridge={bridge} session={session} />),
   );
+  expect(element.querySelector('[role="progressbar"]')).not.toBeNull();
+  expect(mocks.navigation).not.toHaveBeenCalled();
+  await act(async () => vi.advanceTimersByTime(1800));
   expect(element.textContent).toContain("Thread navigator");
   expect(element.textContent).toContain("overlay");
   expect(mocks.ensureDrafts).toHaveBeenCalledOnce();
@@ -258,6 +305,7 @@ it("opens the thread synchronously while storage is pending and cleans the gener
   ]);
   expect(mocks.removeListener).toHaveBeenCalledTimes(3);
   expect(mocks.unsubscribePrefetch).toHaveBeenCalledTimes(2);
+  expect(mocks.unsubscribeLaunch).toHaveBeenCalledOnce();
   expect(mocks.disposeRuntime).toHaveBeenCalledOnce();
   for (const install of mocks.installs) expect(install).toHaveBeenCalledOnce();
   for (const release of mocks.releases) expect(release).toHaveBeenCalledOnce();
@@ -270,7 +318,6 @@ it("waits for the navigator when a cached host becomes live before mount", async
   const session = createMagpieSessionsSession(bridge, host, true);
   const live = { ...host, generation: 2 };
   try {
-    mocks.navigationReady.mockReturnValueOnce(false);
     session.activateHost!(live);
     expect(mocks.getRootState).not.toHaveBeenCalled();
     expect(mocks.notifyFirstPaint).not.toHaveBeenCalled();
@@ -349,6 +396,78 @@ it("ignores a delayed frame after the session is disposed", async () => {
   });
   expect(element.textContent).not.toContain("Thread navigator");
   expect(mocks.notifyFirstPaint).not.toHaveBeenCalled();
+});
+
+it("restores the selected peer before mounting navigation, even when the host updates later", async () => {
+  const storage = Promise.withResolvers<void>();
+  mocks.hydrate.mockReturnValue(storage.promise);
+  const bridge = {
+    notifyFirstPaint: mocks.notifyFirstPaint,
+    notifyRouteChanged: mocks.notifyRouteChanged,
+  } as unknown as MagpieOmniBridge;
+  const preview = {
+    ...host,
+    initialThreadId: "stale-primary",
+    pairedHosts: [{ ...host, hostId: "desk", environmentId: "local" }],
+  };
+  const session = createMagpieSessionsSession(bridge, preview, true);
+  try {
+    await act(async () =>
+      root.render(<MagpieSessionsApp host={preview} bridge={bridge} session={session} />),
+    );
+    expect(mocks.navigation).not.toHaveBeenCalled();
+    expect(mocks.notifyFirstPaint).not.toHaveBeenCalled();
+    mocks.selections.mockReturnValue({ threads: { environmentId: "local", threadId: "work:1" } });
+    await act(async () => storage.resolve());
+    expect(mocks.open).toHaveBeenCalledExactlyOnceWith("local", "work:1");
+    expect(mocks.embed.mock.lastCall?.[0].pairedHosts.get("local")).toMatchObject({
+      hostId: "desk",
+      generation: 1,
+      permissions: host.permissions,
+    });
+    const live = { ...preview, generation: 2, initialThreadId: "stale" };
+    await act(async () => {
+      session.activateHost!(live);
+      root.render(<MagpieSessionsApp host={live} bridge={bridge} session={session} />);
+    });
+    expect(mocks.notifyFirstPaint).not.toHaveBeenCalled();
+    await act(async () => mocks.frames.shift()!(0));
+    const updated = {
+      ...live,
+      pairedHosts: [
+        {
+          ...preview.pairedHosts[0]!,
+          generation: 3,
+          permissions: { ...host.permissions, actions: false },
+        },
+      ],
+    };
+    await act(async () => {
+      session.activateHost!(updated);
+      root.render(<MagpieSessionsApp host={updated} bridge={bridge} session={session} />);
+    });
+    expect(mocks.embed.mock.lastCall?.[0].pairedHosts.get("local")).toMatchObject({
+      generation: 3,
+      permissions: { actions: false },
+    });
+    const unpaired = { ...live, pairedHosts: [] };
+    await act(async () => {
+      session.activateHost!(unpaired);
+      root.render(<MagpieSessionsApp host={unpaired} bridge={bridge} session={session} />);
+    });
+    expect(mocks.embed.mock.lastCall?.[0].pairedHosts.size).toBe(0);
+    expect(mocks.notifyFirstPaint).toHaveBeenCalledExactlyOnceWith({
+      hostId: host.hostId,
+      generation: 2,
+    });
+    expect(mocks.record).not.toHaveBeenCalled();
+    expect(mocks.open).toHaveBeenCalledOnce();
+    for (const [props] of mocks.navigation.mock.calls) {
+      expect(props.initialState.routes[0].params.path).toBe("/threads/local/work%3A1");
+    }
+  } finally {
+    await act(async () => session.dispose());
+  }
 });
 
 it("opens default navigation without a thread and reports paint at 50ms if frames stall", async () => {

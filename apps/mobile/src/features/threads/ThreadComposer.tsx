@@ -1303,6 +1303,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                 </Animated.View>
                 {embedded && embed.dictationAdapter ? (
                   <MagpieVoiceHud
+                    environmentId={props.environmentId}
                     threadKey={composerDraftKey}
                     onFocus={() => inputRef.current?.focus()}
                     disabled={isSubmissionLocked}

@@ -24,7 +24,14 @@ vi.mock("../../native/magpieBridge", () => ({
   }),
 }));
 vi.mock("../../connection/magpieSession", () => ({
-  requireMagpieSessionTransport: () => ({ getHostState: () => mocks.state, isActive: () => true }),
+  requireMagpieSessionTransport: () => {
+    const prepareSurface = async (session: object, routePath: string) =>
+      new URL((await mocks.prepare({ ...session, routePath })).url);
+    return {
+      nativeSessionForEnvironment: (environmentId: string) =>
+        environmentId === mocks.state.environmentId ? { state: mocks.state, prepareSurface } : null,
+    };
+  },
 }));
 vi.mock("react-native-keyboard-controller", () => ({
   useKeyboardState: (select: (state: { height: number }) => number) =>
@@ -386,7 +393,7 @@ function coordinator(clicksBeforeCard = 1, extraHTML = "") {
 }
 describe("Magpie thread details WebView", () => {
   it("prepares a generation scoped local surface with encoded delegated thread IDs", async () => {
-    await prepareThreadDetailsSurface("env", "delegate%3Achild:1");
+    await prepareThreadDetailsSurface("env", "delegate%3Achild:1", mocks.state);
     expect(mocks.prepare).toHaveBeenLastCalledWith({
       hostId: "host",
       generation: 4,
@@ -511,6 +518,18 @@ describe("Magpie thread details WebView", () => {
     mocks.state = { ...mocks.state, hostId: "other" };
     await act(async () => screen.rerender());
     expect(mocks.prepare).toHaveBeenCalledTimes(3);
+    const previous = screen.container.querySelector("[data-webview]");
+    mocks.state = { ...mocks.state, environmentId: "peer", hostId: "local" };
+    await act(async () => screen.rerender({ environmentId: "peer", threadId: "second:child" }));
+    expect(screen.container.querySelector("[data-webview]")).not.toBe(previous);
+    expect(web().incognito).toBe(true);
+    expect(mocks.prepare).toHaveBeenLastCalledWith({
+      hostId: "local",
+      generation: 5,
+      routePath: "/peer/second%3Achild",
+    });
+    await act(async () => screen.rerender({ environmentId: "direct" }));
+    expect(screen.container.querySelector("[data-webview]")).toBeNull();
   });
   it("discards failed prewarms and recovers a stalled switch only once on the current route", async () => {
     vi.useFakeTimers();

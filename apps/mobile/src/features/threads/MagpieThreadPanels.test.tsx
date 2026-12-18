@@ -732,7 +732,7 @@ describe("Magpie thread panels", () => {
     );
     expect(screen.container.querySelector("pre")).not.toBeNull();
   });
-  it("mounts the native dictation adapter without optional permission gating", async () => {
+  it("mounts native dictation for writable sessions without requiring terminal access", async () => {
     reset();
     const start = vi.fn(),
       stop = vi.fn(),
@@ -744,6 +744,7 @@ describe("Magpie thread panels", () => {
       {
         hostId: "host",
         environmentId: "env",
+        permissions: { readOnly: false, actions: true, terminal: false },
         generation: 1,
         bottomTabInset: 0,
       } as Parameters<typeof createMagpieEmbedConfig>[1],

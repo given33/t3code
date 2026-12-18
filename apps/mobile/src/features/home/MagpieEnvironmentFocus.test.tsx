@@ -1,85 +1,76 @@
-import { RegistryContext } from "@effect/atom-react";
-import type { NavigationState } from "@react-navigation/native";
-import { AtomRegistry } from "effect/reactivity";
-import { act } from "react";
-import { createRoot } from "react-dom/client";
+import { Atom, AtomRegistry } from "effect/reactivity";
 import { afterEach, expect, it, vi } from "vite-plus/test";
-import { MagpieEnvironmentFocus } from "./MagpieEnvironmentFocus";
+import type { MagpieHostInitialProps } from "../../native/magpieBridge";
+import type { WorkspaceSelections } from "../../persistence/mobile-preferences";
+import { resolveMagpieLaunch } from "./MagpieEnvironmentFocus";
 
-const harness = vi.hoisted(() => ({
-  navigate: vi.fn(),
-  select: vi.fn(),
-  change: vi.fn(),
-  selected: "desk" as string | null,
-  environments: [] as { environmentId: string; isEnabled: boolean; connectionState: string }[],
-  projects: [] as { environmentId: string; id: string; archivedAt?: string }[],
-  threads: [] as { environmentId: string; id: string; updatedAt: string }[],
-}));
-vi.mock("@react-navigation/native", () => ({
-  useNavigation: () => ({ navigate: harness.navigate }),
-}));
-vi.mock("../../state/workspace", async () => ({
-  useWorkspaceEnvironments: () => harness.environments,
-  workspaceConnections: {
-    environmentsAtom: (await import("effect/reactivity")).Atom.make(() => harness.environments),
-  },
-}));
-vi.mock("../../state/shell", async () => {
-  const { Atom } = await import("effect/reactivity");
-  return {
-    environmentShell: {
-      statusAtom: Atom.family((id: string) => Atom.make(id === "slow" ? "synchronizing" : "live")),
-    },
-  };
-});
-vi.mock("../../state/atom-registry", () => ({
-  appAtomRegistry: { get: (key: "threads" | "projects") => harness[key] },
-}));
-vi.mock("../../state/threads", () => ({
-  environmentThreadShells: { navigationThreadShellsAtom: "threads" },
-}));
-vi.mock("../../state/projects", () => ({ environmentProjects: { projectsAtom: "projects" } }));
-vi.mock("../layout/workspace/useSelectWorkspaceDetail", () => ({
-  useSelectWorkspaceDetail: () => harness.select,
-}));
-vi.mock("./home-list-options", () => ({
-  useHomeListOptions: () => ({
-    options: { selectedEnvironmentId: harness.selected },
-    setSelectedEnvironmentId: harness.change,
-    setSelectedProjectKey: vi.fn(),
+const workspace = {
+  environments: Atom.make<readonly { environmentId: string; isEnabled: boolean }[]>([]),
+  state: Atom.make({
+    hasConnections: false,
+    hasConnectingEnvironment: false,
+    hasLoadedShellSnapshot: false,
+    isLoadingConnections: false,
+    connectionState: "available",
+    networkStatus: "online",
   }),
-}));
-vi.mock("../../lib/uuid", () => ({ uuidv4: () => "request" }));
+  selections: vi.fn<() => WorkspaceSelections>(),
+  canReopen: vi.fn(() => true),
+};
 
-function setup(phase = "offline") {
-  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+const host: MagpieHostInitialProps = {
+  embeddedMode: "magpie-omni",
+  hostId: "primary",
+  environmentId: "desk",
+  hostLabel: "Desk",
+  generation: 1,
+  httpBaseUrl: "https://desk.invalid/",
+  wsUrl: "wss://desk.invalid/ws",
+  permissions: { readOnly: true, actions: false, terminal: false },
+  bottomTabInset: 0,
+};
+const cloud = { ...host, hostId: "peer", environmentId: "cloud" };
+
+function setup(selections: WorkspaceSelections = {}, initial = host) {
+  vi.useFakeTimers();
+  workspace.selections.mockReturnValue(selections);
   const registry = AtomRegistry.make();
-  const root = createRoot(document.createElement("div"));
-  harness.environments = ["desk", "slow", "disabled", "cloud"].map((environmentId) => ({
-    environmentId,
-    isEnabled: environmentId !== "disabled",
-    connectionState: environmentId === "desk" ? phase : "connected",
-  }));
-  harness.selected = "desk";
-  harness.threads = [
-    { environmentId: "desk", id: "local", updatedAt: "9" },
-    { environmentId: "cloud", id: "older", updatedAt: "1" },
-    { environmentId: "cloud", id: "latest", updatedAt: "2" },
-  ];
-  harness.projects = [];
+  let current = initial;
+  const listeners = new Set<() => void>();
+  const open = vi.fn();
+  const selectionsReady = Promise.resolve();
+  const stop = resolveMagpieLaunch(
+    {
+      registry,
+      selectionsReady,
+      transport: {
+        getHostState: () => current,
+        subscribeWakeups: (listener) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+      },
+    },
+    workspace,
+    open,
+  );
   return {
-    render(name: string, params: object = {}) {
-      const state = { index: 0, routes: [{ name, params }] } as unknown as NavigationState;
-      act(() =>
-        root.render(
-          <RegistryContext value={registry}>
-            <MagpieEnvironmentFocus state={state} primary="desk" />
-          </RegistryContext>,
-        ),
+    open,
+    selectionsReady,
+    stop,
+    update(patch: Partial<Atom.Type<typeof workspace.state>>, environments: string[] = []) {
+      registry.set(
+        workspace.environments,
+        environments.map((environmentId) => ({ environmentId, isEnabled: true })),
       );
+      registry.set(workspace.state, { ...registry.get(workspace.state), ...patch });
+    },
+    activate(next: MagpieHostInitialProps) {
+      current = next;
+      for (const listener of listeners) listener();
     },
     [Symbol.dispose]() {
-      act(() => root.unmount());
+      stop();
       registry.dispose();
     },
   };
@@ -90,72 +81,75 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it("moves a lost native thread to the latest live cloud thread once, skipping disabled and synchronizing peers", () => {
-  using screen = setup();
-  screen.render("Thread", { environmentId: "desk", threadId: "original" });
-  expect(harness.select).toHaveBeenCalledExactlyOnceWith({
-    name: "Thread",
-    params: { environmentId: "cloud", threadId: "latest" },
-  });
-  expect(harness.change).toHaveBeenCalledExactlyOnceWith("cloud");
-  screen.render("Thread", { environmentId: "cloud", threadId: "manual" });
-  screen.render("Thread", { environmentId: "desk", threadId: "manual" });
-  expect(harness.select).toHaveBeenCalledOnce();
+it("keeps the chosen host and a deliberate return to Home when another host is faster", async () => {
+  const threads = { environmentId: "desk", threadId: "chosen" };
+  using screen = setup({ threads });
+  screen.update({ hasConnections: true, hasLoadedShellSnapshot: true }, ["cloud"]);
+  await screen.selectionsReady;
+  expect(screen.open).toHaveBeenCalledExactlyOnceWith(threads);
+  workspace.selections.mockReturnValue({ magpieHome: true });
+  screen.activate({ ...cloud, generation: 2, initialThreadId: "latest" });
+  screen.update({ connectionState: "connected" }, ["cloud", "desk"]);
+  vi.advanceTimersByTime(5000);
+  expect(screen.open).toHaveBeenCalledOnce();
 });
 
-it("does not hijack settings, user drafts or a manually selected remote thread", () => {
-  using screen = setup();
-  screen.render("SettingsEnvironments");
-  screen.render("Thread", { environmentId: "desk", draft: { requestId: "draft" } });
-  screen.render("Thread", { environmentId: "cloud", threadId: "manual" });
-  expect(harness.select).not.toHaveBeenCalled();
-  expect(harness.navigate).not.toHaveBeenCalled();
+it("waits for a paired peer rather than using a stale native thread or the first live host", async () => {
+  const threads = { environmentId: "cloud", threadId: "chosen" };
+  using screen = setup({ threads }, { ...host, initialThreadId: "old" });
+  await screen.selectionsReady;
+  screen.update({ hasConnections: true, hasLoadedShellSnapshot: true }, ["desk"]);
+  expect(screen.open).not.toHaveBeenCalled();
+  screen.activate({ ...host, generation: 2, pairedHosts: [cloud] });
+  expect(screen.open).toHaveBeenCalledExactlyOnceWith(threads);
 });
 
-it("honors an explicit online choice even with a live native host", () => {
-  using screen = setup("connected");
-  harness.selected = "cloud";
-  screen.render("Home");
-  expect(harness.select).toHaveBeenCalledWith({
-    name: "Thread",
-    params: { environmentId: "cloud", threadId: "latest" },
-  });
-});
-
-it("allows a bounded native reconnect before falling back to a live cloud project", () => {
-  vi.useFakeTimers();
-  using screen = setup("connecting");
-  harness.threads = [];
-  harness.projects = [
-    { environmentId: "desk", id: "desk-project" },
-    { environmentId: "cloud", id: "archive", archivedAt: "1" },
-    { environmentId: "cloud", id: "online" },
-  ];
-  screen.render("Home");
-  act(() => vi.advanceTimersByTime(4999));
-  expect(harness.select).not.toHaveBeenCalled();
-  act(() => vi.advanceTimersByTime(1));
-  expect(harness.select).toHaveBeenCalledExactlyOnceWith({
-    name: "Thread",
-    params: { draft: { environmentId: "cloud", projectId: "online", requestId: "request" } },
-  });
-});
-
-it("opens the picker once for an empty environment and allows backing out", () => {
-  using screen = setup();
-  harness.threads = [];
-  screen.render("Home");
-  screen.render("NewTaskProject");
-  screen.render("Home");
-  expect(harness.navigate).toHaveBeenCalledExactlyOnceWith("NewTaskProject");
-});
-
-it("does not navigate to cached or unavailable workspaces when no peer is live", () => {
-  using screen = setup();
-  harness.environments = harness.environments.filter(
-    (environment) => environment.environmentId !== "cloud",
+it("honors Home over a stale host cache and only shows the list when it has a snapshot", async () => {
+  using screen = setup({ magpieHome: true }, { ...host, initialThreadId: "stale" });
+  await screen.selectionsReady;
+  expect(screen.open).not.toHaveBeenCalled();
+  screen.update(
+    { hasConnections: true, hasConnectingEnvironment: true, connectionState: "connecting" },
+    ["desk"],
   );
-  screen.render("Home");
-  expect(harness.select).not.toHaveBeenCalled();
-  expect(harness.navigate).not.toHaveBeenCalled();
+  screen.update({ hasConnectingEnvironment: false, connectionState: "connected" }, ["desk"]);
+  expect(screen.open).not.toHaveBeenCalled();
+  screen.update({ hasLoadedShellSnapshot: true }, ["desk"]);
+  expect(screen.open).toHaveBeenCalledExactlyOnceWith(null);
+});
+
+it("shows an offline workspace without waiting for the startup deadline", async () => {
+  using screen = setup();
+  await screen.selectionsReady;
+  screen.update({ networkStatus: "offline" });
+  expect(screen.open).toHaveBeenCalledExactlyOnceWith(null);
+});
+
+it("releases an empty workspace once even if the host never finishes registering", async () => {
+  using screen = setup();
+  await screen.selectionsReady;
+  vi.advanceTimersByTime(1800);
+  expect(screen.open).toHaveBeenCalledExactlyOnceWith(null);
+  screen.activate({ ...host, initialThreadId: "late" });
+  expect(screen.open).toHaveBeenCalledOnce();
+});
+
+it("does not replace a removed selection with a different task", async () => {
+  workspace.canReopen.mockReturnValueOnce(false);
+  using screen = setup(
+    { threads: { environmentId: "desk", threadId: "gone" } },
+    { ...host, initialThreadId: "old" },
+  );
+  screen.update({ hasConnections: true, hasLoadedShellSnapshot: true }, ["desk", "cloud"]);
+  await screen.selectionsReady;
+  expect(screen.open).toHaveBeenCalledExactlyOnceWith(null);
+});
+
+it("does not navigate over a replacement session after disposal", async () => {
+  using screen = setup();
+  screen.stop();
+  await screen.selectionsReady;
+  screen.activate({ ...host, initialThreadId: "late" });
+  vi.advanceTimersByTime(5000);
+  expect(screen.open).not.toHaveBeenCalled();
 });

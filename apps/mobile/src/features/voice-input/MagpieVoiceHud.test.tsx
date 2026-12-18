@@ -117,6 +117,46 @@ it("keeps one responder through level and partial updates and inserts without su
   expect(insert).toHaveBeenCalledWith("spoken draft", false);
   expect(focus).not.toHaveBeenCalled();
 });
+it("releases peer dictation on an environment switch with the same generation and draft key", async () => {
+  const select = async (environmentId: string) => {
+    await act(async () =>
+      root.render(
+        <MagpieEmbedProvider
+          value={{
+            embeddedMode: "magpie-omni",
+            hostId: "cloud",
+            environmentId: "cloud-env",
+            generation: 2,
+            bottomTabInset: 0,
+            pairedHosts: new Map([
+              [
+                "local-env",
+                {
+                  embeddedMode: "magpie-omni",
+                  hostId: "local",
+                  environmentId: "local-env",
+                  generation: 2,
+                  bottomTabInset: 0,
+                  dictationAdapter: adapter,
+                },
+              ],
+            ]),
+          }}
+        >
+          <Harness environmentId={environmentId} threadKey="draft" onInsert={insert} />
+        </MagpieEmbedProvider>,
+      ),
+    );
+  };
+  await select("local-env");
+  await hold();
+  const requestId = adapter.start.mock.lastCall![0].requestId;
+  const late = listener!;
+  await select("cloud-env");
+  expect(adapter.cancel).toHaveBeenCalledWith(requestId);
+  await act(async () => late({ requestId, type: "final", text: "late" }));
+  expect(insert).not.toHaveBeenCalled();
+});
 it("only taps once per changed target and cancels without inserting", async () => {
   await hold();
   mocks.selection.mockClear();

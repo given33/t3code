@@ -29,8 +29,8 @@ import {
   usePreventRemove,
   useRoute,
 } from "@react-navigation/native";
-import { useEffect, useRef, useState } from "react";
-import { Platform, Pressable, View } from "react-native";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Platform, Pressable, ScrollView as HorizontalScrollView, View } from "react-native";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { KeyboardController, KeyboardStickyView } from "react-native-keyboard-controller";
 
@@ -100,8 +100,6 @@ import {
 } from "../sharing/IncomingShareProvider";
 import { idleShareFlagAtom, idleShareImportPhaseAtom } from "./incomingShareImport";
 import { newTaskFlowKey } from "./new-task-flow-state";
-import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
-import { ConnectionStatusDot } from "../connection/ConnectionStatusDot";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { mobilePreferencesAtom } from "../../state/preferences";
 
@@ -111,6 +109,45 @@ import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 // so the project and environment pickers move into the composer controls instead.
 const SHORT_DRAFT_VIEWPORT_HEIGHT = 380;
 const HEADING_PROJECT_SLOT = "\uE000";
+
+function DraftHeroScroll(props: { readonly hero: ReactNode; readonly compact: ReactNode }) {
+  const sizes = useRef({ viewport: 0, hero: 0 });
+  const [compact, setCompact] = useState(false);
+  const measure = (part: "viewport" | "hero", height: number) => {
+    sizes.current[part] = height;
+    setCompact(sizes.current.hero > sizes.current.viewport);
+  };
+  return (
+    <ScrollView
+      alwaysBounceVertical={false}
+      className="flex-1"
+      contentInsetAdjustmentBehavior="never"
+      contentContainerClassName="grow items-center"
+      keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
+      keyboardShouldPersistTaps="handled"
+      onLayout={(event) => measure("viewport", event.nativeEvent.layout.height)}
+      testID="new-task-hero-scroll"
+    >
+      <View style={{ flexGrow: 1 }} />
+      <View
+        className="w-full"
+        aria-hidden={compact}
+        pointerEvents={compact ? "none" : "auto"}
+        style={compact ? { height: 0, overflow: "hidden" } : undefined}
+      >
+        <View
+          className="w-full py-2"
+          style={compact ? { position: "absolute", top: 0 } : undefined}
+          onLayout={(event) => measure("hero", event.nativeEvent.layout.height)}
+        >
+          {props.hero}
+        </View>
+      </View>
+      {compact ? <View className="w-full">{props.compact}</View> : null}
+      <View style={{ flexGrow: 2 }} />
+    </ScrollView>
+  );
+}
 
 function NewTaskWorkspaceIcon(props: {
   readonly workspaceMode: "local" | "worktree";
@@ -790,15 +827,13 @@ export function NewTaskDraftScreen(props: {
   );
   const headingBefore = headingParts[0] ?? "";
   const headingAfter = headingParts[1] ?? "";
-  const headingBreak = headingBefore.trimEnd().lastIndexOf(" ");
-  const headingFirstLine = headingBreak < 0 ? headingBefore : headingBefore.slice(0, headingBreak);
-  const headingLead = headingBreak < 0 ? "" : headingBefore.slice(headingBreak + 1);
+  const heroEnvironmentControl = <View className="max-w-full">{environmentControl}</View>;
   const hero = flow.isScratchDraft ? (
-    <View className="items-center gap-2 px-6" testID="new-task-hero">
+    <View className="w-full items-center gap-2 px-4" testID="new-task-hero">
       <Text className="text-center text-2xl font-t3-medium tracking-tight text-foreground">
         <T>What should we work on?</T>
       </Text>
-      <View className="flex-row flex-wrap items-center justify-center gap-x-1">
+      <View className="w-full flex-row flex-wrap items-center justify-center gap-x-1">
         <ComposerInlineControl
           accessibilityHint={gt`Opens the project picker`}
           accessibilityLabel={gt`No project`}
@@ -808,42 +843,30 @@ export function NewTaskDraftScreen(props: {
           label={gt`No project`}
           onPress={chooseProject}
         />
-        {environmentControl}
+        {heroEnvironmentControl}
       </View>
       {shareUnavailableNotice}
     </View>
   ) : (
-    <View className="items-center gap-6 px-6" testID="new-task-hero">
-      <View className="w-full items-center gap-1.5">
+    <View className="w-full items-center gap-3 px-4" testID="new-task-hero">
+      <Pressable
+        accessibilityHint={gt`Opens the project picker`}
+        accessibilityLabel={selectedProjectLabel ?? selectedProject.title}
+        accessibilityRole="button"
+        disabled={isComposerInteractionLocked}
+        onPress={chooseProject}
+        className="min-h-[44px] max-w-full justify-center active:opacity-65"
+      >
         <Text className="text-center text-2xl font-t3-medium tracking-tight text-foreground">
-          {headingFirstLine}
+          {headingBefore}
+          <Text className="text-2xl font-t3-medium tracking-tight text-foreground underline">
+            {selectedProjectLabel ?? selectedProject.title}
+          </Text>
+          {headingAfter}
         </Text>
-        <View className="max-w-full flex-row items-center justify-center">
-          <Text className="text-2xl font-t3-medium tracking-tight text-foreground">
-            {headingLead}
-          </Text>
-          <Pressable
-            accessibilityHint={gt`Opens the project picker`}
-            accessibilityLabel={selectedProjectLabel ?? selectedProject.title}
-            accessibilityRole="button"
-            disabled={isComposerInteractionLocked}
-            onPress={chooseProject}
-            className="min-w-0 max-w-[250px] border-b border-foreground-muted active:opacity-65"
-          >
-            <Text
-              className="text-2xl font-t3-medium tracking-tight text-foreground"
-              numberOfLines={1}
-            >
-              {selectedProjectLabel ?? selectedProject.title}
-            </Text>
-          </Pressable>
-          <Text className="text-2xl font-t3-medium tracking-tight text-foreground">
-            {headingAfter}
-          </Text>
-        </View>
-      </View>
+      </Pressable>
 
-      {environmentControl}
+      {heroEnvironmentControl}
       {shareUnavailableNotice}
     </View>
   );
@@ -864,22 +887,15 @@ export function NewTaskDraftScreen(props: {
             overflow: "hidden",
           }}
         >
-          <ScrollView
-            alwaysBounceVertical={false}
-            className="flex-1"
-            contentInsetAdjustmentBehavior="never"
-            contentContainerClassName="grow items-center"
-            contentContainerStyle={{ paddingVertical: 24 }}
-            keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
-            keyboardShouldPersistTaps="handled"
-            showsVerticalScrollIndicator={false}
-            style={{ flex: 1 }}
-            testID="new-task-hero-scroll"
-          >
-            <View style={{ flexGrow: 1 }} />
-            {hero}
-            <View style={{ flexGrow: 2 }} />
-          </ScrollView>
+          <DraftHeroScroll
+            hero={hero}
+            compact={
+              <>
+                {contextControls}
+                {shareUnavailableNotice}
+              </>
+            }
+          />
         </View>
       </NativeScrollEdgeEffectsContext>
     );
@@ -889,44 +905,33 @@ export function NewTaskDraftScreen(props: {
     : (selectedProjectLabel ?? selectedProject.title);
   const contextControls = (
     <View className="flex-row items-center gap-1 px-2">
-      <View className="min-w-0 shrink">
-        <ComposerInlineControl
+      <HorizontalScrollView
+        horizontal
+        className="min-w-0 flex-1"
+        keyboardShouldPersistTaps="handled"
+        alwaysBounceHorizontal={false}
+      >
+        <Pressable
           accessibilityHint={gt`Opens the project picker`}
           accessibilityLabel={gt`Project: ${{ project: contextProjectLabel }}`}
-          chevronDirection="right"
+          accessibilityRole="button"
+          className="min-h-[44px] flex-row items-center gap-1.5 px-2 active:opacity-65"
           disabled={isComposerInteractionLocked}
-          icon="folder"
-          label={contextProjectLabel}
-          maxWidth="100%"
           onPress={chooseProject}
-        />
-      </View>
-      <View className="min-w-0 shrink">
-        <ComposerInlineControl
-          accessibilityLabel={
-            connectionState === "connected"
-              ? gt`Choose environment, ${{ label: selectedEnvironmentLabel }}, Connected`
-              : gt`Choose environment, ${{ label: selectedEnvironmentLabel }}, Offline`
-          }
-          chevronDirection="right"
-          disabled={isComposerInteractionLocked}
-          renderIcon={(size) => (
-            <EnvironmentMachineSymbol
-              kind={resolveEnvironmentMachineKind(selectedEnvironmentServerConfig)}
-              size={size}
-              tintColorClassName="accent-icon-muted"
-            />
-          )}
-          label={selectedEnvironmentLabel}
-          maxWidth="100%"
-          onPress={() => openContextPicker("NewTaskEnvironment")}
-          suffix={
-            connectionState === "connected" ? null : (
-              <ConnectionStatusDot state="error" pulse={false} size={6} />
-            )
-          }
-        />
-      </View>
+        >
+          <SymbolView name="folder" size={14} tintColorClassName="accent-icon-muted" />
+          <Text className="text-sm text-foreground-muted">{contextProjectLabel}</Text>
+          <SymbolView name="chevron.right" size={11} tintColorClassName="accent-icon-muted" />
+        </Pressable>
+      </HorizontalScrollView>
+      <HorizontalScrollView
+        horizontal
+        className="min-w-0 flex-1"
+        keyboardShouldPersistTaps="handled"
+        alwaysBounceHorizontal={false}
+      >
+        {environmentControl}
+      </HorizontalScrollView>
     </View>
   );
 

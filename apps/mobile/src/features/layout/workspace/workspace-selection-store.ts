@@ -34,20 +34,19 @@ import {
 // Only iOS columns reopen a remembered page; Android always opens a tab on its list.
 const REMEMBERS = Platform.OS === "ios";
 
-// Read synchronously when a tab opens, so it lives in memory and is saved when the app leaves
-// the foreground rather than on every chat switch.
 let selections: WorkspaceSelections = {};
 let saved = selections;
 let hydration: Promise<void> | null = null;
+let hydrated = false;
 // The chat a tab switch or a cold start reopened by itself, until the user opens something.
 let reopened: WorkspaceSelections["threads"];
 let reopenings = 0;
 
 function save() {
   const writing = selections;
-  if (saved === writing) return;
+  if (!hydrated || saved === writing) return;
   // Marked saved only once written, so a failed write is retried on the next background.
-  void savePreferencesPatch({ workspaceSelections: writing })
+  void savePreferencesPatch({ workspaceSelections: withoutRouteKeys(writing) })
     .then(() => {
       saved = writing;
     })
@@ -75,18 +74,28 @@ function withoutRouteKeys(saved: WorkspaceSelections | undefined): WorkspaceSele
   };
 }
 
+function magpieHomeSelection(value: WorkspaceSelections): WorkspaceSelections {
+  const { threads: _, threadsDraft: _draft, ...rest } = value;
+  return { ...rest, magpieHome: true };
+}
+
 /** Loads the saved selections once; pages visited before it resolves win over saved ones. */
 export function hydrateWorkspaceSelections() {
   if (!REMEMBERS) return Promise.resolve();
   hydration ??= loadPreferences()
-    .then((preferences) => {
-      selections = { ...withoutRouteKeys(preferences.workspaceSelections), ...selections };
-      saved = selections;
+    .then((preferences) => withoutRouteKeys(preferences.workspaceSelections))
+    .catch(() => ({}))
+    .then((stored) => {
+      const changed = selections !== saved;
+      saved = stored;
+      selections = changed ? { ...stored, ...selections } : stored;
+      if (selections.magpieHome && selections.threads) selections = magpieHomeSelection(selections);
+      hydrated = true;
       AppState.addEventListener("change", (status) => {
         if (status !== "active") save();
       });
-    })
-    .catch(() => undefined);
+      if (changed) save();
+    });
   return hydration;
 }
 
@@ -109,6 +118,20 @@ export function recordWorkspaceSelections(state: NavigationState | undefined) {
   ) {
     reopened = undefined;
   }
+}
+
+export function recordMagpieWorkspaceSelections(state: NavigationState) {
+  if (!REMEMBERS) return;
+  const previous = selections;
+  recordWorkspaceSelections(state);
+  if (state.routes[state.index]?.name === "Home") {
+    if (selections.magpieHome && !selections.threads) return;
+    selections = magpieHomeSelection(selections);
+    reopened = undefined;
+  } else if (selections.threads !== previous.threads) {
+    selections = { ...selections, magpieHome: false };
+  }
+  if (previous !== selections) save();
 }
 
 function sameThread(

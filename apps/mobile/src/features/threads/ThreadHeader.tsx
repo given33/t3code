@@ -185,7 +185,7 @@ export function ThreadHeader(props: {
         subtitle={props.subtitle}
         onReturnToThread={props.onReturnToThread}
       >
-        {!embed.environmentId || props.gitControls.environmentId === embed.environmentId ? (
+        {embed.hostId && props.gitControls.environmentId === embed.environmentId ? (
           <Pressable
             id={
               threadRef

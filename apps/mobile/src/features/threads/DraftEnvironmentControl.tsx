@@ -27,14 +27,14 @@ export function DraftEnvironmentControl(props: {
       }
       disabled={props.disabled}
       onPress={props.onChooseEnvironment}
-      className="flex-row items-center gap-1.5 rounded-xl px-3 py-2 active:opacity-65"
+      className="min-h-[44px] flex-row items-center justify-center gap-1.5 rounded-xl px-3 py-2 active:opacity-65"
     >
       <EnvironmentMachineSymbol
         kind={props.machineKind}
         size={13}
         tintColorClassName="accent-icon-muted"
       />
-      <Text className="shrink text-sm text-foreground-muted" numberOfLines={1}>
+      <Text className="min-w-0 shrink text-center text-sm text-foreground-muted">
         <T>
           on <Var>{props.label}</Var>
         </T>
