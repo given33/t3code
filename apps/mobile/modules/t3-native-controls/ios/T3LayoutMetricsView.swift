@@ -12,10 +12,15 @@ final class T3KeyboardViewport: ExpoView {
     super.didMoveToWindow()
     let center = NotificationCenter.default
     center.removeObserver(self, name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
+    center.removeObserver(self, name: UIScene.didActivateNotification, object: nil)
     keyboardFrame = nil
-    if window != nil {
+    if let window {
       center.addObserver(self, selector: #selector(keyboardChanged),
                          name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
+      if let scene = window.windowScene {
+        center.addObserver(self, selector: #selector(sceneDidActivate),
+                           name: UIScene.didActivateNotification, object: scene)
+      }
     }
     updatePosition()
   }
@@ -23,6 +28,13 @@ final class T3KeyboardViewport: ExpoView {
   override func layoutSubviews() {
     super.layoutSubviews()
     updatePosition()
+  }
+
+  @objc private func sceneDidActivate(_ note: Notification) {
+    // A suspended scene may miss the closing frame. Read its own live guide again.
+    keyboardFrame = nil
+    updatePosition()
+    setNeedsLayout()
   }
 
   @objc private func keyboardChanged(_ note: Notification) {
@@ -43,10 +55,14 @@ final class T3KeyboardViewport: ExpoView {
     if followsKeyboard, let window, let superview, bounds.height > 0 {
       let keyboard = keyboardFrame.map { window.convert($0, from: window.screen.coordinateSpace) }
         ?? window.keyboardLayoutGuide.layoutFrame
-      // Ignore floating keyboards. Measure from the untransformed parent so a
+      // A floating keyboard can span a narrow iPad window. Match keyboard-controller's
+      // screen-width check for notifications; UIKit's guide already ignores undocked keyboards.
+      let docked = keyboardFrame.map { $0.width.rounded() >= window.screen.bounds.width.rounded() } ?? true
+      // Measure from the untransformed parent so a
       // second layout pass cannot feed the previous lift back into the result.
       let bottom = superview.convert(CGPoint(x: center.x, y: center.y + bounds.height / 2), to: window)
-      if keyboard.maxY >= window.bounds.maxY - 0.5 && keyboard.minX <= bottom.x && bottom.x <= keyboard.maxX {
+      if docked, keyboard.maxY >= window.bounds.maxY - 0.5,
+         keyboard.minX <= bottom.x, bottom.x <= keyboard.maxX {
         lift = max(0, bottom.y - keyboard.minY - bottomReservation)
       }
     }

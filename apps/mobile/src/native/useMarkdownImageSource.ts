@@ -1,5 +1,4 @@
 import { getCachedMedia, localizeMagpieAssetUrl } from "../connection/magpieSession";
-import { assetImageCacheKey } from "../lib/assetImageSource";
 import { resolveFilesystemReadAccess } from "@t3tools/client-runtime/state/filesystem";
 import { useEnvironmentPresentation } from "../state/presentation";
 import { useEnvironmentQuery } from "../state/query";
@@ -12,7 +11,12 @@ import { useCallback } from "react";
 import * as Option from "effect/Option";
 
 import { m } from "../i18n/messages";
-import { assetEnvironment, immutableMediaKey } from "../state/assets";
+import {
+  assetEnvironment,
+  captureAssetRequest,
+  immutableMediaKey,
+  nativeMediaKey,
+} from "../state/assets";
 import { environmentSession, usePreparedConnection } from "../state/session";
 import { useAtomQueryRunner } from "../state/use-atom-query-runner";
 
@@ -48,9 +52,11 @@ export function useMarkdownImageSource(props: {
       if (media?.access === "direct") return { uri: normalizeNativeMarkdownUrl(media.uri) };
       if (captured || media === null || media.access === "unavailable")
         throw new Error("Markdown image is unavailable");
+      const { current } = captureAssetRequest(environmentId, media.resource);
       const cacheKey = immutableMediaKey(environmentId, media.resource);
       if (cacheKey) {
-        const uri = await getCachedMedia(cacheKey);
+        const uri = await getCachedMedia(cacheKey, environmentId);
+        if (!current()) throw new Error("Markdown image is unavailable");
         if (uri) return { uri };
       }
       if (
@@ -63,18 +69,20 @@ export function useMarkdownImageSource(props: {
       )
         throw new Error("Markdown image is unavailable");
       const result = await createUrl({ environmentId, input: { resource: media.resource } });
-      if (result._tag !== "Success") throw new Error("Could not authorize Markdown image");
+      if (result._tag !== "Success" || !current())
+        throw new Error("Could not authorize Markdown image");
       const uri = resolveAssetUrl(httpBaseUrl, result.value.relativeUrl);
       if (uri === null) throw new Error("Markdown image URL is invalid");
-      return {
-        uri: await localizeMagpieAssetUrl(
-          uri,
-          undefined,
-          undefined,
-          undefined,
-          assetImageCacheKey(environmentId, media.resource, result.value.fileRevision),
-        ),
-      };
+      const local = await localizeMagpieAssetUrl(
+        uri,
+        undefined,
+        undefined,
+        undefined,
+        nativeMediaKey(environmentId, media.resource, result.value.fileRevision),
+        environmentId,
+      );
+      if (!current()) throw new Error("Markdown image is unavailable");
+      return { uri: local };
     },
     [
       captured,

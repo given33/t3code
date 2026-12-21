@@ -163,7 +163,12 @@ vi.mock("../state/assets", () => ({
     const url = await audio.refresh();
     return url === null ? null : { url };
   },
-  useAssetUrlState: () => ({ _tag: "Success", url: "https://example.com/clip.mp4" }),
+  useAssetUrlState: () => ({
+    _tag: "Success",
+    url: "https://example.com/clip.mp4",
+    expiresAt: Number.MAX_SAFE_INTEGER,
+  }),
+  mediaReadScope: () => "filesystem:read",
   assetEnvironment: {},
 }));
 vi.mock("../features/threads/ThreadMarkdownVideo", async (importOriginal) => {
@@ -189,10 +194,21 @@ vi.mock("../state/projects", () => ({
 }));
 vi.mock("../state/server", () => ({ serverEnvironment: {} }));
 vi.mock("../state/session", () => ({
+  environmentSession: { sessionStateAtom: () => "session" },
   readEnvironmentScope: () => true,
   usePreparedConnection: () => ({ _tag: "Some", value: { httpBaseUrl: "https://example.com" } }),
 }));
-vi.mock("../state/atom-registry", () => ({ appAtomRegistry: {} }));
+vi.mock("../state/query", () => ({
+  useEnvironmentQuery: () => ({
+    data: { authenticated: true, sessionId: "viewer", permissions: ["filesystem:read"] },
+    error: null,
+  }),
+}));
+vi.mock("../state/atom-registry", () => ({
+  appAtomRegistry: {
+    get: () => ({ _tag: "Success", value: { authenticated: true, sessionId: "viewer" } }),
+  },
+}));
 vi.mock("../state/threads", () => ({ environmentThreadShells: {}, threadEnvironment: {} }));
 vi.mock("../state/entities", () => ({
   useLiveThreadLinkLabels: (text: string) => text,

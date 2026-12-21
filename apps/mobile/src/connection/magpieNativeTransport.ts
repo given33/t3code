@@ -675,6 +675,7 @@ export function createMagpieNativeTransport(
     preparePreviewSurface: typeof preparePreviewSurface;
     fetch: typeof fetchNative;
     createSocket: typeof createSocket;
+    getCachedMedia: typeof getCachedMedia;
     download: typeof download;
     upload: typeof upload;
     getHostState: () => MagpieHostInitialProps;
@@ -718,11 +719,16 @@ export function createMagpieNativeTransport(
   function nativeSessionForEnvironment(environmentId: string) {
     if (!current(layerHandle)) return null;
     if (state.environmentId === environmentId)
-      return directOnly ? null : { state, dictation, prepareSurface };
+      return directOnly ? null : { state, dictation, prepareSurface, getCachedMedia };
     for (const peer of peers.values()) {
       const target = peer.getHostState();
       if (target.environmentId === environmentId)
-        return { state: target, dictation: peer.dictation, prepareSurface: peer.prepareSurface };
+        return {
+          state: target,
+          dictation: peer.dictation,
+          prepareSurface: peer.prepareSurface,
+          getCachedMedia: peer.getCachedMedia,
+        };
     }
     return null;
   }

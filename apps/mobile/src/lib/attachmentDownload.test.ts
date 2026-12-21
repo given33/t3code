@@ -1,4 +1,6 @@
+import { EnvironmentId } from "@t3tools/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import * as magpieSession from "../connection/magpieSession";
 
 const mocks = vi.hoisted(() => ({
   directories: new Set<string>(),
@@ -147,6 +149,31 @@ describe("downloadAndShareAttachment", () => {
 });
 
 describe("attachment preview files", () => {
+  it("passes the owning environment to native download and never retries a host mismatch over HTTP", async () => {
+    const environmentId = EnvironmentId.make("peer");
+    const signal = new AbortController().signal;
+    const localize = vi
+      .spyOn(magpieSession, "localizeMagpieAssetUrl")
+      .mockRejectedValueOnce(new Error("Magpie host changed."));
+    try {
+      await expect(
+        downloadAttachmentForPreview({ ...input, environmentId, signal }),
+      ).rejects.toThrow();
+      expect(localize).toHaveBeenCalledWith(
+        input.url,
+        signal,
+        "report.pdf",
+        undefined,
+        undefined,
+        environmentId,
+      );
+      expect(mocks.download).not.toHaveBeenCalled();
+      expect(mocks.share).not.toHaveBeenCalled();
+    } finally {
+      localize.mockRestore();
+    }
+  });
+
   it("downloads for playback without requiring a share sheet and removes the file on close", async () => {
     mocks.available.mockResolvedValue(false);
     const file = await downloadAttachmentForPreview({

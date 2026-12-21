@@ -6,6 +6,13 @@ type ThreadFeedEndState = Pick<
   "isAtEnd" | "isFollowingEnd" | "distanceFromEnd"
 >;
 
+// LegendList reserves max(anchor space, composer coverage) below the last row.
+// Only the uncovered part can absorb keyboard movement without obscuring the reply.
+export function resolveThreadFeedKeyboardClearance(anchorSpace: number, coverage: number) {
+  "worklet";
+  return Math.max(0, anchorSpace - coverage);
+}
+
 export function resolveThreadFeedKeyboardStart(input: {
   readonly event: "focus" | "start";
   readonly opening: boolean;

@@ -1,5 +1,6 @@
 import { formatFilePathForClipboard } from "@t3tools/client-runtime/media-actions";
-import { fileBasename } from "@t3tools/shared/path";
+import { extractMarkdownLinkHrefs, parseMarkdownFileLink } from "@t3tools/shared/markdownLinks";
+import { fileBasename, isNetworkPath, isWindowsAbsolutePath } from "@t3tools/shared/path";
 import type { ThreadId } from "@t3tools/contracts";
 import { resolveMarkdownLinkPresentation } from "../../lib/markdownLinks";
 import type { MarkdownFileContextMenu } from "../../native/SelectableMarkdownText.types";
@@ -18,6 +19,51 @@ import {
 export interface FileChipTarget {
   readonly fullPath?: string;
   readonly relativePath?: string;
+}
+
+export function replyDownloadLinks(
+  markdown: string,
+  workspaceRoot: string | null | undefined,
+  threadId: ThreadId,
+  attachments: ReadonlyArray<{ readonly name: string }>,
+) {
+  if (!workspaceRoot || !isAbsolutePath(workspaceRoot) || isNetworkPath(workspaceRoot)) return [];
+  if (/^(?:[a-z]:)?[\\/]+$/i.test(workspaceRoot)) return [];
+  const windows = isWindowsAbsolutePath(workspaceRoot);
+  const key = (path: string) => (windows ? path.toLowerCase() : path);
+  const attached = new Set(attachments.map(({ name }) => key(fileBasename(name))));
+  const seen = new Set<string>();
+  const downloads = [];
+  for (const href of extractMarkdownLinkHrefs(markdown)) {
+    const file = parseMarkdownFileLink(href);
+    if (!file || file.line !== undefined || isNetworkPath(file.path)) continue;
+    if (/^(?:~|\\)|[\\/]$|(?:^|[\\/])\.\.(?:[\\/]|$)/.test(file.path)) continue;
+    const path = resolveWorkspaceRelativeFilePath(workspaceRoot, file.path);
+    // Only send a literal relative path. The host also expands a leading tilde.
+    if (
+      !path ||
+      path !== path.trim() ||
+      path.length > 4096 ||
+      /^~|[:?#\p{Cc}]|%[\da-f]{2}|(?:^|\/)\.|[. ](?:\/|$)/iu.test(path)
+    )
+      continue;
+    const name = fileBasename(path);
+    const dot = name.lastIndexOf(".");
+    if (dot <= 0 || attached.has(key(name)) || seen.has(key(path))) continue;
+    seen.add(key(path));
+    downloads.push({
+      name,
+      mimeType: hostPreviewMimeTypeFromExtension(name.slice(dot)) ?? "application/octet-stream",
+      resource: {
+        _tag: "media-file",
+        threadId,
+        path,
+        disposition: "attachment",
+        hostOnly: true,
+      } as const,
+    });
+  }
+  return downloads;
 }
 
 export function fileChipClipboardPath(

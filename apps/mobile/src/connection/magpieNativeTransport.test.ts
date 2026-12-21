@@ -12,7 +12,7 @@ import * as Socket from "effect/socket/Socket";
 import { createMagpieNativeTransport, magpieHostState } from "./magpieNativeTransport";
 import { createMagpieEmbedConfig } from "./magpieEmbedConfig";
 import { magpieEmbedForEnvironment } from "../features/threads/MagpieEmbedContext";
-import { attachMagpieSessionTransport } from "./magpieSession";
+import { attachMagpieSessionTransport, getCachedMedia } from "./magpieSession";
 import { prepareThreadDetailsSurface } from "../features/threads/magpieThreadDetailsWebViewBridge";
 import type {
   MagpieBridgeEvents,
@@ -268,6 +268,30 @@ describe("Magpie native transport", () => {
     const pending = transport.getCachedMedia(cacheKey);
     transport.activateHost({ ...initial, generation: 2 });
     await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+  });
+  it("looks up the selected peer's media and rejects a late hit after removal", async () => {
+    const { transport, bridge } = harness();
+    const detach = attachMagpieSessionTransport(transport);
+    const lookup = vi.fn(async () => ({ fileUri: "file:///cache/peer.png", byteLength: 12 }));
+    Object.assign(bridge, { getCachedMedia: lookup });
+    const environment = EnvironmentId.make(peer.environmentId);
+    try {
+      transport.activateHost({ ...initial, pairedHosts: [peer] });
+      expect(await getCachedMedia("fixture", environment)).toBe("file:///cache/peer.png");
+      expect(lookup).toHaveBeenCalledWith({
+        hostId: peer.hostId,
+        generation: peer.generation,
+        cacheKey: "fixture",
+      });
+      const pending = getCachedMedia("fixture", environment);
+      transport.activateHost(initial);
+      await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+      expect(await getCachedMedia("fixture", environment)).toBeNull();
+      expect(lookup).toHaveBeenCalledTimes(2);
+    } finally {
+      detach();
+      transport.dispose();
+    }
   });
   it("only wakes the live surface for a matching host and generation", () => {
     const { transport, emit, listeners } = harness();

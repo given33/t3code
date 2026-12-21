@@ -210,8 +210,11 @@ export function detailsCoordinatorScript(routePath: string) {
       setClass("magpie-feature",mode==="feature");
       if(ready){setClass("magpie-booting",false);resetRetries();}
       if(onRoute&&mode==="details"&&!card&&!retryTimer&&attempts<16){
-        const toggle=document.querySelector("[data-thread-panel-toggle] button");
-        if(toggle&&!toggle.disabled){
+        const toggle=Array.from(document.querySelectorAll("[data-thread-panel-toggle] button,button[data-thread-panel-toggle]")).find(button=>
+          !button.disabled&&!button.closest('[hidden],[inert],[aria-hidden="true"],[aria-disabled="true"],[data-workspace-unavailable="true"]')&&
+          [...button.getClientRects()].some(rect=>rect.width>0&&rect.height>0)
+        );
+        if(toggle){
           const delay=Math.min(1000,50*2**attempts++);
           retryTimer=window.setTimeout(()=>{retryTimer=0;schedule();},delay);
           if(!candidate&&!toggle.matches('[aria-expanded="true"],[aria-pressed="true"],[data-popup-open],[data-pressed]')){
@@ -244,7 +247,7 @@ export function detailsCoordinatorScript(routePath: string) {
       this.setRoute(nextRoute);schedule();
     },refreshVisible(nextRoute){
       if(disposed)return;
-      handedOff=false;
+      handedOff=false;last="";
       this.resume(nextRoute);
       window.dispatchEvent(new Event("focus"));
       window.dispatchEvent(new Event("online"));
@@ -305,12 +308,15 @@ export function detailsCoordinatorScript(routePath: string) {
       if(matchesRoute()!==(webPanel||root.classList.contains("magpie-thread-route"))){schedule();return;}
       for(const record of records){
         if(record.target===root)continue;
-        if(record.type==="childList"?Array.from(record.addedNodes).some(affectsPanel)||Array.from(record.removedNodes).some(affectsPanel):affectsPanel(record.target)||record.target.closest("[data-thread-panel-toggle]")){
+        const changed=record.type==="childList"
+          ? Array.from(record.addedNodes).some(affectsPanel)||Array.from(record.removedNodes).some(affectsPanel)
+          : affectsPanel(record.target);
+        if(changed||record.target.closest?.("[data-thread-panel-toggle]")){
           schedule();return;
         }
       }
     });
-    const observe=()=>observer.observe(root,{subtree:true,childList:true,attributes:true,attributeFilter:["data-workspace-focus-key","data-workspace-unavailable","data-preview-panel-mode","data-state","data-open","data-closed","data-ending-style","aria-expanded","aria-hidden","hidden","style","class","disabled"]});
+    const observe=()=>observer.observe(root,{subtree:true,childList:true,attributes:true,attributeFilter:["data-workspace-focus-key","data-workspace-unavailable","data-preview-panel-mode","data-state","data-open","data-closed","data-ending-style","aria-expanded","aria-hidden","aria-disabled","inert","hidden","style","class","disabled"]});
     observe();
     window.__MAGPIE_WEB_DETAILS__.dispose=()=>{
       root.classList.remove("magpie-pad","magpie-panel","magpie-resized");root.style.removeProperty("--magpie-panel-width");

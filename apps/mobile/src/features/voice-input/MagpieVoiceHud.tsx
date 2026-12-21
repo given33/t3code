@@ -1,6 +1,6 @@
 import * as Haptics from "expo-haptics";
 import { useGT, useLocale } from "gt-react-native";
-import { memo, useEffect, useRef, useState, type ComponentRef } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState, type ComponentRef } from "react";
 import {
   AppState,
   Keyboard,
@@ -34,7 +34,8 @@ import {
   type MagpieVoiceState,
   type VoiceTarget,
 } from "../threads/MagpieVoiceSession";
-import { useNativeLayoutMetrics } from "../../native/native-layout-metrics";
+import { useDeviceType, useNativeLayoutMetrics } from "../../native/native-layout-metrics";
+import { useComposerPopoverHost } from "../threads/ComposerPopoverHost";
 import { getMagpieOmniBridge } from "../../native/magpieBridge";
 import {
   SILENCE,
@@ -42,6 +43,7 @@ import {
   useVoiceSessionKey,
   voiceBubbleFrame,
   type MagpieVoiceHudProps,
+  type VoiceColumn,
 } from "./MagpieVoiceHud.logic";
 
 const ease = Easing.out(Easing.cubic);
@@ -335,7 +337,7 @@ function VoiceStage({
       pointerEvents={locked ? "auto" : "none"}
       accessibilityViewIsModal={locked}
       onAccessibilityEscape={() => complete("cancel")}
-      style={styles.stage}
+      style={[styles.stage, hud.column]}
     >
       <Animated.View style={[styles.mask, mask]} />
       <Animated.View style={[styles.bubble, { bottom: bubbleBottom }, bubble]}>
@@ -457,6 +459,10 @@ export function MagpieVoiceHud(props: MagpieVoiceHudProps) {
 function VoiceHudSession(props: MagpieVoiceHudProps) {
   const window = useWindowDimensions();
   const metrics = useNativeLayoutMetrics();
+  const pad = useDeviceType() === "pad";
+  const host = useComposerPopoverHost();
+  const pane = pad ? host : null;
+  const [column, setColumn] = useState<VoiceColumn | null>(null);
   const insets = useSafeAreaInsets();
   const safe = metrics?.safeArea ?? insets;
   const keyboardHeight = useKeyboardState((keyboard) => keyboard.height);
@@ -467,6 +473,8 @@ function VoiceHudSession(props: MagpieVoiceHudProps) {
   const levels = useSharedValue(SILENCE);
   const [bridge] = useState(getMagpieOmniBridge);
   const hud = useVoiceHud(props, {
+    pad,
+    column,
     width: metrics?.width ?? window.width,
     height: metrics?.height ?? window.height,
     ...safe,
@@ -480,6 +488,21 @@ function VoiceHudSession(props: MagpieVoiceHudProps) {
     scale: (value) => micScale.set(withTiming(value, { duration: 85 })),
   });
   const { stageVisible, session } = hud;
+  const overlayVisible = stageVisible || !!hud.toast || hud.state.phase === "finishing";
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measure the conversation column in the RN portal's coordinates without following the keyboard's vertical transform
+  useLayoutEffect(() => {
+    if (!pane || !overlayVisible) return;
+    let cancelled = false;
+    pane.hostRef.current?.measure((_x, _y, width, _height, left) => {
+      if (cancelled || width <= 0) return;
+      setColumn((current) =>
+        current?.left === left && current.width === width ? current : { left, width },
+      );
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [pane, overlayVisible]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- synchronize native tab visibility and release dictation when the app loses foreground focus
   useEffect(() => {
     if (!stageVisible) return;
@@ -536,6 +559,7 @@ function VoiceHudSession(props: MagpieVoiceHudProps) {
             style={[
               styles.stage,
               { ...safe, bottom: Math.max(safe.bottom, keyboardHeight), justifyContent: "center" },
+              column,
             ]}
           >
             <Text accessibilityRole="alert" style={styles.toast}>

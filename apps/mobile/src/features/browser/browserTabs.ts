@@ -15,6 +15,23 @@ export function browserTabUrl(tab: PreviewSessionSnapshot) {
   return tab.navStatus._tag === "Idle" ? "" : tab.navStatus.url;
 }
 
+export function deviceBrowserOrigin(value: string): string | null {
+  try {
+    const url = new URL(value);
+    if (
+      url.protocol !== "https:" ||
+      url.username ||
+      url.password ||
+      loopbackUrlForDevice(value) !== null ||
+      /(^|\.)localhost\.?$|^127\.|^\[::ffff:7f[\da-f]{2}:/i.test(url.hostname)
+    )
+      return null;
+    return url.origin;
+  } catch {
+    return null;
+  }
+}
+
 export function browserTabTitle(tab: PreviewSessionSnapshot, resolve: MessageResolver = m) {
   if (tab.navStatus._tag === "Idle") return resolve(msg("New tab"));
   if (tab.navStatus.title.trim()) return tab.navStatus.title;

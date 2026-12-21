@@ -133,6 +133,7 @@ function ThreadDetailsSurface(
   const motion = useMagpiePanelMotion(props.visible, -12);
   const surface = useRef<ViewInstance>(null);
   const web = useRef<WebView<object>>(null);
+  const retired = useRef(false);
   const ready = useRef<string | null>(null);
   const loadingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const clearLoadingTimer = useCallback(() => {
@@ -197,6 +198,7 @@ function ThreadDetailsSurface(
     }
   }, [routePath, hidden, visible, syncPlacement]);
   const fail = () => {
+    if (retired.current) return;
     clearLoadingTimer();
     onFailure();
   };
@@ -229,6 +231,7 @@ function ThreadDetailsSurface(
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Acquires a native generation-scoped surface and ignores its response after unmount.
   useEffect(() => {
     let active = true;
+    retired.current = false;
     void prepareThreadDetailsSurface(
       initialRoute.environmentId,
       initialRoute.threadId,
@@ -238,13 +241,12 @@ function ThreadDetailsSurface(
         if (active) setUrl(value);
       },
       () => {
-        if (active) {
-          onFailure();
-        }
+        if (active) onFailure();
       },
     );
     return () => {
       active = false;
+      retired.current = true;
       if (loadingTimer.current !== null) clearTimeout(loadingTimer.current);
     };
   }, [initialRoute, onFailure]);
@@ -338,6 +340,7 @@ function ThreadDetailsSurface(
               return false;
             }}
             onMessage={(event) => {
+              if (retired.current) return;
               const state = parseDetailsViewState(event.nativeEvent.data);
               if (state && "type" in state) {
                 if (state.type === "handoff") {
@@ -370,13 +373,18 @@ function ThreadDetailsSurface(
               }
             }}
             onLoadStart={() => {
+              if (retired.current) return;
               clearLoadingTimer();
               ready.current = null;
               setReadyRoute(null);
               startLoadingTimer();
             }}
             onLoadEnd={() => {
-              web.current?.injectJavaScript(detailsThemeScript(themeAppearance, locale));
+              if (retired.current) return;
+              // WebKit may replace the initial document during the one-use loopback redirect.
+              web.current?.injectJavaScript(
+                detailsThemeScript(themeAppearance, locale) + detailsCoordinatorScript(routePath),
+              );
               syncVisibility();
               startLoadingTimer();
             }}

@@ -470,6 +470,31 @@ it("restores the selected peer before mounting navigation, even when the host up
   }
 });
 
+it("retries rejected first paint and resends for a promoted host while navigation reattaches", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const bridge = {
+    notifyFirstPaint: mocks.notifyFirstPaint.mockRejectedValueOnce(new Error("not ready")),
+    notifyRouteChanged: mocks.notifyRouteChanged,
+  } as unknown as MagpieOmniBridge;
+  const session = createMagpieSessionsSession(bridge, host, true);
+  try {
+    await act(async () =>
+      root.render(<MagpieSessionsApp host={host} bridge={bridge} session={session} />),
+    );
+    await act(async () => mocks.frames.shift()!(0));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(mocks.notifyFirstPaint).toHaveBeenCalledTimes(2);
+    mocks.navigationReady.mockReturnValue(false);
+    session.activateHost!({ ...host, generation: 2 });
+    expect(mocks.notifyFirstPaint).toHaveBeenLastCalledWith({ hostId: "host", generation: 2 });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(mocks.notifyFirstPaint).toHaveBeenCalledTimes(3);
+  } finally {
+    mocks.navigationReady.mockReturnValue(true);
+    await act(async () => session.dispose());
+  }
+});
+
 it("opens default navigation without a thread and reports paint at 50ms if frames stall", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const bridge = {

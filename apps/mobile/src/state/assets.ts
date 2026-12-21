@@ -22,6 +22,9 @@ import { msg, useMessages } from "gt-react-native";
 import { m } from "../i18n/messages";
 import {
   AssetAttachmentNotFoundError,
+  AuthFilesystemReadScope,
+  AuthOrchestrationReadScope,
+  sessionGrantsScope,
   type AssetResource,
   type EnvironmentId,
 } from "@t3tools/contracts";
@@ -47,36 +50,66 @@ class NativeAssetDownloadError extends Schema.TaggedError<NativeAssetDownloadErr
   "NativeAssetDownloadError",
   {},
 ) {}
-function currentSessionId(environmentId: EnvironmentId) {
+function currentSession(environmentId: EnvironmentId) {
   const session = appAtomRegistry.get(environmentSession.sessionStateAtom(environmentId));
-  return AsyncResult.isSuccess(session) && session.value.authenticated
-    ? session.value.sessionId
-    : null;
+  return AsyncResult.isSuccess(session) && session.value.authenticated ? session.value : null;
 }
 
-export function immutableMediaKey(environmentId: EnvironmentId, resource: AssetResource) {
-  if (resource._tag !== "attachment" && resource._tag !== "tool-output-image") return undefined;
-  const transport = getMagpieSessionTransport();
-  if (!transport?.isActive() || transport.getHostState().environmentId !== environmentId)
+export function mediaReadScope(resource: AssetResource | null) {
+  return resource?._tag === "media-file" ||
+    resource?._tag === "workspace-file" ||
+    resource?._tag === "draft-workspace-file"
+    ? AuthFilesystemReadScope
+    : AuthOrchestrationReadScope;
+}
+
+export function nativeMediaKey(
+  environmentId: EnvironmentId,
+  resource: AssetResource,
+  fileRevision?: string,
+  session = currentSession(environmentId),
+) {
+  if (resource._tag === "attachment" && resource.renderIntent) return undefined;
+  if (!getMagpieSessionTransport()?.nativeSessionForEnvironment(environmentId)) return undefined;
+  if (!session?.sessionId || !sessionGrantsScope(session, mediaReadScope(resource)))
     return undefined;
-  const sessionId = currentSessionId(environmentId);
-  return sessionId
-    ? JSON.stringify([sessionId, assetImageCacheKey(environmentId, resource)])
+  const identity = assetImageCacheKey(environmentId, resource, fileRevision);
+  if (!identity) return undefined;
+  const key = JSON.stringify([session.sessionId, identity]);
+  const maxKeyBytes = 4096;
+  return key.length * 3 <= maxKeyBytes || new TextEncoder().encode(key).length <= maxKeyBytes
+    ? key
     : undefined;
 }
-function nativeMediaLookup(environmentId: EnvironmentId, resource: AssetResource) {
-  const cacheKey = immutableMediaKey(environmentId, resource);
-  const host = getMagpieSessionTransport()?.getHostState();
-  return cacheKey && host ? { cacheKey, hostId: host.hostId, generation: host.generation } : null;
+
+export function immutableMediaKey(
+  environmentId: EnvironmentId,
+  resource: AssetResource,
+  session = currentSession(environmentId),
+) {
+  return resource._tag === "attachment" || resource._tag === "tool-output-image"
+    ? nativeMediaKey(environmentId, resource, undefined, session)
+    : undefined;
 }
-const cachedMediaAtom = Atom.family(
-  (key: { readonly cacheKey: string; readonly generation: number; readonly hostId: string }) =>
-    Atom.make(
-      Effect.tryPromise({
-        try: () => getCachedMedia(key.cacheKey),
-        catch: () => new NativeAssetDownloadError({}),
-      }),
-    ).pipe(Atom.setIdleTTL(30_000)),
+function nativeMediaLookup(
+  environmentId: EnvironmentId,
+  resource: AssetResource,
+  session = currentSession(environmentId),
+) {
+  const cacheKey = immutableMediaKey(environmentId, resource, session);
+  if (!cacheKey) return null;
+  const host = getMagpieSessionTransport()?.nativeSessionForEnvironment(environmentId)?.state;
+  return host
+    ? { environmentId, cacheKey, hostId: host.hostId, generation: host.generation }
+    : null;
+}
+const cachedMediaAtom = Atom.family((key: NonNullable<ReturnType<typeof nativeMediaLookup>>) =>
+  Atom.make(
+    Effect.tryPromise({
+      try: () => getCachedMedia(key.cacheKey, key.environmentId),
+      catch: () => new NativeAssetDownloadError({}),
+    }),
+  ).pipe(Atom.setIdleTTL(30_000)),
 );
 const noCachedMediaAtom = Atom.make(AsyncResult.success<string | null>(null));
 const localAssetUrlAtom = Atom.family(
@@ -106,6 +139,7 @@ const localAssetUrlAtom = Atom.family(
             if (key.immutable && key.cacheKey && uri.startsWith("file://")) {
               get.refresh(
                 cachedMediaAtom({
+                  environmentId: key.environmentId,
                   cacheKey: key.cacheKey,
                   generation: key.generation,
                   hostId: key.hostId,
@@ -125,14 +159,15 @@ function useNativeAssetState(
   immutable = false,
 ): AssetUrlState {
   const transport = getMagpieSessionTransport();
+  const host = environmentId ? transport?.nativeSessionForEnvironment(environmentId)?.state : null;
   const local = state._tag === "Success" && state.url.startsWith("file://");
   const result = useAtomValue(
     transport && environmentId && state._tag === "Success" && !local
       ? localAssetUrlAtom({
           url: state.url,
           environmentId,
-          generation: transport.getHostState().generation,
-          hostId: transport.getHostState().hostId,
+          generation: host?.generation ?? transport.getHostState().generation,
+          hostId: host?.hostId ?? transport.getHostState().hostId,
           cacheKey,
           immutable,
         })
@@ -182,7 +217,10 @@ export function useAssetUrlState(
   const blocked = blockedAssetUrlState(resource, fileAccess);
   const preparedConnection = usePreparedConnection(environmentId);
   const connectionPhase = fileEnvironment.presentation?.connection.phase ?? "available";
-  const lookup = environmentId && resource ? nativeMediaLookup(environmentId, resource) : null;
+  const lookup =
+    environmentId && resource
+      ? nativeMediaLookup(environmentId, resource, fileAccessSession.data)
+      : null;
   const cached = useAtomValue(lookup ? cachedMediaAtom(lookup) : noCachedMediaAtom);
   const checkingCache = lookup !== null && AsyncResult.isInitial(cached);
   const cachedUri = AsyncResult.isSuccess(cached) ? cached.value : null;
@@ -212,7 +250,7 @@ export function useAssetUrlState(
     environmentId && resource && shared._tag === "Success"
       ? resource._tag === "attachment" || resource._tag === "tool-output-image"
         ? lookup?.cacheKey
-        : assetImageCacheKey(environmentId, resource, shared.fileRevision)
+        : nativeMediaKey(environmentId, resource, shared.fileRevision, fileAccessSession.data)
       : undefined,
     lookup !== null,
   );
@@ -268,6 +306,30 @@ export function useRefreshAssetUrlSuccess(
   };
 }
 
+export function captureAssetRequest(environmentId: EnvironmentId, resource: AssetResource) {
+  const session = currentSession(environmentId);
+  const permission = mediaReadScope(resource);
+  const granted = session && sessionGrantsScope(session, permission);
+  const host = getMagpieSessionTransport()?.nativeSessionForEnvironment(environmentId)?.state;
+  const readConnection = () =>
+    appAtomRegistry.get(environmentSession.preparedConnectionValueAtom(environmentId));
+  const connection = readConnection();
+  const current = () => {
+    const active = getMagpieSessionTransport();
+    const live = active?.nativeSessionForEnvironment(environmentId)?.state;
+    const viewer = currentSession(environmentId);
+    return (
+      viewer?.sessionId === session?.sessionId &&
+      (viewer && sessionGrantsScope(viewer, permission)) === granted &&
+      readConnection() === connection &&
+      live?.hostId === host?.hostId &&
+      live?.generation === host?.generation &&
+      (!active || active.isActive())
+    );
+  };
+  return { connection, current };
+}
+
 /**
  * {@link useRefreshAssetUrl} for async tasks that resolve several resources at once. Resolves
  * null without a connection and rejects with the server's error when it refuses the URL.
@@ -280,25 +342,10 @@ export async function refreshAssetUrl(
   onProgress?: (progress: FileTransferProgress) => void,
   reload = false,
 ): Promise<string | null> {
-  const sessionId = currentSessionId(environmentId);
-  const host = getMagpieSessionTransport()?.getHostState();
-  const readConnection = () =>
-    appAtomRegistry.get(environmentSession.preparedConnectionValueAtom(environmentId));
-  const connection = readConnection();
-  const current = () => {
-    const active = getMagpieSessionTransport();
-    const live = active?.getHostState();
-    return (
-      currentSessionId(environmentId) === sessionId &&
-      readConnection() === connection &&
-      live?.hostId === host?.hostId &&
-      live?.generation === host?.generation &&
-      (!active || active.isActive())
-    );
-  };
+  const { connection, current } = captureAssetRequest(environmentId, resource);
   const cacheKey = reload ? undefined : immutableMediaKey(environmentId, resource);
   if (cacheKey) {
-    const uri = await getCachedMedia(cacheKey).catch(() => null);
+    const uri = await getCachedMedia(cacheKey, environmentId).catch(() => null);
     signal?.throwIfAborted();
     if (!current()) return null;
     if (uri) return uri;
@@ -324,7 +371,7 @@ export async function refreshAssetUrl(
       ? undefined
       : resource._tag === "attachment" || resource._tag === "tool-output-image"
         ? cacheKey
-        : assetImageCacheKey(environmentId, resource, state.fileRevision),
+        : nativeMediaKey(environmentId, resource, state.fileRevision),
     environmentId,
   );
   signal?.throwIfAborted();

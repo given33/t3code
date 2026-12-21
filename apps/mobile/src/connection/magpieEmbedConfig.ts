@@ -50,8 +50,14 @@ export function createMagpieEmbedConfig(
   host: MagpieHostInitialProps,
   transport: MagpieNativeTransport,
 ): MagpieEmbedConfig {
-  let painted = false;
+  let paintRequested = false;
   const handle = { hostId: host.hostId, generation: host.generation };
+  const sendPaint = (attempt: number) => {
+    if (!transport.isActive() || transport.getHostState().generation !== handle.generation) return;
+    void bridge.notifyFirstPaint(handle).catch(() => {
+      if (attempt < 4) setTimeout(() => sendPaint(attempt + 1), 150 * 2 ** attempt);
+    });
+  };
   const pairedHosts = new Map<string, MagpieEmbedConfig>();
   for (const peer of host.pairedHosts ?? []) {
     const session = transport.nativeSessionForEnvironment(peer.environmentId);
@@ -66,9 +72,9 @@ export function createMagpieEmbedConfig(
     pairedHosts,
     initialThreadId: host.initialThreadId ?? null,
     onNotifyFirstPaint: () => {
-      if (painted || !transport.isActive()) return;
-      painted = true;
-      void bridge.notifyFirstPaint(handle).catch(() => undefined);
+      if (paintRequested || !transport.isActive()) return;
+      paintRequested = true;
+      sendPaint(0);
     },
   };
   if (transport.directOnly) {

@@ -352,12 +352,12 @@ import { resolveThreadFeedFixedItemSize } from "./thread-feed-item-size";
 import { htmlRenderFrameHeight } from "@t3tools/shared/htmlRender";
 import { htmlRenderRowHeight, ThreadHtmlRender } from "./HtmlRenderWebView";
 import { ThreadMcpApp } from "./McpAppWebView";
-import { assetEnvironment, refreshAssetUrl, useAssetUrlState } from "../../state/assets";
+import { assetEnvironment, refreshAssetUrl } from "../../state/assets";
+import { useInlineMedia, useInlineMediaScope } from "./useInlineMedia";
 import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
 import {
   environmentSession,
   readEnvironmentScope,
-  useEnvironmentSessionId,
   usePreparedConnection,
 } from "../../state/session";
 import { environmentProjects, projectEnvironment } from "../../state/projects";
@@ -499,6 +499,7 @@ export interface ThreadFeedProps {
   readonly listRef: RefObject<LegendListRef | null>;
   readonly freeze: SharedValue<boolean>;
   readonly anchorMessageId: MessageId | null;
+  readonly onAnchorSpaceChange?: (size: number) => void;
   /** A message to scroll to once it is in the feed; see `onJumpedToMessage`. */
   readonly jumpToMessageId?: MessageId | null;
   readonly onJumpedToMessage?: () => void;
@@ -779,24 +780,30 @@ type MessageAttachmentImageProps = {
 };
 
 function MessageAttachmentImage(props: MessageAttachmentImageProps) {
-  const sessionId = useEnvironmentSessionId(props.environmentId);
-  const connection = usePreparedConnection(props.environmentId);
-  const endpoint = connection._tag === "Some" ? connection.value.httpBaseUrl : null;
+  const previewSource = remoteAttachmentImageSource(props.environmentId, props.attachmentId, props);
+  const media = useInlineMedia(props.environmentId, previewSource.resource);
   return (
     <AttachmentImageRequest
-      key={JSON.stringify([props.environmentId, props.attachmentId, sessionId, endpoint])}
+      key={JSON.stringify([props.environmentId, props.attachmentId, media.scope, media.denied])}
+      previewSource={previewSource}
+      media={media}
       {...props}
     />
   );
 }
 
-function AttachmentImageRequest(props: MessageAttachmentImageProps) {
+function AttachmentImageRequest(
+  props: MessageAttachmentImageProps & {
+    readonly previewSource: ReturnType<typeof remoteAttachmentImageSource>;
+    readonly media: ReturnType<typeof useInlineMedia>;
+  },
+) {
   const gt = useGT();
   const withGallery = useFilePreviewGallery();
-  const previewSource = remoteAttachmentImageSource(props.environmentId, props.attachmentId, props);
+  const { previewSource, media } = props;
   const { resource } = previewSource;
   const sourceIdentifier = filePreviewSourceIdentifier(previewSource);
-  const asset = useAssetUrlState(props.environmentId, resource);
+  const { asset } = media;
   const [retry, setRetry] = useState<"loading" | "failed" | { uri: string } | null>(null);
   const pending = useRef<AbortController | null>(null);
   useFocusEffect(
@@ -815,26 +822,21 @@ function AttachmentImageRequest(props: MessageAttachmentImageProps) {
     const request = new AbortController();
     pending.current = request;
     setRetry("loading");
-    try {
-      const uri = await refreshAssetUrl(
-        props.environmentId,
-        resource,
-        request.signal,
-        props.name,
-        undefined,
-        true,
-      );
-      if (!request.signal.aborted) setRetry(uri ? { uri } : "failed");
-    } catch {
-      if (!request.signal.aborted) setRetry("failed");
-    } finally {
-      if (pending.current === request) pending.current = null;
-    }
+    const uri = await refreshAssetUrl(
+      props.environmentId,
+      resource,
+      request.signal,
+      props.name,
+      undefined,
+      true,
+    ).catch(() => null);
+    if (pending.current === request) pending.current = null;
+    if (!request.signal.aborted) setRetry(uri ? { uri } : "failed");
   };
-  const { handoff } = props;
-  const uri = asset._tag === "Success" ? asset.url : null;
+  const handoff = media.denied ? undefined : props.handoff;
+  const uri = media.preview?.url ?? null;
   const source =
-    retry !== null
+    retry !== null && retry !== "loading"
       ? typeof retry === "object"
         ? retry
         : null
@@ -855,8 +857,10 @@ function AttachmentImageRequest(props: MessageAttachmentImageProps) {
     return (
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={failed ? `${props.name}. ${detail}. ${gt`Try again`}` : props.name}
-        disabled={!failed}
+        accessibilityLabel={
+          media.denied ? detail : failed ? `${props.name}. ${detail}. ${gt`Try again`}` : props.name
+        }
+        disabled={!failed || media.denied}
         onPress={() => void reload()}
         className={`${props.className} items-center justify-center`}
         style={
@@ -872,7 +876,9 @@ function AttachmentImageRequest(props: MessageAttachmentImageProps) {
             <Text className="text-center text-xs text-foreground-muted" numberOfLines={2}>
               {detail}
             </Text>
-            <Text className="font-t3-bold text-sm text-foreground">{gt`Try again`}</Text>
+            {media.denied ? null : (
+              <Text className="font-t3-bold text-sm text-foreground">{gt`Try again`}</Text>
+            )}
           </View>
         ) : (
           <AppActivityIndicator />
@@ -884,7 +890,6 @@ function AttachmentImageRequest(props: MessageAttachmentImageProps) {
   return (
     <PresentationSource identifier={sourceIdentifier}>
       <MessageImage
-        key={source.uri}
         source={source}
         className={props.className}
         maxWidth={props.maxWidth}
@@ -897,8 +902,9 @@ function AttachmentImageRequest(props: MessageAttachmentImageProps) {
             props.onImageLoad?.({ uri: handoff.uri, aspectRatio: size.width / size.height });
         }}
         onError={() => {
-          if (retry === null) void reload();
-          else setRetry("failed");
+          if (retry === null && media.discardPreview) media.discardPreview();
+          else if (retry === null) void reload();
+          else if (retry !== "loading") setRetry("failed");
         }}
       />
     </PresentationSource>
@@ -927,6 +933,7 @@ function isMediaAttachment(attachment: ChatAttachment): boolean {
 const InlineTransferProgress = lazy(async () => ({
   default: (await import("../files/FileTransfer")).TransferProgressView,
 }));
+const ReplyDownloads = lazy(() => import("./ReplyDownloads"));
 
 function MessageAttachmentFile(props: {
   readonly environmentId: EnvironmentId;
@@ -948,6 +955,8 @@ function MessageAttachmentFile(props: {
   });
   const preparedConnection = usePreparedConnection(props.environmentId);
   const { attachment } = props;
+  const embed = useMagpieEmbed(props.environmentId);
+  const canSign = embed.permissions?.actions !== false && !embed.permissions?.readOnly;
   const videoType = videoMimeType(attachment);
   const isPdf = isPdfFile(attachment);
   const fileTypeLabel = isPdf
@@ -970,11 +979,11 @@ function MessageAttachmentFile(props: {
         openingRef.current = null;
       };
       // oxlint-disable-next-line react/memo-dependencies -- Changing the attachment or connection cancels the previous file open even while this screen stays focused.
-    }, [props.environmentId, attachment.id, httpBaseUrl]),
+    }, [props.environmentId, attachment.id, httpBaseUrl, embed.hostId, embed.generation, canSign]),
   );
 
   const shareFile = (sourceIdentifier?: string, save = false) => {
-    if (props.available === false || httpBaseUrl === null || openingRef.current) return;
+    if (!canSign || props.available === false || httpBaseUrl === null || openingRef.current) return;
     const controller = new AbortController();
     openingRef.current = controller;
     setProgress({ bytesTransferred: 0, totalBytes: attachment.sizeBytes, bytesPerSecond: 0 });
@@ -988,18 +997,21 @@ function MessageAttachmentFile(props: {
       }
     };
     void (async () => {
-      const result = await createAssetUrl({
-        environmentId: props.environmentId,
-        input: {
-          resource: {
-            _tag: "attachment",
-            attachmentId: attachment.id,
-            fileName: attachment.name,
-            mimeType: attachment.mimeType,
-            disposition: "attachment",
+      const result = await createAssetUrl(
+        {
+          environmentId: props.environmentId,
+          input: {
+            resource: {
+              _tag: "attachment",
+              attachmentId: attachment.id,
+              fileName: attachment.name,
+              mimeType: attachment.mimeType,
+              disposition: "attachment",
+            },
           },
         },
-      });
+        { signal: controller.signal },
+      );
       if (controller.signal.aborted) return finish(null);
       if (result._tag === "Failure") {
         const error = squashAtomCommandFailure(result);
@@ -1011,6 +1023,7 @@ function MessageAttachmentFile(props: {
         await (save ? downloadAndSaveToFiles : downloadAndShareAttachment)({
           url,
           attachment,
+          environmentId: props.environmentId,
           signal: controller.signal,
           sourceIdentifier,
           onProgress: (value: FileTransferProgress) => {
@@ -1023,7 +1036,7 @@ function MessageAttachmentFile(props: {
         return finish(errorDisplayMessage(error, m) ?? gt`The attachment is unavailable.`);
       }
       finish(null);
-    })();
+    })().catch(() => finish(gt`The attachment is unavailable.`));
   };
 
   const openAttachment = () =>
@@ -1128,7 +1141,7 @@ function MessageAttachmentFile(props: {
               type="monochrome"
             />
           </Pressable>
-          {props.standaloneFile ? (
+          {canSign && (props.standaloneFile || embed.embeddedMode === "magpie-omni") ? (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={gt`Download ${{ name: attachment.name }}`}
@@ -1175,6 +1188,9 @@ function UserMessageMedia(props: {
   readonly onPlaybackStart: () => void;
 }) {
   const attachments = [...props.pendingAttachments, ...props.attachments];
+  const { scope } = useInlineMediaScope(props.environmentId, null);
+  const localId = useId();
+  const mediaMessageId = JSON.stringify([scope ?? localId, props.environmentId, props.messageId]);
   const collage = attachments.length > 1 && attachments.every(isImageAttachment);
   const imageProps = (index: number) => ({
     className: "w-full bg-user-bubble-foreground/15",
@@ -1200,14 +1216,15 @@ function UserMessageMedia(props: {
               name={attachment.name}
               mimeType={attachment.mimeType}
               {...imageProps(index)}
-              {...handoffProps(sentImageHandoff(props.messageId, index, attachment.id))}
-              onImageLoad={(loaded) => rememberSentImage(props.messageId, index, loaded)}
+              {...handoffProps(sentImageHandoff(mediaMessageId, index, attachment.id))}
+              onImageLoad={(loaded) => rememberSentImage(mediaMessageId, index, loaded)}
               onPressPreview={props.onPressPreview}
             />
           ) : !image ? (
             <UserMessageVideo
+              key={mediaMessageId}
               environmentId={props.environmentId}
-              messageId={props.messageId}
+              messageId={mediaMessageId}
               index={index}
               local={isFileBackedComposerAttachment(attachment) ? attachment : null}
               uploaded={
@@ -1221,8 +1238,8 @@ function UserMessageMedia(props: {
             <PendingMessageImage
               attachment={attachment}
               {...imageProps(index)}
-              {...handoffProps(sentImageHandoff(props.messageId, index, attachment.id))}
-              onImageLoad={(image) => rememberSentImage(props.messageId, index, image)}
+              {...handoffProps(sentImageHandoff(mediaMessageId, index, attachment.id))}
+              onImageLoad={(image) => rememberSentImage(mediaMessageId, index, image)}
               onPressPreview={props.onPressPreview}
             />
           ),
@@ -1237,13 +1254,14 @@ function UserMessageMedia(props: {
           name={attachment.name}
           mimeType={attachment.mimeType}
           {...imageProps(props.pendingAttachments.length + index)}
-          {...handoffProps(sentImageHandoff(props.messageId, index))}
+          {...handoffProps(sentImageHandoff(mediaMessageId, index))}
           onPressPreview={props.onPressPreview}
         />
       ) : isFileAttachment(attachment) ? (
         <UserMessageVideo
+          key={mediaMessageId}
           environmentId={props.environmentId}
-          messageId={props.messageId}
+          messageId={mediaMessageId}
           index={index}
           local={null}
           uploaded={attachment}
@@ -3081,6 +3099,27 @@ function renderFeedEntry(
           onPressPreview={props.onPressPreview}
           onPlaybackStart={props.onPlaybackStart}
         />
+        {attachments.length > 0 || (!message.streaming && renderedText.includes("](")) ? (
+          <Suspense fallback={null}>
+            <ReplyDownloads
+              environmentId={props.environmentId}
+              threadId={props.threadId}
+              workspaceRoot={props.workspaceRoot}
+              markdown={
+                message.streaming || message.projectedItem?.visibility === "inherited"
+                  ? ""
+                  : renderedText
+              }
+              attachments={attachments}
+              additionalAttachments={attachments.filter(
+                (file) =>
+                  !isFileAttachment(file) ||
+                  isMediaAttachment(file) ||
+                  inlineFilePreviewKind(file) !== null,
+              )}
+            />
+          </Suspense>
+        ) : null}
         {showAssistantMeta ? (
           <View className="mt-1 flex-row items-center gap-1">
             <CopyTextButton
@@ -4633,6 +4672,12 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     (entry) => (entry.type === "message" ? entry.id : null),
     { anchorOffset: anchorTopInset + CHAT_LIST_ANCHOR_OFFSET },
   );
+  const { onAnchorSpaceChange } = props;
+  const hasAnchor = anchoredEndSpace !== undefined;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- LegendList stops reporting sizes when its anchor is removed
+  useLayoutEffect(() => {
+    if (hasAnchor && onAnchorSpaceChange) return () => onAnchorSpaceChange(0);
+  }, [hasAnchor, onAnchorSpaceChange]);
   const contentTopInsetOffset = usesNativeAutomaticInsets ? anchorTopInset : 0;
   const historyAutoLoadSuppressed =
     settling ||
@@ -5435,7 +5480,9 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             contentInsetAdjustmentBehavior="never"
             automaticallyAdjustsScrollIndicatorInsets={usesNativeAutomaticInsets}
             scrollIndicatorInsets={{ top: anchorTopInset, bottom: 0 }}
-            {...(anchoredEndSpace ? { anchoredEndSpace } : {})}
+            {...(anchoredEndSpace
+              ? { anchoredEndSpace: { ...anchoredEndSpace, onSizeChanged: onAnchorSpaceChange } }
+              : {})}
             contentInsetEndAdjustment={props.contentInsetEndAdjustment}
             keyboardOffset={props.keyboardOffset}
             {...(usesNativeAutomaticInsets || props.keyboardTopInset

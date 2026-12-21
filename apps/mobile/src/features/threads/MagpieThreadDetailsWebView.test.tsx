@@ -651,6 +651,35 @@ describe("Magpie thread details WebView", () => {
     expect(location.pathname).toBe("/env/other");
     expect(page.messages.at(-1)).toMatchObject({ mode: "details", ready: true });
   });
+  it("restores the coordinator at load end and requests a fresh readiness acknowledgement", async () => {
+    using screen = await render();
+    using page = coordinator();
+    await page.flush();
+    await page.flush();
+    expect(page.messages.at(-1)).toMatchObject({ ready: true });
+    page.messages.length = 0;
+    page.run('window.__MAGPIE_WEB_DETAILS__.refreshVisible("/env/thread")');
+    await page.flush();
+    expect(page.messages.at(-1)).toMatchObject({ ready: true });
+    page.run("window.__MAGPIE_WEB_DETAILS__.dispose();delete window.__MAGPIE_WEB_DETAILS__;");
+    mocks.inject.mockClear();
+    act(() => web().onLoadEnd?.({} as never));
+    for (const [script] of mocks.inject.mock.calls) page.run(script);
+    await page.flush();
+    expect(document.documentElement.classList.contains("magpie-details")).toBe(true);
+    expect(screen.container.querySelector('[aria-label="Retry"]')).toBeNull();
+  });
+  it("does not let a retired WebKit process fail its replacement after retry", async () => {
+    using screen = await render();
+    const previous = web();
+    act(() => previous.onHttpError?.({} as never));
+    await act(async () =>
+      screen.container.querySelector<HTMLButtonElement>('[aria-label="Retry"]')!.click(),
+    );
+    act(() => previous.onContentProcessDidTerminate?.({} as never));
+    expect(screen.container.querySelector("[data-webview]")).not.toBeNull();
+    expect(mocks.prepare).toHaveBeenCalledTimes(2);
+  });
   it("intercepts external navigation and retries HTTP, process and native loading errors", async () => {
     using screen = await render();
     const shouldLoad = web().onShouldStartLoadWithRequest!;
@@ -749,6 +778,22 @@ describe("Magpie thread details WebView", () => {
     await vi.advanceTimersByTimeAsync(20000);
     await page.flush();
     expect(page.click).toHaveBeenCalledTimes(2);
+  });
+  it("opens the live header when an inactive workspace still has a details toggle", async () => {
+    using page = coordinator();
+    const liveButton = document.querySelector("button")!;
+    liveButton.remove();
+    document.body.insertAdjacentHTML(
+      "afterbegin",
+      '<div aria-hidden="true"><div data-thread-panel-toggle><button>Old</button></div></div><button data-thread-panel-toggle data-zero-size>Hidden</button>',
+    );
+    await page.flush();
+    expect(page.messages.at(-1)).toMatchObject({ ready: false });
+    document.querySelector("main")!.appendChild(liveButton);
+    await page.flush();
+    await page.flush();
+    expect(page.click).toHaveBeenCalledOnce();
+    expect(page.messages.at(-1)).toMatchObject({ ready: true });
   });
   it("backs off during hydration and stops after a bounded number of attempts", async () => {
     using page = coordinator(Infinity);

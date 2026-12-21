@@ -252,6 +252,7 @@ import { ThreadSideChatsRow } from "./ThreadSideChatsRow";
 import { ReadAloudBar } from "../read-aloud/ReadAloudBar";
 import type { ThreadContentPresentation } from "./threadContentPresentation";
 import {
+  resolveThreadFeedKeyboardClearance,
   resolveThreadFeedKeyboardStart,
   resolveThreadFeedSubmissionAnchor,
   shouldScrollThreadFeedOnInput,
@@ -1481,6 +1482,23 @@ function ThreadDetailBody(
   const questionStatusSpace = useAnimatedStyle(() => ({ height: floatingControlCoverage.value }));
   const combinedContentInsetEndAdjustment = useSharedValue(estimatedOverlayHeight);
   const liftFeed = nativeComposerLift && keyboardStickyEnabled;
+  const anchorSpace = useSharedValue(0);
+  const [feedClearance, setFeedClearance] = useState(0);
+  const handleAnchorSpaceChange = useCallback(
+    (size: number) => anchorSpace.set(size),
+    [anchorSpace],
+  );
+  useAnimatedReaction(
+    () =>
+      resolveThreadFeedKeyboardClearance(
+        anchorSpace.value,
+        combinedContentInsetEndAdjustment.value,
+      ),
+    (clearance, previous) => {
+      if (clearance !== (previous ?? 0)) runOnJS(setFeedClearance)(clearance);
+    },
+  );
+  const feedKeyboardOffset = composerKeyboardOffset + feedClearance;
   useAnimatedReaction(
     () =>
       questionInFlow
@@ -1859,7 +1877,7 @@ function ThreadDetailBody(
         <ConversationLayer
           embedded={nativeComposerLift}
           enabled={keyboardStickyEnabled}
-          offset={composerKeyboardOffset}
+          offset={feedKeyboardOffset}
           style={{ flex: 1 }}
           onTouchStart={trackFeedTouch ? handleFeedTouchStart : undefined}
           onTouchMove={trackFeedTouch ? handleFeedTouchMove : undefined}
@@ -1934,6 +1952,7 @@ function ThreadDetailBody(
                     onUserScrollBeginDrag={cancelInputScroll}
                     freeze={freeze}
                     anchorMessageId={anchorMessageId}
+                    onAnchorSpaceChange={nativeComposerLift ? handleAnchorSpaceChange : undefined}
                     resumePosition={resumePosition}
                     jumpToMessageId={jumpMessageLoaded ? jumpMessageId : null}
                     onJumpedToMessage={() => finishThreadMessageJump(selectedThreadKey)}
@@ -1942,7 +1961,7 @@ function ThreadDetailBody(
                     // keyboard height here to prevent a second, independent scroll.
                     keyboardOffset={nativeComposerLift ? windowHeight : composerKeyboardOffset}
                     keyboardTopInset={
-                      liftFeed ? Math.max(0, liveKeyboardHeight - composerKeyboardOffset) : 0
+                      liftFeed ? Math.max(0, liveKeyboardHeight - feedKeyboardOffset) : 0
                     }
                     contentTopInset={
                       embed.embeddedMode === "magpie-omni" ? navigationHeaderHeight : undefined
@@ -2052,53 +2071,60 @@ function ThreadDetailBody(
               {questionInFlow ? (
                 <Animated.View pointerEvents="none" style={questionStatusSpace} />
               ) : null}
-              {/* No paddingTop here: the overlay's measured height becomes the
-                list's bottom inset, so any padding above the pill/composer
-                pushes the resting content floor up by the same amount. */}
+              <View
+                pointerEvents="box-none"
+                className="w-full self-center"
+                style={{
+                  maxWidth: contentMaxWidth,
+                  height: FLOATING_WORKING_CONTROL_COVERAGE,
+                  marginTop: -FLOATING_WORKING_CONTROL_COVERAGE,
+                }}
+              >
+                <FloatingWorkingControl
+                  colorScheme={isDarkMode ? "dark" : "light"}
+                  status={floatingStatus}
+                  extensionStatus={
+                    floatingStatus !== null && floatingStatus.kind === "goal"
+                      ? extensionStatus
+                      : null
+                  }
+                  lift={floatingControlLift}
+                  devicePreview={
+                    devicePreviewCount > 0
+                      ? { count: devicePreviewCount, onPress: openDevicePreview }
+                      : null
+                  }
+                  browserPreview={
+                    browserTabCount > 0
+                      ? { count: browserTabCount, onPress: () => openBrowserPreview() }
+                      : null
+                  }
+                  showScrollToEnd={showScrollToEndButton}
+                  onScrollToEnd={handleScrollToEnd}
+                  agents={agentsSegment}
+                  onOpenAgents={() => {
+                    Keyboard.dismiss();
+                    if (embed.embeddedMode !== "magpie-omni" && props.onOpenAgentsInspector) {
+                      props.onOpenAgentsInspector();
+                      return;
+                    }
+                    navigation.navigate("ThreadAgents", {
+                      environmentId: props.environmentId,
+                      threadId: props.selectedThread.id,
+                    });
+                  }}
+                  queuedCount={queuedCount}
+                  onOpenQueue={() => {
+                    Keyboard.dismiss();
+                    navigation.navigate("ThreadQueue", {
+                      environmentId: props.environmentId,
+                      threadId: props.selectedThread.id,
+                    });
+                  }}
+                />
+              </View>
               <View onLayout={handleComposerOverlayLayout} className="w-full">
                 <View className="w-full self-center" style={{ maxWidth: contentMaxWidth }}>
-                  <FloatingWorkingControl
-                    colorScheme={isDarkMode ? "dark" : "light"}
-                    status={floatingStatus}
-                    extensionStatus={
-                      floatingStatus !== null && floatingStatus.kind === "goal"
-                        ? extensionStatus
-                        : null
-                    }
-                    lift={floatingControlLift}
-                    devicePreview={
-                      devicePreviewCount > 0
-                        ? { count: devicePreviewCount, onPress: openDevicePreview }
-                        : null
-                    }
-                    browserPreview={
-                      browserTabCount > 0
-                        ? { count: browserTabCount, onPress: () => openBrowserPreview() }
-                        : null
-                    }
-                    showScrollToEnd={showScrollToEndButton}
-                    onScrollToEnd={handleScrollToEnd}
-                    agents={agentsSegment}
-                    onOpenAgents={() => {
-                      Keyboard.dismiss();
-                      if (props.onOpenAgentsInspector) {
-                        props.onOpenAgentsInspector();
-                        return;
-                      }
-                      navigation.navigate("ThreadAgents", {
-                        environmentId: props.environmentId,
-                        threadId: props.selectedThread.id,
-                      });
-                    }}
-                    queuedCount={queuedCount}
-                    onOpenQueue={() => {
-                      Keyboard.dismiss();
-                      navigation.navigate("ThreadQueue", {
-                        environmentId: props.environmentId,
-                        threadId: props.selectedThread.id,
-                      });
-                    }}
-                  />
                   <ComposerPanels
                     className="w-full"
                     style={Platform.OS === "android" ? composerPanelsHeightStyle : undefined}

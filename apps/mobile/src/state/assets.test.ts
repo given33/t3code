@@ -1,5 +1,6 @@
 import {
   AuthFilesystemReadScope,
+  AuthOrchestrationReadScope,
   EnvironmentId,
   TurnItemId,
   ThreadId,
@@ -34,6 +35,8 @@ vi.mock("../connection/magpieSession", () => ({
     state.embedded
       ? {
           isActive: () => true,
+          nativeSessionForEnvironment: (id: string) =>
+            id === "asset-environment" ? { state: { generation: 1, hostId: "host" } } : null,
           getHostState: () => ({
             environmentId: "asset-environment",
             generation: 1,
@@ -75,7 +78,10 @@ vi.mock("./presentation", () => ({
   }),
 }));
 vi.mock("./query", () => ({
-  useEnvironmentQuery: () => ({ data: state.session, error: null }),
+  useEnvironmentQuery: () => ({
+    data: state.session ?? (state.embedded ? viewer : null),
+    error: null,
+  }),
 }));
 vi.mock("./projectClones", () => ({ environmentProjectCloneListAtom: () => null }));
 vi.mock("../connection/runtime", () => ({ connectionAtomRuntime: {} }));
@@ -96,12 +102,17 @@ vi.mock("gt-react-native", async (importOriginal) => {
   return { ...gt, useMessages: () => gt.mFallback };
 });
 
-import { refreshAssetUrl, useAssetUrlState } from "./assets";
+import { nativeMediaKey, refreshAssetUrl, useAssetUrlState } from "./assets";
 import { assetImageSource } from "../lib/assetImageSource";
 
 const environmentId = EnvironmentId.make("asset-environment");
 const threadId = ThreadId.make("asset-thread");
 const resource = { _tag: "media-file", threadId, path: "/repo/image.png" } as const;
+const viewer = {
+  authenticated: true,
+  sessionId: "viewer",
+  permissions: [AuthOrchestrationReadScope, AuthFilesystemReadScope],
+};
 
 beforeEach(() => {
   state.embedded = false;
@@ -110,7 +121,7 @@ beforeEach(() => {
   state.imagePath.mockReset().mockResolvedValue(null);
   state.fileSize = 100;
   state.fileAge = 0;
-  state.sessionAtom = Atom.make(AsyncResult.success({ authenticated: true, sessionId: "viewer" }));
+  state.sessionAtom = Atom.make(AsyncResult.success(viewer));
   state.preparedConnectionAtom = Atom.make({
     _tag: "Some",
     value: { httpBaseUrl: "https://host.test" },
@@ -255,15 +266,37 @@ it("isolates native attachments by session and rejects a previous login's late c
   const attachment = { _tag: "attachment", attachmentId: "saved" } as const;
   state.media
     .mockImplementationOnce(async () => {
-      state.sessionAtom = Atom.make(
-        AsyncResult.success({ authenticated: true, sessionId: "other" }),
-      );
+      state.sessionAtom = Atom.make(AsyncResult.success({ ...viewer, sessionId: "other" }));
       return "file:///cache/previous.png";
     })
     .mockResolvedValue("file:///cache/current.png");
   expect(await refreshAssetUrl(environmentId, attachment)).toBeNull();
   expect(await refreshAssetUrl(environmentId, attachment)).toBe("file:///cache/current.png");
   expect(state.media.mock.calls[0]?.[0]).not.toBe(state.media.mock.calls[1]?.[0]);
+});
+
+it("isolates native media by grant, environment and revision including late revocation", async () => {
+  state.embedded = true;
+  const attachment = { _tag: "attachment", attachmentId: "saved" } as const;
+  const first = nativeMediaKey(environmentId, resource, "revision-1");
+  expect(first).toBeDefined();
+  expect(nativeMediaKey(environmentId, resource)).toBeUndefined();
+  expect(
+    nativeMediaKey(environmentId, { ...resource, path: "图".repeat(1500) }, "rev"),
+  ).toBeUndefined();
+  expect(nativeMediaKey(environmentId, resource, "revision-2")).not.toBe(first);
+  expect(nativeMediaKey(EnvironmentId.make("unpaired"), attachment)).toBeUndefined();
+  state.sessionAtom = Atom.make(AsyncResult.success({ ...viewer, sessionId: "another" }));
+  expect(nativeMediaKey(environmentId, resource, "revision-1")).not.toBe(first);
+  state.media.mockImplementationOnce(async () => {
+    state.sessionAtom = Atom.make(
+      AsyncResult.success({ ...viewer, sessionId: "another", permissions: [] }),
+    );
+    return "file:///cache/denied.png";
+  });
+  expect(await refreshAssetUrl(environmentId, attachment)).toBeNull();
+  expect(nativeMediaKey(environmentId, attachment)).toBeUndefined();
+  expect(nativeMediaKey(environmentId, resource, "revision-1")).toBeUndefined();
 });
 
 it.effect("keeps a newly downloaded immutable original available across a disconnect", () =>
@@ -323,6 +356,8 @@ it.effect(
         });
         expect(state.media).toHaveBeenCalledTimes(1);
         expect(state.assetQuery).not.toHaveBeenCalled();
+        state.session = { authenticated: true, scopes: [] };
+        expect(useAssetUrlState(environmentId, attachment)).toMatchObject({ _tag: "Failure" });
       } finally {
         registry.dispose();
       }

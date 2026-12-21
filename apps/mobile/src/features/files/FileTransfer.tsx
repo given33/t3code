@@ -1,4 +1,6 @@
 import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
+import { settlePromise } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId } from "@t3tools/contracts";
 import { useGT, useMessages } from "gt-react-native";
 import { type ComponentRef, useCallback, useRef, useState } from "react";
 import { View } from "react-native";
@@ -17,6 +19,7 @@ import {
 
 export function useFileTransfer(input: {
   readonly identity: string;
+  readonly environmentId?: EnvironmentId;
   readonly name: string;
   readonly mimeType: string;
   readonly sizeBytes: number;
@@ -51,11 +54,12 @@ export function useFileTransfer(input: {
     };
     const options = {
       attachment: { name: input.name, mimeType: input.mimeType },
+      environmentId: input.environmentId,
       signal,
       onProgress,
     };
     onProgress({ bytesTransferred: 0, totalBytes: input.sizeBytes, bytesPerSecond: 0 });
-    try {
+    const result = await settlePromise(async () => {
       const uri = input.localUri ?? (await input.resolve());
       if (signal.aborted) return;
       if (!uri) throw new Error("Unavailable");
@@ -64,14 +68,13 @@ export function useFileTransfer(input: {
         else await shareLocalAttachment({ ...options, uri });
       } else if (action === "save") await downloadAndSaveToFiles({ ...options, url: uri });
       else await downloadAndShareAttachment({ ...options, url: uri });
-    } catch {
-      if (!signal.aborted)
-        Dialog.alert(gt`File unavailable`, gt`The file could not be loaded. Please try again.`);
-    } finally {
-      if (controller.current?.request === request) {
-        controller.current = null;
-        setState(null);
-      }
+    });
+    if (controller.current?.request === request) {
+      controller.current = null;
+      setState(null);
+    }
+    if (result._tag === "Failure" && !signal.aborted) {
+      Dialog.alert(gt`File unavailable`, gt`The file could not be loaded. Please try again.`);
     }
   };
   const save = () => void start("save");

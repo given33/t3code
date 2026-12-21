@@ -18,7 +18,8 @@ import { MediaActionsMenu } from "../../components/MediaActionsMenu";
 import { PresentationSource } from "../../components/ui/NativePresentation";
 import { useMediaActions } from "../../state/mediaActions";
 import type { MediaActionsSource } from "../../lib/mediaActionsSource";
-import { useAssetUrlState, useRefreshAssetUrl } from "../../state/assets";
+import { useRefreshAssetUrl } from "../../state/assets";
+import { useInlineMedia } from "./useInlineMedia";
 import { WorkspaceMutationIdContext } from "./workspaceMutationIdContext";
 import { ZoomableImagePressable } from "./ZoomableImagePressable";
 import { assetImageSource } from "../../lib/assetImageSource";
@@ -104,6 +105,7 @@ export function ThreadMarkdownImageView(props: {
   readonly knownSize?: { readonly width: number; readonly height: number } | undefined;
   readonly format?: "svg";
   readonly onRetry?: () => void;
+  readonly onPreviewError?: () => void;
   readonly actionsSource?: MediaActionsSource;
   readonly onPressPreview: (source: FilePreviewSource) => void;
 }) {
@@ -224,7 +226,9 @@ export function ThreadMarkdownImageView(props: {
                         : { sourceKey: props.sourceKey, size },
                     )
                   }
-                  onError={() => setFailure({ uri: props.uri, failed: true })}
+                  onError={
+                    props.onPreviewError ?? (() => setFailure({ uri: props.uri, failed: true }))
+                  }
                 />
               )}
             </ZoomableImagePressable>
@@ -260,9 +264,9 @@ function ThreadMarkdownImageRequest(props: {
           props.onLoad(event.source);
         }}
         onError={props.onError}
-        style={{ width: "100%", height: "100%", opacity: loaded ? 1 : 0 }}
+        style={{ width: "100%", height: "100%" }}
       />
-      {loaded ? null : <ThreadMarkdownImageLoading />}
+      {loaded || props.uri.startsWith("file:") ? null : <ThreadMarkdownImageLoading />}
     </>
   );
 }
@@ -302,7 +306,7 @@ export function ThreadMarkdownImage(props: {
   const gt = useGT();
   const withGallery = useFilePreviewGallery();
   const workspaceMutationId = useContext(WorkspaceMutationIdContext);
-  const assetUrl = useAssetUrlState(
+  const { asset, preview, scope, discardPreview } = useInlineMedia(
     props.environmentId,
     props.resource,
     props.resource._tag === "media-file" && !props.resource.viewedItemId
@@ -310,18 +314,15 @@ export function ThreadMarkdownImage(props: {
       : undefined,
   );
   const refresh = useRefreshAssetUrl(props.environmentId, props.resource);
-  const resourceKey =
-    props.resource._tag === "attachment"
-      ? `attachment:${props.resource.attachmentId}`
-      : props.resource._tag === "tool-output-image"
-        ? `tool-output:${props.resource.itemId}:${props.resource.index}`
-        : `workspace:${props.resource.path}:${props.resource._tag === "media-file" ? (props.resource.viewedItemId ?? "") : ""}`;
-  // The view keeps the first decoded size per key, so a file edited in place needs a
-  // new key; a re-signed URL for the same revision must not get one.
-  const sourceKey =
-    assetUrl._tag === "Success" && assetUrl.fileRevision !== undefined
-      ? `${resourceKey}@${assetUrl.fileRevision}`
-      : resourceKey;
+  const assetUrl = preview ?? asset;
+  // Keep the decoded bounds and zoom through re-signing, but reset on a new file or grant.
+  const sourceKey = JSON.stringify([
+    scope,
+    props.environmentId,
+    props.resource,
+    props.srcFragment,
+    preview?.fileRevision,
+  ]);
 
   return (
     <ThreadMarkdownImageView
@@ -337,6 +338,7 @@ export function ThreadMarkdownImage(props: {
           : undefined
       }
       sourceKey={sourceKey}
+      onPreviewError={discardPreview}
       sourceIdentifier={filePreviewSourceIdentifier({
         kind: "image",
         environmentId: props.environmentId,

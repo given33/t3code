@@ -1,7 +1,7 @@
 import { localizeMagpieAssetUrl } from "../connection/magpieSession";
 import type { FileTransferProgress } from "../native/magpieBridge";
 export type { FileTransferProgress } from "../native/magpieBridge";
-import type { ChatFileAttachment } from "@t3tools/contracts";
+import type { ChatFileAttachment, EnvironmentId } from "@t3tools/contracts";
 import type { Directory } from "expo-file-system";
 import type { SharingOptions } from "expo-sharing";
 import { msg } from "gt-react-native";
@@ -80,6 +80,7 @@ type AttachmentFileMetadata = Pick<ChatFileAttachment, "name" | "mimeType">;
 
 interface TransferInput {
   readonly attachment: AttachmentFileMetadata;
+  readonly environmentId?: EnvironmentId | undefined;
   readonly signal: AbortSignal;
   readonly onProgress?: (progress: FileTransferProgress) => void;
 }
@@ -95,6 +96,8 @@ async function transferToCache(
     input.signal,
     downloadFileName(input.attachment.name, input.attachment.mimeType),
     input.onProgress,
+    undefined,
+    input.environmentId,
   );
   if (input.signal.aborted) return;
   if (/^(file|content):/.test(uri)) {

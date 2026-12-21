@@ -112,9 +112,10 @@ function makeSession(bridge: MagpieOmniBridge, host: MagpieHostInitialProps, dir
       const changed = transport.activateHost(next);
       if (!changed) return;
       this.embed = createMagpieEmbedConfig(bridge, next, transport);
-      if (!this.paintedGeneration || !rootNavigationRef.isReady()) return;
-      notifySessionNavigation(this, rootNavigationRef.getRootState());
+      if (!this.paintedGeneration) return;
       this.reportFirstPaint();
+      if (rootNavigationRef.isReady())
+        notifySessionNavigation(this, rootNavigationRef.getRootState());
     },
     isDisposed: () => disposed,
     subscribeDisposed(listener: () => void) {
@@ -369,26 +370,29 @@ function SessionsContent({ session }: { readonly session: ReturnType<typeof make
   }, [session]);
   const paint = useRef<{ cancel: () => void } | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Cancel pending native frame and fallback timer when the surface unmounts.
-  useEffect(() => () => paint.current?.cancel(), []);
+  useEffect(
+    () => () => {
+      paint.current?.cancel();
+      paint.current = null;
+    },
+    [],
+  );
   const onStateChange = (state: NavigationState | undefined) => {
     if (!state || !session.transport.isActive()) return;
     recordMagpieWorkspaceSelections(state);
     notifySessionNavigation(session, state);
   };
-  const onReady = () => {
-    if (session.isDisposed()) return;
-    flushRootNavigationQueue();
-    notifySessionNavigation(session, rootNavigationRef.getRootState());
-    if (paint.current) return;
+  const schedulePaint = () => {
+    if (session.isDisposed() || paint.current) return;
     const readyEmbed = session.embed;
     let notified = false;
     const notify = () => {
       if (notified || session.isDisposed()) return;
       notified = true;
       cancel();
-      if (readyEmbed !== session.embed)
-        notifySessionNavigation(session, rootNavigationRef.getRootState());
       session.reportFirstPaint();
+      if (readyEmbed !== session.embed && rootNavigationRef.isReady())
+        notifySessionNavigation(session, rootNavigationRef.getRootState());
     };
     const frame = requestAnimationFrame(notify);
     const fallback = setTimeout(notify, 50);
@@ -399,6 +403,12 @@ function SessionsContent({ session }: { readonly session: ReturnType<typeof make
     });
     paint.current = { cancel };
   };
+  const onReady = () => {
+    if (session.isDisposed()) return;
+    schedulePaint();
+    flushRootNavigationQueue();
+    notifySessionNavigation(session, rootNavigationRef.getRootState());
+  };
   if (initialState === undefined) {
     return (
       <View className="flex-1 items-center justify-center bg-screen">
@@ -407,7 +417,12 @@ function SessionsContent({ session }: { readonly session: ReturnType<typeof make
     );
   }
   return (
-    <View style={{ flex: 1 }}>
+    <View
+      style={{ flex: 1 }}
+      onLayout={() => {
+        if (rootNavigationRef.isReady()) schedulePaint();
+      }}
+    >
       <StatusBar barStyle={theme.dark ? "light-content" : "dark-content"} />
       <Navigation
         ref={attachRootNavigation}

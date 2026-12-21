@@ -9,6 +9,7 @@ import {
   voiceBubbleFrame,
   voiceStageGeometry,
   type MagpieVoiceHudProps,
+  type VoiceColumn,
 } from "./MagpieVoiceHud.logic";
 const mocks = {
   render: vi.fn(),
@@ -16,6 +17,7 @@ const mocks = {
   scale: vi.fn(),
   selection: vi.fn(),
   reduced: true,
+  column: null as VoiceColumn | null,
   gesture: null as unknown as ReturnType<typeof useVoiceHud>["handlers"],
 };
 function Probe(props: MagpieVoiceHudProps) {
@@ -23,6 +25,8 @@ function Probe(props: MagpieVoiceHudProps) {
     width: 390,
     height: 844,
     bottom: 34,
+    pad: mocks.column !== null,
+    column: mocks.column,
     reduced: mocks.reduced,
     sample: mocks.level,
     select: mocks.selection,
@@ -92,6 +96,7 @@ beforeEach(async () => {
   vi.useFakeTimers();
   vi.clearAllMocks();
   mocks.reduced = true;
+  mocks.column = null;
   element = document.createElement("div");
   document.body.append(element);
   root = createRoot(element);
@@ -291,6 +296,34 @@ it.each([
   expect(frame(0, 1).tail).toBeGreaterThan(frame(0, 0.5).tail);
   expect(width / 2 + frame(0, 1).tail).toBeGreaterThan(geometry.edit.left);
   expect(height - geometry.bubbleBottom).toBeLessThan(geometry.cancel.top);
+});
+it("hit-tests the iPad conversation column before the portal reports its new frame", async () => {
+  mocks.column = { left: 398, width: 796 };
+  await render();
+  await hold();
+  const hud = (): ReturnType<typeof useVoiceHud> => mocks.render.mock.lastCall![0];
+  await act(async () => hud().setViewport({ pageX: 0, pageY: 0, width: 1194, height: 834 }));
+  const geometry = hud().geometry;
+  expect(geometry.cancel.left).toBe(0);
+  expect(geometry.edit.right).toBe(796);
+  expect(geometry.editWidth).toBe(748);
+  expect(geometry.top).toBeGreaterThan(834 / 2);
+  const frame = voiceBubbleFrame(geometry.stageWidth, geometry.editWidth, 1, 0);
+  expect(geometry.stageWidth / 2 + frame.offset).toBeGreaterThan(geometry.stageWidth / 4);
+  await act(async () =>
+    mocks.gesture.onPanResponderMove(null, {
+      x0: 1080,
+      y0: 790,
+      moveX: 640,
+      moveY: 660,
+      dx: -440,
+      dy: -130,
+    }),
+  );
+  expect(hud().state.target).toBe("cancel");
+  await act(async () => mocks.gesture.onPanResponderRelease());
+  expect(adapter.cancel).toHaveBeenCalledOnce();
+  expect(insert).not.toHaveBeenCalled();
 });
 it("tracks both wings after the portal moves and resizes during a hold", async () => {
   await hold();

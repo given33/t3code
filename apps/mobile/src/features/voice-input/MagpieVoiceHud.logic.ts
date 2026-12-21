@@ -18,8 +18,10 @@ export type MagpieVoiceHudProps = {
 export const SILENCE: readonly number[] = Array.from({ length: 13 }, () => 0);
 
 type VoiceViewport = { width: number; height: number; pageX: number; pageY: number };
+export type VoiceColumn = { left: number; width: number };
 
 type VoiceInsets = {
+  readonly pad?: boolean;
   readonly top?: number;
   readonly left?: number;
   readonly right?: number;
@@ -37,8 +39,10 @@ export function voiceStageGeometry(
   const safeWidth = Math.max(0, width - (safe.left ?? 0) - (safe.right ?? 0));
   const inset = Math.max(0, bottom - 34, tabInset, safe.keyboardHeight ?? 0);
   const available = Math.max(0, height - (safe.top ?? 0) - inset);
-  const stageWidth = Math.min(safeWidth, 720, Math.max(320, available * 1.5));
-  const stageHeight = Math.min(stageWidth * 0.76336, 400, available * 0.55);
+  const stageWidth = safe.pad
+    ? safeWidth
+    : Math.min(safeWidth, 720, Math.max(320, available * 1.5));
+  const stageHeight = Math.min(stageWidth * 0.76336, safe.pad ? 300 : 400, available * 0.55);
   const left = (safe.left ?? 0) + (safeWidth - stageWidth) / 2;
   const top = height - inset - stageHeight;
   const editHeight = Math.min(
@@ -65,7 +69,9 @@ export function voiceStageGeometry(
     cancel: wing(0, 0.45),
     edit: wing(0.55, 1),
     bubbleBottom: inset + Math.max(0, bubbleBottom),
-    editWidth: Math.min(safeWidth * 0.9, Math.max(420, stageWidth * 0.84)),
+    editWidth: safe.pad
+      ? safeWidth - Math.min(48, safeWidth * 0.1)
+      : Math.min(safeWidth * 0.9, Math.max(420, stageWidth * 0.84)),
     editHeight,
     domeClearance: Math.max(0, bottom - inset),
   };
@@ -82,12 +88,12 @@ export function voiceBubbleFrame(
   const normal = Math.min(width * 0.42, 162);
   const bubbleWidth =
     normal + (Math.min(86, normal) - normal) * cancel + (editWidth - normal) * edit;
-  const offset = (Math.max(53, width * 0.164) - width / 2) * cancel;
+  const offset = Math.max(-160, Math.max(53, width * 0.164) - width / 2) * cancel;
   return {
     width: bubbleWidth,
     height: Math.min(78, editHeight) + edit * Math.max(0, editHeight - 78),
     offset,
-    tail: Math.min(editWidth * 0.32, width * 0.29) * edit,
+    tail: Math.min(128, editWidth * 0.32, width * 0.29) * edit,
   };
 }
 
@@ -103,6 +109,7 @@ export function useVoiceHud(
   input: VoiceInsets & {
     readonly width: number;
     readonly height: number;
+    readonly column?: VoiceColumn | null;
     readonly bottom: number;
     readonly hidesTabBar?: boolean;
     readonly reduced: boolean;
@@ -135,7 +142,7 @@ export function useVoiceHud(
     const previous = previousState.current;
     previousState.current = next;
     if (next.phase === "starting" && previous.phase !== "starting") {
-      setViewport(null);
+      if (!stage) setViewport(null);
       setElapsed(0);
       samples.current = SILENCE;
       input.sample(SILENCE);
@@ -217,13 +224,13 @@ export function useVoiceHud(
     return () => clearTimeout(timer);
   }, [recording]);
   const geometry = voiceStageGeometry(
-    viewport?.width ?? input.width,
+    input.column?.width ?? viewport?.width ?? input.width,
     viewport?.height ?? input.height,
     input.bottom,
     input.hidesTabBar ? 0 : bottomTabInset,
     input,
   );
-  const pageX = viewport?.pageX ?? 0;
+  const pageX = input.column?.left ?? viewport?.pageX ?? 0;
   const pageY = viewport?.pageY ?? 0;
   const shouldStart = useEffectEvent(() => !props.disabled);
   const press = useEffectEvent(() => {
@@ -263,6 +270,7 @@ export function useVoiceHud(
   );
   return {
     stage,
+    column: input.column,
     geometry,
     setViewport,
     exited,

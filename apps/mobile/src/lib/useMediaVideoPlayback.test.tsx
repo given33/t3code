@@ -5,6 +5,7 @@ import { createRoot } from "react-dom/client";
 import type { AppStateStatus } from "react-native";
 import { expect, it, vi } from "vite-plus/test";
 import { EnvironmentId } from "@t3tools/contracts";
+import type { AssetUrlState } from "../state/assets";
 
 const mocks = vi.hoisted(() => ({
   focused: true,
@@ -14,6 +15,11 @@ const mocks = vi.hoisted(() => ({
   refresh: vi.fn<() => Promise<string | null>>(),
   replace: vi.fn<() => Promise<void>>(),
   thumbnail: vi.fn<(key: string, source: unknown, signal: AbortSignal) => Promise<null>>(),
+  asset: { _tag: "Loading" } as AssetUrlState,
+  sessionId: "viewer",
+  canRead: true,
+  poster: null as object | null,
+  layout: () => {},
 }));
 vi.mock("@react-navigation/native", () => ({ useIsFocused: () => mocks.focused }));
 vi.mock("react-native", () => ({
@@ -80,7 +86,12 @@ vi.mock("expo-audio", () => ({
   setAudioModeAsync: vi.fn().mockResolvedValue(undefined),
   setIsAudioActiveAsync: vi.fn().mockResolvedValue(undefined),
 }));
-vi.mock("expo-image", () => ({ Image: () => null }));
+vi.mock("expo-image", () => ({
+  Image: (props: { source: unknown; recyclingKey: string; onLayout: () => void }) => {
+    mocks.layout = props.onLayout;
+    return <img alt="" data-key={props.recyclingKey} data-poster={Boolean(props.source)} />;
+  },
+}));
 vi.mock("../components/ui/AppActivityIndicator", () => ({ AppActivityIndicator: () => null }));
 vi.mock("../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../components/ui/AppText", () => ({
@@ -96,12 +107,27 @@ vi.mock("../state/mediaActions", () => ({
   useMediaActions: () => ({ actions: [], sharing: false }),
 }));
 vi.mock("../state/assets", () => ({
-  useAssetUrlState: () => ({ _tag: "Success", url: "https://media.example/clip.mp4" }),
+  useAssetUrlState: () => mocks.asset,
+  mediaReadScope: () => "orchestration:read",
   useRefreshAssetUrl: () => mocks.refresh,
+}));
+vi.mock("../state/session", () => ({
+  environmentSession: { sessionStateAtom: () => null },
+  usePreparedConnection: () => ({ _tag: "Some", value: { httpBaseUrl: "https://host.invalid" } }),
+}));
+vi.mock("../state/query", () => ({
+  useEnvironmentQuery: () => ({
+    data: {
+      authenticated: true,
+      sessionId: mocks.sessionId,
+      permissions: mocks.canRead ? ["orchestration:read"] : [],
+    },
+    error: null,
+  }),
 }));
 vi.mock("./localAttachmentPreview", () => ({ loadLocalAttachmentPreview: vi.fn() }));
 vi.mock("./videoThumbnails", () => ({
-  cachedVideoThumbnail: () => null,
+  cachedVideoThumbnail: () => mocks.poster,
   loadVideoThumbnail: mocks.thumbnail,
 }));
 vi.mock("../components/ui/FilePreviewGallery", () => ({
@@ -160,6 +186,14 @@ function setup(kind: "thread" | "PR" | "files", compact = false) {
   mocks.refresh.mockReset().mockResolvedValue("https://media.example/clip.mp4");
   mocks.replace.mockReset().mockResolvedValue();
   mocks.thumbnail.mockReset().mockResolvedValue(null);
+  mocks.asset = {
+    _tag: "Success",
+    url: "https://media.example/clip.mp4",
+    expiresAt: Number.MAX_SAFE_INTEGER,
+  };
+  mocks.sessionId = "viewer";
+  mocks.canRead = true;
+  mocks.poster = null;
   const container = document.createElement("div");
   const root = createRoot(container);
   // Configured like the app's registry: the React default keeps unmounted atoms for 400ms,
@@ -167,7 +201,8 @@ function setup(kind: "thread" | "PR" | "files", compact = false) {
   const registry = AtomRegistry.make();
   const environmentId = EnvironmentId.make("test");
   return {
-    render(visible = true) {
+    container,
+    render(visible = true, attachment = false) {
       if (kind === "files") mocks.focused = visible;
       act(() =>
         root.render(
@@ -189,11 +224,13 @@ function setup(kind: "thread" | "PR" | "files", compact = false) {
                     name: "clip.mp4",
                     mimeType: "video/mp4",
                     environmentId,
-                    resource: {
-                      _tag: "github-media",
-                      cwd: "/project",
-                      url: "https://github.com/user-attachments/assets/video",
-                    },
+                    resource: attachment
+                      ? { _tag: "attachment", attachmentId: "movie" }
+                      : {
+                          _tag: "github-media",
+                          cwd: "/project",
+                          url: "https://github.com/user-attachments/assets/video",
+                        },
                   }}
                 />
               </ThreadMediaVisibleContext>
@@ -238,6 +275,44 @@ function setup(kind: "thread" | "PR" | "files", compact = false) {
     },
   };
 }
+
+it("retains a visible poster across background and renewal, then drops it on identity or grant changes", () => {
+  using screen = setup("thread");
+  mocks.asset = {
+    _tag: "Success",
+    url: "file:///cache/clip.mp4",
+    expiresAt: Number.MAX_SAFE_INTEGER,
+  };
+  mocks.poster = {};
+  screen.render(true, true);
+  act(() => mocks.layout());
+  const poster = screen.container.querySelector("img");
+  expect(poster?.dataset.poster).toBe("true");
+  mocks.poster = null;
+  screen.appState("background");
+  mocks.asset = { _tag: "Failure", reason: "disconnected" };
+  screen.render(false, true);
+  screen.appState("active");
+  mocks.asset = { _tag: "Loading" };
+  screen.render(true, true);
+  expect(screen.container.querySelector("img")).toBe(poster);
+  expect(poster?.dataset.poster).toBe("true");
+  mocks.asset = {
+    _tag: "Success",
+    url: "file:///cache/reloaded.mp4",
+    expiresAt: Number.MAX_SAFE_INTEGER,
+  };
+  screen.render(true, true);
+  expect(screen.container.querySelector("img")).toBe(poster);
+  mocks.sessionId = "second";
+  mocks.asset = { _tag: "Loading" };
+  screen.render(true, true);
+  expect(screen.container.querySelector("img")?.dataset.key).not.toBe(poster?.dataset.key);
+  expect(screen.container.querySelector("img")?.dataset.poster).toBe("false");
+  mocks.canRead = false;
+  screen.render(true, true);
+  expect(screen.container.querySelector("img")).toBeNull();
+});
 
 it.each(["thread"] as const)(
   "retains the %s player and position while hidden and requires deliberate resume",

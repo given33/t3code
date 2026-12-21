@@ -1,11 +1,26 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
   resolveThreadFeedDisclosureMode,
+  resolveThreadFeedKeyboardClearance,
   resolveThreadFeedKeyboardStart,
   resolveThreadFeedReflowAnchor,
   resolveThreadFeedSubmissionAnchor,
   shouldScrollThreadFeedOnInput,
 } from "./thread-feed-scroll-position";
+
+it("uses the first turn's empty space before lifting the conversation over the keyboard", () => {
+  const keyboardHeight = 346;
+  const composerReservation = 104;
+  const lift = (anchorSpace: number, covered: number) => {
+    const clearance = resolveThreadFeedKeyboardClearance(anchorSpace, covered);
+    return Math.max(0, keyboardHeight - composerReservation - clearance);
+  };
+  expect(lift(530, 220)).toBe(0);
+  expect(lift(380, 220)).toBe(82);
+  expect(lift(380, 270)).toBe(132);
+  expect(lift(130, 220)).toBe(242);
+  expect(lift(0, 220)).toBe(242);
+});
 
 describe("resolveThreadFeedKeyboardStart", () => {
   const initial = { opening: false, visible: false, armed: false, startRequested: false };

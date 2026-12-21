@@ -26,11 +26,21 @@ export function requireMagpieSessionTransport(): MagpieNativeTransport {
   if (!current?.isActive()) throw new Error("Magpie host is unavailable.");
   return current;
 }
-export async function getCachedMedia(cacheKey: string): Promise<string | null> {
+export async function getCachedMedia(
+  cacheKey: string,
+  environmentId?: EnvironmentId,
+): Promise<string | null> {
   const transport = current;
   if (!transport) return null;
-  const media = await transport.getCachedMedia(cacheKey);
-  if (current !== transport || !transport.isActive()) throw new Error("Magpie host changed.");
+  const target = environmentId ?? transport.getHostState().environmentId;
+  const session = transport.nativeSessionForEnvironment(target);
+  if (!session) return null;
+  const media = await session.getCachedMedia(cacheKey);
+  if (
+    current !== transport ||
+    transport.nativeSessionForEnvironment(target)?.getCachedMedia !== session.getCachedMedia
+  )
+    throw new Error("Magpie host changed.");
   return media?.fileUri ?? null;
 }
 export async function localizeMagpieAssetUrl(

@@ -29,7 +29,7 @@ const videoThumbnailAtom = Atom.family((target: VideoThumbnailTarget) =>
         signal,
       ),
     ),
-  ).pipe(Atom.withLabel(`video-thumbnail:${target.cacheKey}`)),
+  ).pipe(Atom.withLabel("video-thumbnail")),
 );
 
 const noVideoThumbnail = Atom.make(AsyncResult.initial<VideoThumbnail | null>()).pipe(
@@ -47,8 +47,12 @@ export function VideoThumbnailImage(props: {
   const loaded = useAtomValue(
     source && isFocused ? videoThumbnailAtom({ cacheKey, source }) : noVideoThumbnail,
   );
-  const thumbnail =
-    (loaded._tag === "Success" ? loaded.value : null) ?? cachedVideoThumbnail(cacheKey);
+  const frame = (loaded._tag === "Success" ? loaded.value : null) ?? cachedVideoThumbnail(cacheKey);
+  // Scrolling or suspending stops extraction, even when a mounted row still owns the frame.
+  const [shown, setShown] = useState({ cacheKey, frame });
+  if (cacheKey !== shown.cacheKey || (frame && frame !== shown.frame))
+    setShown({ cacheKey, frame });
+  const thumbnail = frame ?? (shown.cacheKey === cacheKey ? shown.frame : null);
 
   // iOS draws a frame object the moment its prop is set, with the contentFit the view has then,
   // and a later contentFit never refits it. Send the frame after mount so contentFit is set first.

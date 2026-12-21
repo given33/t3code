@@ -2,12 +2,19 @@ import type { ReactNode } from "react";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { AssetUrlState } from "../../state/assets";
 
 type HandlerProps = Record<string, ((event: unknown) => void) | undefined>;
 type GestureHandlers = Record<string, (event: unknown, manager?: unknown) => void>;
 type Transform = [{ translateX: number }, { translateY: number }, { scale: number }];
 
 const harness = vi.hoisted(() => ({
+  asset: { _tag: "Loading" } as AssetUrlState,
+  sessionId: "viewer",
+  canRead: true,
+  onActive: () => {},
+  renew: vi.fn(),
   failImage: () => {},
   loadImage: (_event: { source: { width: number; height: number } }) => {},
   Passthrough: ({ children }: { children?: unknown }) => children,
@@ -70,12 +77,13 @@ vi.mock("react-native-reanimated", async () => {
 });
 vi.mock("expo-image", () => ({
   Image: (props: {
+    source: { uri: string; cacheKey?: string };
     onError: () => void;
     onLoad: (event: { source: { width: number; height: number } }) => void;
   }) => {
     harness.failImage = props.onError;
     harness.loadImage = props.onLoad;
-    return <img alt="" />;
+    return <img alt="" data-uri={props.source.uri} data-key={props.source.cacheKey} />;
   },
 }));
 vi.mock("expo/fetch", () => ({ fetch: vi.fn() }));
@@ -89,9 +97,194 @@ vi.mock("../../components/ui/NativePresentation", () => ({
   PresentationSource: harness.Passthrough,
 }));
 vi.mock("../../state/mediaActions", () => ({ useMediaActions: () => ({ actions: [] }) }));
-vi.mock("../../state/assets", () => ({ useAssetUrlState: vi.fn() }));
-vi.mock("../../state/session", () => ({ environmentSession: {} }));
-import { MarkdownImageAvailableWidthContext, ThreadMarkdownImageView } from "./ThreadMarkdownImage";
+vi.mock("../../state/assets", () => ({
+  useAssetUrlState: () => harness.asset,
+  useRefreshAssetUrl: () => vi.fn(),
+  mediaReadScope: () => "filesystem:read",
+  assetEnvironment: { createUrl: () => "asset" },
+}));
+vi.mock("../../state/session", () => ({
+  environmentSession: { sessionStateAtom: () => "session" },
+  usePreparedConnection: () => ({ _tag: "Some", value: { httpBaseUrl: "https://host.invalid" } }),
+}));
+vi.mock("../../state/query", () => ({
+  useEnvironmentQuery: () => ({
+    data: {
+      authenticated: true,
+      sessionId: harness.sessionId,
+      permissions: harness.canRead ? ["filesystem:read"] : [],
+    },
+    error: null,
+  }),
+}));
+vi.mock("../../state/atom-registry", () => ({
+  appAtomRegistry: {
+    get: (atom: string) =>
+      atom === "session"
+        ? { _tag: "Success", value: { authenticated: true, sessionId: harness.sessionId } }
+        : { _tag: "Success", value: harness.asset },
+    refresh: harness.renew,
+  },
+}));
+vi.mock("../../lib/appState", () => ({
+  subscribeAppActive: (listener: () => void) => {
+    harness.onActive = listener;
+    return () => {};
+  },
+}));
+import {
+  MarkdownImageAvailableWidthContext,
+  ThreadMarkdownImage,
+  ThreadMarkdownImageView,
+} from "./ThreadMarkdownImage";
+import { MagpieEmbedProvider } from "./MagpieEmbedContext";
+
+const inlineImage = (name: string, environment = "host") => (
+  <ThreadMarkdownImage
+    environmentId={EnvironmentId.make(environment)}
+    resource={{ _tag: "media-file", threadId: ThreadId.make("thread"), path: name }}
+    alt={null}
+    onPressPreview={() => {}}
+  />
+);
+
+it("keeps the same photo through reconnect and restores only a local file in the same authorized scope", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const photo = inlineImage("photo.png");
+  const uri = "file:///cache/photo.png";
+  try {
+    const local = {
+      _tag: "Success",
+      url: uri,
+      fileRevision: "one",
+      expiresAt: Number.MAX_SAFE_INTEGER,
+    } as const;
+    harness.asset = local;
+    await act(async () => root.render(photo));
+    const image = container.querySelector("img");
+    expect(image?.dataset.uri).toBe(uri);
+    harness.asset = { _tag: "Failure", reason: "disconnected" };
+    await act(async () => root.render(inlineImage("photo.png")));
+    expect(container.querySelector("img")).toBe(image);
+    await act(async () => root.render(null));
+    harness.asset = { _tag: "Loading" };
+    await act(async () => root.render(photo));
+    expect(container.querySelector("img")?.dataset.uri).toBe(uri);
+    await act(async () => harness.failImage());
+    expect(container.querySelector("img")).toBeNull();
+    harness.asset = local;
+    await act(async () => root.render(inlineImage("photo.png")));
+    expect(container.querySelector("img")?.dataset.uri).toBe(uri);
+    harness.asset = { _tag: "Loading" };
+    await act(async () => root.render(inlineImage("photo.png", "other")));
+    expect(container.querySelector("img")).toBeNull();
+    harness.sessionId = "other";
+    await act(async () => root.render(photo));
+    expect(container.querySelector("img")).toBeNull();
+    harness.sessionId = "viewer";
+    harness.canRead = false;
+    await act(async () => root.render(inlineImage("photo.png")));
+    expect(container.querySelector("img")).toBeNull();
+    harness.canRead = true;
+    harness.asset = { _tag: "Failure", reason: "missing-file-access" };
+    await act(async () => root.render(photo));
+    expect(container.querySelector("img")).toBeNull();
+  } finally {
+    harness.canRead = true;
+    harness.sessionId = "viewer";
+    await act(async () => root.unmount());
+  }
+});
+
+it("limits replay to the current paired generation and drops stale local paths", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const render = (generation: number) =>
+    act(async () =>
+      root.render(
+        <MagpieEmbedProvider
+          value={{
+            embeddedMode: "magpie-omni",
+            hostId: "paired",
+            environmentId: "host",
+            generation,
+            bottomTabInset: 0,
+          }}
+        >
+          {inlineImage("paired.png")}
+        </MagpieEmbedProvider>,
+      ),
+    );
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(100);
+    harness.asset = {
+      _tag: "Success",
+      url: "file:///cache/paired.png",
+      expiresAt: Number.MAX_SAFE_INTEGER,
+    };
+    await render(1);
+    expect(container.querySelector("img")).not.toBeNull();
+    harness.asset = { _tag: "Loading" };
+    await render(2);
+    expect(container.querySelector("img")).toBeNull();
+    vi.setSystemTime(360_100);
+    await render(1);
+    expect(container.querySelector("img")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+    await act(async () => root.unmount());
+  }
+});
+
+it("renews a suspended link without replacing the image or retaining its URL after unmount", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const render = () => act(async () => root.render(inlineImage("signed.png")));
+  vi.useFakeTimers();
+  try {
+    harness.renew.mockReset();
+    vi.setSystemTime(100);
+    const first = {
+      _tag: "Success",
+      url: "https://host.invalid/api/assets/old/photo.png",
+      expiresAt: 200,
+      fileRevision: "one",
+    } as const;
+    harness.asset = first;
+    await render();
+    const image = container.querySelector("img");
+    expect(image?.dataset.key).not.toContain("old");
+    vi.setSystemTime(300);
+    harness.onActive();
+    expect(harness.renew).toHaveBeenCalledOnce();
+    harness.asset = { _tag: "Loading" };
+    await render();
+    expect(container.querySelector("img")).toBe(image);
+    harness.asset = {
+      ...first,
+      url: "https://host.invalid/api/assets/new/photo.png",
+      expiresAt: 500,
+    };
+    await render();
+    expect(container.querySelector("img")).toBe(image);
+    expect(image?.dataset.uri).toBe(harness.asset.url);
+    harness.asset = { ...harness.asset, fileRevision: "two" };
+    await render();
+    expect(container.querySelector("img")).not.toBe(image);
+    await act(async () => root.render(null));
+    harness.asset = { _tag: "Loading" };
+    await render();
+    expect(container.querySelector("img")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+    await act(async () => root.unmount());
+  }
+});
 
 it("keeps the frame size when the same image reports a different decoded width", async () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
