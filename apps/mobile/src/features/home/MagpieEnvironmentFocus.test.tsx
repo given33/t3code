@@ -31,14 +31,17 @@ const host: MagpieHostInitialProps = {
 };
 const cloud = { ...host, hostId: "peer", environmentId: "cloud" };
 
-function setup(selections: WorkspaceSelections = {}, initial = host) {
+function setup(
+  selections: WorkspaceSelections = {},
+  initial = host,
+  selectionsReady = Promise.resolve(),
+) {
   vi.useFakeTimers();
   workspace.selections.mockReturnValue(selections);
   const registry = AtomRegistry.make();
   let current = initial;
   const listeners = new Set<() => void>();
   const open = vi.fn();
-  const selectionsReady = Promise.resolve();
   const stop = resolveMagpieLaunch(
     {
       registry,
@@ -116,6 +119,58 @@ it("honors Home over a stale host cache and only shows the list when it has a sn
   expect(screen.open).not.toHaveBeenCalled();
   screen.update({ hasLoadedShellSnapshot: true }, ["desk"]);
   expect(screen.open).toHaveBeenCalledExactlyOnceWith(null);
+});
+
+it("keeps a hydrated choice through the primary snapshot while the paired host authenticates", async () => {
+  const threads = { environmentId: "desk", threadId: "chosen" };
+  using screen = setup({ threads }, cloud);
+  screen.update({ hasConnections: true, hasLoadedShellSnapshot: true }, ["cloud"]);
+  await screen.selectionsReady;
+  vi.advanceTimersByTime(2500);
+  expect(screen.open).not.toHaveBeenCalled();
+  screen.activate({ ...cloud, pairedHosts: [host] });
+  vi.advanceTimersByTime(6000);
+  expect(screen.open).toHaveBeenCalledExactlyOnceWith(threads);
+});
+
+it("releases the list when a remembered peer stays unavailable", async () => {
+  using screen = setup({ threads: { environmentId: "desk", threadId: "chosen" } }, cloud);
+  screen.update({ hasConnections: true, hasLoadedShellSnapshot: true }, ["cloud"]);
+  await screen.selectionsReady;
+  vi.advanceTimersByTime(6000);
+  expect(screen.open).toHaveBeenCalledExactlyOnceWith(null);
+  screen.activate({ ...cloud, pairedHosts: [host] });
+  expect(screen.open).toHaveBeenCalledOnce();
+});
+
+it("never guesses the last chat from the primary host of a paired workspace", async () => {
+  using screen = setup({}, { ...cloud, initialThreadId: "stale", pairedHosts: [host] });
+  screen.update({ hasConnections: true, hasLoadedShellSnapshot: true }, ["cloud", "desk"]);
+  await screen.selectionsReady;
+  expect(screen.open).toHaveBeenCalledExactlyOnceWith(null);
+});
+
+it("shows Home once on a paired preferences timeout and never replaces a later user choice", async () => {
+  const ready = Promise.withResolvers<void>();
+  using screen = setup(
+    {},
+    { ...cloud, initialThreadId: "stale", pairedHosts: [host] },
+    ready.promise,
+  );
+  vi.advanceTimersByTime(1800);
+  expect(screen.open).toHaveBeenCalledExactlyOnceWith(null);
+  workspace.selections.mockReturnValue({ threads: { environmentId: "desk", threadId: "saved" } });
+  ready.resolve();
+  await screen.selectionsReady;
+  expect(screen.open).toHaveBeenCalledOnce();
+});
+
+it("reopens an explicitly selected cloud chat even when a different host responds first", async () => {
+  const threads = { environmentId: "cloud", threadId: "chosen" };
+  using screen = setup({ threads }, { ...cloud, initialThreadId: "stale", pairedHosts: [host] });
+  screen.update({ hasConnections: true, hasLoadedShellSnapshot: true }, ["desk"]);
+  await screen.selectionsReady;
+  expect(screen.open).toHaveBeenCalledExactlyOnceWith(threads);
 });
 
 it("shows an offline workspace without waiting for the startup deadline", async () => {

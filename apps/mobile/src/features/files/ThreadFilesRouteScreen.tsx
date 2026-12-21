@@ -751,8 +751,9 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
   }, [canReadFiles, targetPath, relativePath, directoryPath, threadId, cwd]);
   const refreshDownload = useRefreshAssetUrl(environmentId, fileResource);
   const fileName = basename(relativePath ?? "");
-  const transfer = useFileTransfer({
+  const { bind, ...transfer } = useFileTransfer({
     identity: JSON.stringify([environmentId, threadId, targetPath]),
+    environmentId: environmentId ?? undefined,
     name: fileName,
     mimeType:
       mediaMimeTypeFromExtension(fileName.slice(fileName.lastIndexOf("."))) ??
@@ -1269,7 +1270,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
   const headerSubtitle = fileHeaderSubtitle(projectName, relativePath);
 
   return withInspector(
-    <View ref={transfer.bind} className="flex-1 bg-sheet">
+    <View ref={bind} className="flex-1 bg-sheet">
       <FileHeader
         title={basename(relativePath)}
         subtitle={headerSubtitle}

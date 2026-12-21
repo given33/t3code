@@ -1,4 +1,4 @@
-import { useFocusEffect } from "@react-navigation/native";
+import { useFocusEffect, useNavigation } from "@react-navigation/native";
 import {
   AuthFilesystemReadScope,
   AuthOrchestrationReadScope,
@@ -19,17 +19,21 @@ import {
   usePreparedConnection,
 } from "../../state/session";
 import { TransferProgressView, useFileTransfer } from "../files/FileTransfer";
+import { fileRoutePathSegments } from "../files/filePath";
 import { replyDownloadLinks } from "./fileChipMenu";
 import { useMagpieEmbed } from "./MagpieEmbedContext";
 
 function DownloadRow(props: {
   readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly workspaceRoot?: string | null;
   readonly resource: Extract<AssetResource, { _tag: "attachment" | "media-file" }>;
   readonly name: string;
   readonly mimeType: string;
   readonly sizeBytes?: number;
 }) {
   const gt = useGT();
+  const navigation = useNavigation();
   const { environmentId, resource, name, mimeType } = props;
   const embed = useMagpieEmbed(environmentId);
   const connection = usePreparedConnection(environmentId);
@@ -51,24 +55,53 @@ function DownloadRow(props: {
   });
   useFocusEffect(useCallback(() => cancel, [cancel]));
   const disabled = !base || progress !== null;
+  const open = () => {
+    const route = { environmentId: String(environmentId), threadId: String(props.threadId) };
+    if (resource._tag === "attachment") {
+      navigation.navigate("ThreadAttachment", {
+        ...route,
+        attachmentId: resource.attachmentId,
+        name,
+        mimeType,
+        sizeBytes: String(props.sizeBytes ?? 0),
+      });
+    } else {
+      navigation.navigate("ThreadFile", {
+        ...route,
+        path: fileRoutePathSegments(resource.path),
+        ...(props.workspaceRoot ? { cwd: props.workspaceRoot } : {}),
+      });
+    }
+  };
   return (
     <View ref={bind} className="my-1" style={{ width: 280, maxWidth: "100%" }}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={gt`Download ${{ name }}`}
-        accessibilityState={{ disabled, busy: progress !== null }}
-        className="min-h-11 flex-row items-center gap-2 rounded-xl border border-border bg-card px-3 py-2 active:bg-subtle disabled:opacity-40"
-        disabled={disabled}
-        onPress={save}
-      >
-        <SymbolView name="arrow.down" size={16} tintColorClassName="accent-foreground" />
-        <AppText
-          numberOfLines={2}
-          className="min-w-0 flex-1 font-t3-medium text-sm text-foreground"
+      <View className="flex-row items-stretch overflow-hidden rounded-xl border border-border bg-card">
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={gt`Open ${{ name }}`}
+          className="min-h-11 min-w-0 flex-1 flex-row items-center gap-2 px-3 py-2 active:bg-subtle disabled:opacity-40"
+          disabled={disabled}
+          onPress={open}
         >
-          {name}
-        </AppText>
-      </Pressable>
+          <SymbolView name="doc" size={16} tintColorClassName="accent-foreground" />
+          <AppText
+            numberOfLines={2}
+            className="min-w-0 flex-1 font-t3-medium text-sm text-foreground"
+          >
+            {name}
+          </AppText>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={gt`Download ${{ name }}`}
+          accessibilityState={{ disabled, busy: progress !== null }}
+          className="min-h-11 w-11 items-center justify-center border-l border-border active:bg-subtle disabled:opacity-40"
+          disabled={disabled}
+          onPress={save}
+        >
+          <SymbolView name="arrow.down" size={16} tintColorClassName="accent-foreground" />
+        </Pressable>
+      </View>
       {progress ? <TransferProgressView inline progress={progress} onCancel={cancel} /> : null}
     </View>
   );
@@ -103,6 +136,7 @@ export default function ReplyDownloads(props: {
           <DownloadRow
             key={id}
             environmentId={environmentId}
+            threadId={threadId}
             name={name}
             mimeType={mimeType}
             sizeBytes={sizeBytes}
@@ -116,7 +150,13 @@ export default function ReplyDownloads(props: {
           />
         ))}
       {links.map((file) => (
-        <DownloadRow key={file.resource.path} environmentId={environmentId} {...file} />
+        <DownloadRow
+          key={file.resource.path}
+          environmentId={environmentId}
+          threadId={threadId}
+          workspaceRoot={workspaceRoot}
+          {...file}
+        />
       ))}
     </>
   );

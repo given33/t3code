@@ -13,6 +13,8 @@ import { MediaVideoPlayer } from "../components/MediaVideoPlayer";
 import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts";
 import { acquireAudioSession, activateAudioSession, releaseAudioSession } from "./audioSession";
 import { ThreadFeed } from "../features/threads/ThreadFeed";
+import ReplyDownloads from "../features/threads/ReplyDownloads";
+import { MagpieEmbedProvider } from "../features/threads/MagpieEmbedContext";
 import type { ThreadFeedEntry } from "@t3tools/client-runtime/work-log/thread-feed";
 import type { MarkdownImageRenderer } from "../native/SelectableMarkdownText";
 import type { FilePreviewItem, FilePreviewSource } from "../components/ui/FilePreviewModal.types";
@@ -55,6 +57,7 @@ const audio = vi.hoisted(() => ({
   videoEndListeners: new Set<() => void>(),
   videoRequestListeners: new Set<(event: { isPlaybackRequested: boolean }) => void>(),
   navigate: vi.fn(),
+  save: vi.fn(),
   query: vi.fn(),
 }));
 vi.mock("../features/read-aloud/ReadAloudButton", () => ({
@@ -193,7 +196,11 @@ vi.mock("../state/projects", () => ({
   },
 }));
 vi.mock("../state/server", () => ({ serverEnvironment: {} }));
+vi.mock("../features/files/FileTransfer", () => ({
+  useFileTransfer: () => ({ cancel: vi.fn(), progress: null, save: audio.save }),
+}));
 vi.mock("../state/session", () => ({
+  useEnvironmentScope: () => true,
   environmentSession: { sessionStateAtom: () => "session" },
   readEnvironmentScope: () => true,
   usePreparedConnection: () => ({ _tag: "Some", value: { httpBaseUrl: "https://example.com" } }),
@@ -616,6 +623,59 @@ describe("inline file previews", () => {
 });
 
 describe("ThreadFeed previews", () => {
+  it("opens reply filenames on their own host and only saves from the download button", async () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const environmentId = EnvironmentId.make("peer");
+    const threadId = ThreadId.make("thread-1");
+    const image = {
+      type: "image" as const,
+      id: "asset-1",
+      name: "photo.png",
+      mimeType: "image/png",
+      sizeBytes: 28,
+    };
+    audio.navigate.mockClear();
+    audio.save.mockClear();
+    const embed = {
+      value: { embeddedMode: "magpie-omni" as const, environmentId, bottomTabInset: 0 },
+      children: createElement(ReplyDownloads, {
+        environmentId,
+        threadId,
+        workspaceRoot: "/repo",
+        markdown: "[Report](./build/report.md)",
+        attachments: [image],
+        additionalAttachments: [image],
+      }),
+    };
+    try {
+      await act(async () => root.render(createElement(MagpieEmbedProvider, embed)));
+      const buttons = [...container.querySelectorAll("button")];
+      for (const name of ["photo.png", "report.md"]) {
+        const file = buttons.find((button) => button.textContent === name);
+        expect(file).toBeDefined();
+        await act(async () => file!.click());
+      }
+      expect(audio.save).not.toHaveBeenCalled();
+      expect(audio.navigate).toHaveBeenCalledWith(
+        "ThreadAttachment",
+        expect.objectContaining({ environmentId, threadId, attachmentId: image.id }),
+      );
+      expect(audio.navigate).toHaveBeenCalledWith("ThreadFile", {
+        environmentId,
+        threadId,
+        path: ["build", "report.md"],
+        cwd: "/repo",
+      });
+      await act(async () => buttons.at(-1)!.click());
+      expect(audio.save).toHaveBeenCalledOnce();
+      expect(audio.navigate).toHaveBeenCalledTimes(2);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
   it("opens a tapped workspace image on its own gallery page, in message order", async () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     const threadId = ThreadId.make("thread-1");

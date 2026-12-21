@@ -3,10 +3,11 @@ import { EnvironmentId } from "@t3tools/contracts";
 import { normalizePreviewUrl } from "@t3tools/shared/preview";
 import { msg, useGT } from "gt-react-native";
 import { useRef, useState } from "react";
-import { View } from "react-native";
+import { Platform, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { AppText } from "../../components/ui/AppText";
+import { ControlPill } from "../../components/ui/ControlPill";
 import * as Dialog from "../../components/ui/Dialog";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { m } from "../../i18n/messages";
@@ -14,7 +15,7 @@ import { useEnvironmentPreviewTunnelOff } from "../../state/entities";
 import { useEnvironments } from "../../state/environments";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { BrowserChrome } from "./BrowserBar";
-import { localPreviewUrlForDevice } from "./browserTabs";
+import { deviceSignInPage, localPreviewUrlForDevice, presentDeviceBrowser } from "./browserTabs";
 import { TunnelWebView, type TunnelNavigation, type TunnelWebViewRef } from "./TunnelWebView";
 
 type LocalPreviewRouteScreenProps = StaticScreenProps<{
@@ -61,6 +62,7 @@ export function LocalPreviewScreen(props: {
   const [unsupported, setUnsupported] = useState<string | null>(null);
   // After a failed load the webview reports no URL, so the address stays on the one asked for.
   const current = (!failed && page?.url) || requested;
+  const signInPage = Platform.OS === "ios" ? deviceSignInPage(current) : null;
 
   const open = (value: string) => {
     const normalized = normalizedOrNull(value);
@@ -99,6 +101,17 @@ export function LocalPreviewScreen(props: {
           onBack: back,
           onReload: retry,
           onSubmit: open,
+          trailing: signInPage ? (
+            <ControlPill
+              icon="safari"
+              accessibilityLabel={gt`Sign in with ${{ method: "Safari" }}`}
+              onPress={async () => {
+                if (!(await presentDeviceBrowser(signInPage))) {
+                  Dialog.alert(m(msg("Could not open this address")));
+                }
+              }}
+            />
+          ) : null,
           onMaximize: onMaximize ? () => onMaximize(current) : undefined,
           pageColor,
         }}

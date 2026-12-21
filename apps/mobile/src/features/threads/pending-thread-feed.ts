@@ -1,12 +1,17 @@
 import {
   isCompactionCommandMessage,
+  type ScopedThreadRef,
   type ThreadGuestMessage,
   type ThreadGuestShare,
 } from "@t3tools/contracts";
 import {
+  buildThreadFeed,
+  createThreadFeedCache,
   LIVE_ACTIVITY_ROW_ID,
   type ThreadFeedEntry,
 } from "@t3tools/client-runtime/work-log/thread-feed";
+import { restoreHandoffTimeline } from "@t3tools/client-runtime/linked-thread";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { threadHasCaughtUpTo } from "@t3tools/client-runtime/state/threads";
 import { resolveUserMessageGrouping } from "@t3tools/client-runtime/user-message";
@@ -34,6 +39,43 @@ export type PendingThreadFeedEntry = ThreadFeedEntry & {
   readonly pendingMessage?: QueuedThreadMessage;
   readonly acknowledged?: boolean;
 };
+
+/** Reuse a mounted composer's previous builds only while the runtime still owns their rows. */
+export function createSelectedThreadFeed() {
+  type Rows = Parameters<typeof buildThreadFeed>[0];
+  type Options = Omit<NonNullable<Parameters<typeof buildThreadFeed>[1]>, "cache">;
+  const cache = createThreadFeedCache();
+  const builds = new WeakMap<
+    Rows,
+    { key: string; resolve: Options["resolve"]; build: NonNullable<typeof cache.feedBuild> }
+  >();
+  let activeKey: string | null = null;
+  return (ref: ScopedThreadRef | null, rows: Rows, options: Options) => {
+    const key = ref && threadKey(ref);
+    if (key !== activeKey) {
+      cache.feedBuild = null;
+      activeKey = key;
+    }
+    const previous = builds.get(rows);
+    if (
+      previous &&
+      previous.key === key &&
+      previous.resolve === options.resolve &&
+      previous.build.locale === options.locale &&
+      previous.build.attempts === options.attempts &&
+      previous.build.nodes === options.nodes &&
+      !options.anchoredMessages?.length
+    ) {
+      cache.feedBuild = previous.build;
+      return previous.build.feed;
+    }
+    const feed = buildThreadFeed(restoreHandoffTimeline(rows), { ...options, cache });
+    if (key !== null && rows.length > 0 && cache.feedBuild) {
+      builds.set(rows, { key, resolve: options.resolve, build: cache.feedBuild });
+    }
+    return feed;
+  };
+}
 
 // An acknowledged row stops being pending once the thread catches up to it,
 // even when the feed hides that message (a rolled-back or cancelled run).

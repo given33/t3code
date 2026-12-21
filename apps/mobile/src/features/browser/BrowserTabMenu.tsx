@@ -12,6 +12,7 @@ import {
 } from "@t3tools/contracts";
 import { PREVIEW_VIEWPORT_PRESETS } from "@t3tools/shared/previewViewport";
 import { msg, useGT, useMessages } from "gt-react-native";
+import { Platform } from "react-native";
 
 import { ControlPill } from "../../components/ui/ControlPill";
 import { Menu } from "../../components/ui/Menu";
@@ -20,7 +21,13 @@ import { tryOpenWebLink } from "../../lib/openExternalUrl";
 import { useEnvironmentPreviewTunnelOff } from "../../state/entities";
 import { previewEnvironment } from "../../state/preview";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { browserTabUrl, deviceBrowserOrigin, loopbackUrlForDevice } from "./browserTabs";
+import {
+  browserTabUrl,
+  deviceBrowserOrigin,
+  deviceSignInPage,
+  loopbackUrlForDevice,
+  presentDeviceBrowser,
+} from "./browserTabs";
 import { useOpenLocalPreview } from "./useOpenLocalPreview";
 
 const APPEARANCES = [
@@ -97,10 +104,21 @@ export function BrowserTabMenu({
   };
   const deviceUrl = tunnelOff ? null : loopbackUrlForDevice(browserTabUrl(tab));
   const origin = deviceBrowserOrigin(browserTabUrl(tab));
+  const signInPage = Platform.OS === "ios" ? deviceSignInPage(browserTabUrl(tab)) : null;
   // The device preview has its own webview and tunnel, so it doesn't wait for the stream.
   const openOnDevice: MenuAction[] = [
     ...(deviceUrl
       ? [{ id: "open-on-device", title: gt`Open on this device`, image: "iphone" }]
+      : []),
+    ...(signInPage && origin
+      ? [
+          {
+            id: "sign-in-on-device",
+            title: gt`Sign in with ${{ method: "Safari" }}`,
+            subtitle: origin,
+            image: "person.badge.key",
+          },
+        ]
       : []),
     ...(origin
       ? [{ id: "open-site", title: gt`Open in browser`, subtitle: origin, image: "safari" }]
@@ -171,6 +189,13 @@ export function BrowserTabMenu({
     }
     if (id === "open-on-device" && deviceUrl) {
       return openLocalPreview({ environmentId, threadId: tab.threadId }, deviceUrl);
+    }
+    if (id === "sign-in-on-device" && signInPage) {
+      onReleaseControl?.();
+      void presentDeviceBrowser(signInPage).then((opened) => {
+        if (!opened) Dialog.alert(m(msg("Could not open this address")));
+      });
+      return;
     }
     if (id === "open-site" && origin) {
       void tryOpenWebLink(origin).then((opened) => {

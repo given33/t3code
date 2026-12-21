@@ -129,9 +129,22 @@ export function useInlineMedia(
     asset._tag === "Success" && asset.expiresAt !== Number.MAX_SAFE_INTEGER
       ? asset.expiresAt
       : null;
+  const retryViewedImage =
+    scope !== null &&
+    resource?._tag === "media-file" &&
+    !!resource.viewedItemId &&
+    asset._tag === "Failure" &&
+    asset.reason === "failed";
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- suspended apps can miss the shared URL refresh timer
   useEffect(() => {
-    if (!environmentId || !resource || expiresAt === null) return;
+    if (!environmentId || !resource) return;
+    if (retryViewedImage) {
+      return subscribeAppActive(() => {
+        const atom = assetEnvironment.createUrl({ environmentId, input: { resource } });
+        if (!appAtomRegistry.get(atom).waiting) appAtomRegistry.refresh(atom);
+      });
+    }
+    if (expiresAt === null) return;
     const renew = () => {
       if (expiresAt > Date.now()) return;
       const atom = assetEnvironment.createUrl({ environmentId, input: { resource } });
@@ -141,7 +154,7 @@ export function useInlineMedia(
     };
     renew();
     return subscribeAppActive(renew);
-  }, [environmentId, resource, expiresAt]);
+  }, [environmentId, resource, expiresAt, retryViewedImage]);
 
   return { asset, preview, scope, denied, discardPreview };
 }

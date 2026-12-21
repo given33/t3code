@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId, TurnItemId } from "@t3tools/contracts";
 import type { AssetUrlState } from "../../state/assets";
 
 type HandlerProps = Record<string, ((event: unknown) => void) | undefined>;
@@ -129,7 +129,9 @@ vi.mock("../../state/atom-registry", () => ({
 vi.mock("../../lib/appState", () => ({
   subscribeAppActive: (listener: () => void) => {
     harness.onActive = listener;
-    return () => {};
+    return () => {
+      harness.onActive = () => {};
+    };
   },
 }));
 import {
@@ -236,6 +238,44 @@ it("limits replay to the current paired generation and drops stale local paths",
     expect(container.querySelector("img")).toBeNull();
   } finally {
     vi.useRealTimers();
+    await act(async () => root.unmount());
+  }
+});
+
+it("retries a failed viewed image on return only while authorized and mounted", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const draw = () =>
+    act(async () =>
+      root.render(
+        <ThreadMarkdownImage
+          environmentId={EnvironmentId.make("host")}
+          resource={{
+            _tag: "media-file",
+            threadId: ThreadId.make("thread"),
+            path: "comparison.png",
+            viewedItemId: TurnItemId.make("view-1"),
+            hostOnly: true,
+          }}
+          alt="comparison.png"
+          onPressPreview={() => {}}
+        />,
+      ),
+    );
+  try {
+    harness.asset = { _tag: "Failure", reason: "failed" };
+    harness.renew.mockReset();
+    await draw();
+    expect(harness.renew).not.toHaveBeenCalled();
+    harness.onActive();
+    expect(harness.renew).toHaveBeenCalledExactlyOnceWith("asset");
+    harness.canRead = false;
+    await draw();
+    harness.onActive();
+    expect(harness.renew).toHaveBeenCalledOnce();
+  } finally {
+    harness.canRead = true;
     await act(async () => root.unmount());
   }
 });

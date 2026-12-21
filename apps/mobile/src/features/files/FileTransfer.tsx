@@ -135,7 +135,7 @@ export function TransferProgressView(props: {
 }
 
 export function FileTransferPanel(props: {
-  readonly transfer: ReturnType<typeof useFileTransfer>;
+  readonly transfer: Omit<ReturnType<typeof useFileTransfer>, "bind">;
   readonly name: string;
   readonly sizeBytes: number;
   readonly onPreview?: () => void;

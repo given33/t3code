@@ -173,6 +173,18 @@ it("returns the embedded route without even requesting native layout metrics", a
   expect(nativeMetrics.first).not.toHaveBeenCalled();
 });
 
+it("keeps an embedded draft in memory without persisting the previous host's thread", async () => {
+  vi.resetModules();
+  const store = await import("./workspace-selection-store");
+  await store.hydrateWorkspaceSelections();
+  savePatch.mockClear();
+  const draft = { key: "draft", name: "Thread", params: { environmentId: "peer" } };
+  store.recordMagpieWorkspaceSelections({ index: 0, routes: [draft] } as NavigationState);
+  expect(store.currentWorkspaceSelections().threadsDraft?.key).toBe("draft");
+  expect(store.currentWorkspaceSelections().threads).toBeUndefined();
+  expect(savePatch).toHaveBeenLastCalledWith({ workspaceSelections: { magpieHome: true } });
+});
+
 it("persists a peer change and an explicit return to Home even before hydration finishes", async () => {
   vi.resetModules();
   const store = await import("./workspace-selection-store");

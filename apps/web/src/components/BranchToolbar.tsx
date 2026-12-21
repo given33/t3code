@@ -5,6 +5,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { useEnvironmentMachines } from "../state/environments";
+import { peerLinkEnvironment } from "../state/peerLinks";
 import { useEnvironmentPresentation } from "../state/presentation";
 import { useEnvironmentQuery } from "../state/query";
 import { threadHandoffEnvironment, type ThreadHandoffMenuProps } from "../state/threadHandoff";
@@ -22,7 +23,7 @@ import { readLocalApi } from "../localApi";
 import { stackedThreadToast, toastManager } from "./ui/toast";
 import { ComposerContextLabel } from "./ComposerContextLabel";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId, ScopedThreadRef, ThreadId } from "@t3tools/contracts";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { m as resolveMessage } from "../i18n/messages";
 import {
@@ -39,13 +40,15 @@ import {
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
   memo,
+  useContext,
+  useEffect,
   useImperativeHandle,
   useRef,
   useState,
 } from "react";
 import { flushSync } from "react-dom";
 
-import { useAtomValue } from "@effect/atom-react";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { useComposerDraftStore, type DraftId } from "../composerDraftStore";
 import {
   handleHighlightedPinKeyDown,
@@ -108,6 +111,7 @@ import { useComposerMenuProps } from "./chat/composerEventScope";
 import { cn } from "~/lib/utils";
 
 import { observeResize } from "~/lib/observeResize";
+import { useOwnerWindow } from "~/lib/ownerWindow";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 
 const isClipboardApiUnavailableError = Schema.is(ClipboardApiUnavailableError);
@@ -185,6 +189,44 @@ function showWorkspaceContextMenu(event: ReactMouseEvent, workspacePath: string)
     });
 }
 
+const HANDOFF_MENU_WARM_MS = 10_000;
+
+function handoffMenuQuery({ environmentId, threadId }: ScopedThreadRef) {
+  return threadHandoffEnvironment.options({ environmentId, input: { threadId } }, "menu");
+}
+
+function HandoffMenuWarmup({ target }: { target: ScopedThreadRef }) {
+  const registry = useContext(RegistryContext);
+  const owner = useOwnerWindow();
+  const { environmentId, threadId } = target;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- The embedded document outlives the native panel. Share one menu mount only during the first seconds of an actual opening.
+  useEffect(() => {
+    const route = `/${encodeURIComponent(environmentId)}/${encodeURIComponent(threadId)}`;
+    let release: (() => void) | undefined;
+    let timer: number | undefined;
+    const stop = () => {
+      owner.clearTimeout(timer);
+      release?.();
+      release = undefined;
+    };
+    const sync = () => {
+      if (owner.document.documentElement.dataset.magpieDetailsRoute !== route) {
+        stop();
+      } else if (!release) {
+        release = registry.mount(handoffMenuQuery({ environmentId, threadId }));
+        timer = owner.setTimeout(stop, HANDOFF_MENU_WARM_MS);
+      }
+    };
+    owner.addEventListener("magpie-details-visibility", sync);
+    sync();
+    return () => {
+      owner.removeEventListener("magpie-details-visibility", sync);
+      stop();
+    };
+  }, [environmentId, threadId, owner, registry]);
+  return null;
+}
+
 function HandoffMenuItems({
   current,
   threadHandoffTarget: target,
@@ -197,18 +239,22 @@ function HandoffMenuItems({
   const machines = useEnvironmentMachines();
   const { presentation } = useEnvironmentPresentation(current.environmentId);
   const phase = presentation?.connection.phase;
-  const targets = useEnvironmentQuery(
-    target
-      ? threadHandoffEnvironment.options(
-          {
-            environmentId: target.environmentId,
-            input: { threadId: target.threadId },
-          },
-          "menu",
-        )
+  const registry = useContext(RegistryContext);
+  const [openedAt] = useState(() => Date.now());
+  const query = target ? handoffMenuQuery(target) : null;
+  const targets = useEnvironmentQuery(query, m);
+  // Revalidation starts just after mount. A retained answer can be visible for that first render.
+  const checking =
+    targets.isPending ||
+    (!targets.data && !targets.error) ||
+    (targets.isSuccess && targets.dataUpdatedAt < openedAt - HANDOFF_MENU_WARM_MS);
+  const names = useEnvironmentQuery(
+    target && checking
+      ? peerLinkEnvironment.names({ environmentId: target.environmentId, input: {} })
       : null,
     m,
   );
+  const preview = names.error ? [] : (names.data?.links ?? targets.data?.options ?? []);
   const start = useAtomCommand(threadHandoffEnvironment.start, { reportFailure: false });
   return (
     <>
@@ -232,11 +278,22 @@ function HandoffMenuItems({
         </MenuItem>
       </MenuGroup>
       {target ? (
-        <MenuGroup>
+        <MenuGroup data-handoff-options>
           <MenuGroupLabel>
             <T>Linked machines</T>
           </MenuGroupLabel>
-          {targets.isPending || (!targets.data && !targets.error) ? (
+          {checking && preview.length ? (
+            preview.map((link) => (
+              <MenuItem key={link.environmentId} disabled>
+                <EnvironmentMachineIcon
+                  kind={machines.get(link.environmentId) ?? "server"}
+                  className="size-4 shrink-0"
+                />
+                <span className="min-w-0 flex-1 truncate">{link.label}</span>
+                <span className="text-xs">{gt`Checking…`}</span>
+              </MenuItem>
+            ))
+          ) : checking ? (
             <MenuItem disabled>
               <Spinner size="sm" />
               <T>Asking linked machines…</T>
@@ -254,8 +311,19 @@ function HandoffMenuItems({
             targets.data.options.map((option) => (
               <MenuItem
                 key={option.environmentId}
-                disabled={option.reason !== null && !option.projectSelectionRequired}
+                disabled={
+                  phase !== "connected" ||
+                  (option.reason !== null && !option.projectSelectionRequired)
+                }
                 onClick={() => {
+                  const latest = query && registry.get(query);
+                  if (
+                    phase !== "connected" ||
+                    latest?._tag !== "Success" ||
+                    latest.waiting ||
+                    latest.value !== targets.data
+                  )
+                    return;
                   if (active || option.projectSelectionRequired) {
                     if (onSelectHandoffTarget) onSelectHandoffTarget(option.environmentId);
                     else onThreadHandoff?.();
@@ -484,6 +552,7 @@ const RunContextSelector = memo(function RunContextSelector({
 
   return (
     <Menu open={menuOpen} onOpenChange={setMenuOpen}>
+      {handoff && threadHandoffTarget ? <HandoffMenuWarmup target={threadHandoffTarget} /> : null}
       <MenuTrigger
         render={isPanel ? <ThreadDetailsControl part="select" /> : <ComposerControl size="xs" />}
         className={isPanel ? undefined : "min-w-0 max-w-[48%] flex-initial justify-start"}
@@ -961,9 +1030,15 @@ export const BranchToolbar = memo(function BranchToolbar({
       <div className="flex w-full flex-col" data-thread-panel-run-context>
         {panelSection !== "branch" ? (
           <RunContextSelector
+            key={JSON.stringify([environmentId, threadId])}
             displayMode="panel"
             onThreadHandoff={onThreadHandoff}
-            threadHandoffTarget={threadHandoffTarget}
+            threadHandoffTarget={
+              threadHandoffTarget?.environmentId === environmentId &&
+              threadHandoffTarget.threadId === threadId
+                ? threadHandoffTarget
+                : undefined
+            }
             isThreadActiveForHandoff={isThreadActiveForHandoff}
             onSelectHandoffTarget={onSelectHandoffTarget}
             workspaceRoot={activeProject.workspaceRoot}

@@ -14,14 +14,69 @@ import { resolveCodexHomeLayout } from "../provider/Drivers/CodexHomeLayout.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { openMediaFile, type OpenMediaFile } from "./MediaFile.ts";
 
-type Location = { offset: number; length: number };
+type Location = {
+  offset: number;
+  length: number;
+  batch?: { callId: string; index: number; path: string };
+};
 const indices = new Map<string, Promise<Map<string, Location>>>();
 const decodeSettings = Schema.decodeOption(CodexSettings);
 const isUuid = Schema.is(Schema.String.check(Schema.isUUID()));
 const maxLineBytes = MAX_TOOL_OUTPUT_IMAGE_BASE64_LENGTH + 8192;
 
+// exec emits ImageView events with their own IDs, then one ordered image array for the call.
+// The events have no parent ID. Discard overlapping or mismatched batches rather than guessing.
+function execImageIndexer(locations: Map<string, Location>) {
+  const pending = new Set<string>();
+  let views: { id: string; path: string }[] | null = null;
+  return (line: Buffer, position: Location) => {
+    if (!line.includes('"custom_tool_call') && !line.includes('"ImageView"')) return;
+    let event;
+    try {
+      event = JSON.parse(line.toString());
+    } catch {
+      views = null;
+      return;
+    }
+    const payload = event?.payload;
+    if (
+      event?.type === "event_msg" &&
+      payload?.type === "item_completed" &&
+      payload.item?.type === "ImageView"
+    ) {
+      const { id, path } = payload.item;
+      if (typeof id === "string" && typeof path === "string" && views && views.length < 256)
+        views.push({ id, path });
+      else views = null;
+      return;
+    }
+    const callId = payload?.call_id;
+    if (event?.type !== "response_item" || typeof callId !== "string") return;
+    if (payload.type === "custom_tool_call" && payload.name === "exec") {
+      views = pending.size === 0 ? [] : null;
+      pending.add(callId);
+      return;
+    }
+    if (payload.type !== "custom_tool_call_output" || !pending.delete(callId)) return;
+    const batch = views;
+    views = null;
+    if (!batch?.length || !Array.isArray(payload.output)) return;
+    const images = payload.output.filter((part: { type?: string }) => part?.type === "input_image");
+    if (
+      images.length !== batch.length ||
+      new Set(batch.map((view) => view.id)).size !== batch.length
+    )
+      return;
+    for (const [index, view] of batch.entries()) {
+      if (locations.size >= 20000) break;
+      locations.set(view.id, { ...position, batch: { callId, index, path: view.path } });
+    }
+  };
+}
+
 async function indexImages(file: OpenMediaFile) {
   const locations = new Map<string, Location>();
+  const indexExec = execImageIndexer(locations);
   const chunk = Buffer.alloc(256 * 1024);
   let offset = 0;
   let start = 0;
@@ -38,6 +93,7 @@ async function indexImages(file: OpenMediaFile) {
       if (end < 0) break;
       if (length <= maxLineBytes && locations.size < 20000) {
         const line = parts.length === 1 ? parts[0]! : Buffer.concat(parts);
+        indexExec(line, { offset: start, length });
         if (line.includes('"function_call_output"') && line.includes('"input_image"')) {
           const call = /"call_id"\s*:\s*"([\w-]{1,256})"/.exec(line.subarray(0, 2048).toString());
           if (call) locations.set(call[1]!, { offset: start, length });
@@ -52,7 +108,12 @@ async function indexImages(file: OpenMediaFile) {
   return locations;
 }
 
-export async function readViewedImageRecord(file: OpenMediaFile, callId: string) {
+export async function readViewedImageRecord(
+  file: OpenMediaFile,
+  callId: string,
+  viewedPath?: string,
+  viewedUrl?: string,
+) {
   const { dev, ino, size, mtimeNs } = file.info;
   const key = `${dev}:${ino}:${size}:${mtimeNs}`;
   let index = indices.get(key);
@@ -65,7 +126,11 @@ export async function readViewedImageRecord(file: OpenMediaFile, callId: string)
     indices.set(key, index);
   }
   const location = (await index).get(callId);
-  if (!location) return null;
+  if (
+    !location ||
+    (location.batch && location.batch.path !== viewedPath && location.batch.path !== viewedUrl)
+  )
+    return null;
   const line = Buffer.alloc(location.length);
   const { bytesRead } = await file.handle.read(line, 0, location.length, location.offset);
   if (bytesRead !== location.length) return null;
@@ -73,12 +138,14 @@ export async function readViewedImageRecord(file: OpenMediaFile, callId: string)
   const payload = event?.payload;
   if (
     event?.type !== "response_item" ||
-    payload?.type !== "function_call_output" ||
-    payload.call_id !== callId ||
+    payload?.type !== (location.batch ? "custom_tool_call_output" : "function_call_output") ||
+    payload.call_id !== (location.batch?.callId ?? callId) ||
     !Array.isArray(payload.output)
   )
     return null;
-  const image = payload.output.find((part: { type?: string }) => part?.type === "input_image");
+  const image = payload.output.filter((part: { type?: string }) => part?.type === "input_image")[
+    location.batch?.index ?? 0
+  ];
   if (typeof image?.image_url !== "string") return null;
   const match = /^data:(image\/(?:png|jpeg|webp|gif));base64,([a-zA-Z0-9+/]+={0,2})$/.exec(
     image.image_url,
@@ -161,7 +228,13 @@ export const readCodexViewedImage = Effect.fn("readCodexViewedImage")(
       if (!file) return null;
       const callId = item.nativeItemRef.nativeId;
       if (!callId) return null;
-      return yield* Effect.promise(() => readViewedImageRecord(file, callId).catch(() => null));
+      const viewedPath = item.viewedImagePath;
+      const viewedUrl = path.isAbsolute(viewedPath)
+        ? (yield* path.toFileUrl(viewedPath)).href
+        : undefined;
+      return yield* Effect.promise(() =>
+        readViewedImageRecord(file, callId, viewedPath, viewedUrl).catch(() => null),
+      );
     }
     return null;
   },

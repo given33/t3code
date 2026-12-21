@@ -8,6 +8,9 @@ import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime"
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useProjects, useThreadShell } from "../state/entities";
 import { tryOpenWebLink } from "../lib/openExternalUrl";
+import { Platform } from "react-native";
+import { deviceBrowserOrigin, presentDeviceBrowser } from "../features/browser/browserTabs";
+import { useMagpieEmbed } from "../features/threads/MagpieEmbedContext";
 import { appAtomRegistry } from "../state/atom-registry";
 import { environmentServerConfigsAtom } from "../state/server";
 import { issueTrackerEnvironment } from "../state/issueTrackers";
@@ -30,6 +33,7 @@ type PullRequestContext = { readonly environmentId: string; readonly projectId: 
 // Avoid useRoute so layouts without route context can open any thread's pull requests.
 export function useNavigateToPullRequest(options?: { readonly replace?: boolean }) {
   const navigation = useNavigation();
+  const embed = useMagpieEmbed();
   const projects = useProjects();
   const replace = options?.replace;
   const readPreview = useAtomQueryRunner(composerPullRequests.preview, {
@@ -68,7 +72,17 @@ export function useNavigateToPullRequest(options?: { readonly replace?: boolean 
               trackers: connections?._tag === "Success" ? connections.value : undefined,
             })
           : null;
-      if (!issue || !environmentId) return tryOpenWebLink(url, "pull-request");
+      if (!issue || !environmentId) {
+        if (
+          Platform.OS === "ios" &&
+          embed.embeddedMode === "magpie-omni" &&
+          deviceBrowserOrigin(url)
+        ) {
+          if (await presentDeviceBrowser(url)) return true;
+          if (!isLatestPress()) return false;
+        }
+        return tryOpenWebLink(url, "pull-request");
+      }
       const candidate = pullRequestCandidateForIssueLink(url, issue.ref);
       if (candidate) {
         const preview = await readPreview({ environmentId, input: candidate.target });

@@ -32,6 +32,27 @@ export function deviceBrowserOrigin(value: string): string | null {
   }
 }
 
+/** Start a new visit on this device. A streamed tab's query, fragment and challenge are host-specific. */
+export function deviceSignInPage(value: string): string | null {
+  const origin = deviceBrowserOrigin(value);
+  if (!origin) return null;
+  const { pathname } = new URL(value);
+  if (/^\/cdn-cgi\//i.test(pathname)) return origin + "/";
+  return origin + pathname;
+}
+
+/** Safari owns the login UI, site storage and Password AutoFill across all Magpie environments. */
+export async function presentDeviceBrowser(url: string) {
+  if (!deviceBrowserOrigin(url)) return false;
+  try {
+    const { openBrowserAsync } = await import("expo-web-browser");
+    await openBrowserAsync(url, { dismissButtonStyle: "done", enableBarCollapsing: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function browserTabTitle(tab: PreviewSessionSnapshot, resolve: MessageResolver = m) {
   if (tab.navStatus._tag === "Idle") return resolve(msg("New tab"));
   if (tab.navStatus.title.trim()) return tab.navStatus.title;

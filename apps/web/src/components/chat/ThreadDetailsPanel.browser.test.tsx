@@ -29,6 +29,7 @@ const state = vi.hoisted(() => ({
   statusAtom: null as unknown,
   refsAtom: null as unknown,
   options: vi.fn(),
+  pendingOptions: null as unknown,
   probe: false,
   retry: vi.fn(),
   start: vi.fn(),
@@ -45,6 +46,15 @@ vi.mock(import("~/state/presentation"), async (importOriginal) => ({
     } as never,
   }),
 }));
+
+vi.mock(import("~/state/peerLinks"), async (importOriginal) => {
+  const actual = await importOriginal();
+  const names = Atom.make(AsyncResult.initial(true));
+  return {
+    ...actual,
+    peerLinkEnvironment: { ...actual.peerLinkEnvironment, names: (() => names) as never },
+  };
+});
 
 vi.mock(import("~/state/threadHandoff"), async (importOriginal) => {
   const actual = await importOriginal();
@@ -89,7 +99,7 @@ vi.mock(import("~/state/threadHandoff"), async (importOriginal) => {
       ...actual.threadHandoffEnvironment,
       options: ((target: unknown) => {
         state.options(target);
-        return state.probe ? probe : options;
+        return state.pendingOptions ?? (state.probe ? probe : options);
       }) as never,
       start: {
         ...actual.threadHandoffEnvironment.start,
@@ -260,7 +270,7 @@ import { PopoverCreateHandle } from "../ui/popover";
 import { ChatCanvasContext } from "./ChatCanvasContext";
 import { resolveChatCanvasLayout } from "./chatCanvasLayout";
 import { ThreadDetailsPanel } from "./ThreadDetailsPanel";
-import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
+import { AppAtomRegistryProvider, appAtomRegistry } from "../../rpc/atomRegistry";
 import { openThreadHandoffDialog } from "../../state/threadHandoff";
 import { ThreadHandoffDialogHost } from "./ThreadHandoffDialog";
 
@@ -524,6 +534,80 @@ it("preselects the chosen machine and stops an active run only after confirmatio
     await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
   } finally {
     state.running = false;
+  }
+});
+
+it("shares the embedded panel probe and never moves using a cached destination", async () => {
+  using fixture = setup({ workspaceRoot: "/work/plain", folder: "/work/plain" });
+  state.options.mockClear();
+  state.start.mockClear();
+  const select = vi.fn();
+  const result = {
+    options: [{ environmentId: "other", label: "Studio", reason: null, projectId: "project" }],
+  };
+  const reply = Atom.make<AsyncResult.AsyncResult<typeof result>>(
+    AsyncResult.success(result, { timestamp: 1 }),
+  );
+  const read = vi.fn();
+  state.pendingOptions = Atom.make((get) => {
+    read();
+    return get(reply);
+  });
+  const show = (route: string) => {
+    document.documentElement.dataset.magpieDetailsRoute = route;
+    window.dispatchEvent(new Event("magpie-details-visibility"));
+  };
+  const panel = (permitted: boolean) => (
+    <AppAtomRegistryProvider>
+      <Panel
+        fixture={fixture}
+        onMachines
+        {...(permitted ? { onSelectHandoffTarget: select } : {})}
+      />
+    </AppAtomRegistryProvider>
+  );
+  try {
+    await using screen = await render(panel(true));
+    show("/environment/previous");
+    expect(read).not.toHaveBeenCalled();
+    show("/environment/thread");
+    show("/environment/thread");
+    expect(read).toHaveBeenCalledOnce();
+    await page.getByRole("button", { name: /Run context: This Mac/ }).click();
+    await expect
+      .element(page.getByRole("menuitem", { name: /Studio.*Checking…/ }))
+      .toHaveAttribute("aria-disabled", "true");
+    expect(read).toHaveBeenCalledOnce();
+    expect(state.start).not.toHaveBeenCalled();
+    expect(select).not.toHaveBeenCalled();
+    appAtomRegistry.set(reply, AsyncResult.success(result, { waiting: true }));
+    await expect
+      .element(page.getByRole("menuitem", { name: /Studio.*Checking…/ }))
+      .toHaveAttribute("aria-disabled", "true");
+    appAtomRegistry.set(reply, AsyncResult.success(result));
+    await expect
+      .element(page.getByRole("menuitem", { name: /Studio.*Online/ }))
+      .not.toHaveAttribute("aria-disabled", "true");
+    appAtomRegistry.set(reply, AsyncResult.initial(true));
+    await expect.element(page.getByText("Asking linked machines…")).toBeInTheDocument();
+    const trigger = document.querySelector(
+      '[data-thread-details-card] [data-composer-context-control][aria-expanded="true"]',
+    );
+    const popup = document.getElementById(trigger!.getAttribute("aria-controls")!);
+    expect(popup?.matches('[data-slot="menu-popup"]')).toBe(true);
+    expect(
+      popup?.querySelector(
+        '[data-slot="menu-group"] [data-slot="menu-item"][aria-disabled="true"] [role="status"]',
+      ),
+    ).not.toBeNull();
+    await screen.rerender(panel(false));
+    await expect.element(page.getByText("Linked machines")).not.toBeInTheDocument();
+    appAtomRegistry.set(reply, AsyncResult.success(result));
+    await expect.element(page.getByRole("menuitem", { name: /Studio/ })).not.toBeInTheDocument();
+    expect(state.start).not.toHaveBeenCalled();
+  } finally {
+    delete document.documentElement.dataset.magpieDetailsRoute;
+    state.pendingOptions = null;
   }
 });
 

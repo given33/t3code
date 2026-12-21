@@ -16,22 +16,29 @@ export async function prepareThreadDetailsSurface(
   const session = transport.nativeSessionForEnvironment(environmentId);
   if (
     !session ||
+    session.state.environmentId !== environmentId ||
     session.state.hostId !== expected.hostId ||
     session.state.generation !== expected.generation
   )
     throw new Error("Host unavailable");
-  const { hostId, generation } = session.state;
+  const { hostId, generation, permissions, httpBaseUrl, wsUrl } = session.state;
   const entry = await session.prepareSurface(
     { hostId, generation },
     threadDetailsPath(environmentId, threadId),
   );
-  const current = transport.nativeSessionForEnvironment(environmentId)?.state;
+  const currentSession = transport.nativeSessionForEnvironment(environmentId);
+  const current = currentSession?.state;
   if (
     !current ||
+    currentSession.prepareSurface !== session.prepareSurface ||
+    current.environmentId !== environmentId ||
     current.hostId !== hostId ||
     current.generation !== generation ||
-    current.httpBaseUrl !== session.state.httpBaseUrl ||
-    current.wsUrl !== session.state.wsUrl
+    current.httpBaseUrl !== httpBaseUrl ||
+    current.wsUrl !== wsUrl ||
+    current.permissions?.actions !== permissions?.actions ||
+    current.permissions?.readOnly !== permissions?.readOnly ||
+    current.permissions?.terminal !== permissions?.terminal
   )
     throw new Error("Host changed");
   return entry.href;
@@ -81,6 +88,13 @@ export function detailsCoordinatorScript(routePath: string) {
     };
     setClass("magpie-thread-route",matchesRoute());
     let attempts=0,retryTimer=0,frame=0,last="",disposed=false,paused=false,openingCard=false,shown=false;
+    let warmTimer=0,linkedNames="",pendingRow=null;
+    const setVisibleRoute=path=>{
+      if((root.dataset.magpieDetailsRoute||"")===path)return;
+      if(path)root.dataset.magpieDetailsRoute=path;
+      else delete root.dataset.magpieDetailsRoute;
+      window.dispatchEvent(new Event("magpie-details-visibility"));
+    };
     const style=document.createElement("style");style.textContent=\`
       html.magpie-booting body{opacity:0!important;pointer-events:none!important}
       html.magpie-thread-route:not(.magpie-feature),html.magpie-thread-route:not(.magpie-feature) body{background:transparent!important}
@@ -122,6 +136,8 @@ export function detailsCoordinatorScript(routePath: string) {
       html.magpie-thread-route :is([data-slot="popover-backdrop"],[data-slot="popover-positioner"]:not(:has([data-thread-details-card])),[data-slot="popover-popup"]:not([data-thread-details-card]):not(:has([data-thread-details-card])),[data-slot="menu-positioner"],[data-slot="menu-popup"],[data-slot="tooltip-positioner"],[data-slot="tooltip-popup"],[data-slot="toast-viewport"],[role="menu"],[role="listbox"],[role="tooltip"]){visibility:visible!important;pointer-events:auto!important;z-index:130!important}
       html.magpie-thread-route :is([data-slot="popover-popup"],[data-slot="menu-popup"],[data-slot="tooltip-popup"],[data-slot="toast-viewport"],[role="menu"],[role="listbox"],[role="tooltip"]) *{visibility:visible!important;pointer-events:auto!important}
       html.magpie-thread-route.magpie-dialog [data-thread-details-card],html.magpie-thread-route.magpie-dialog [data-thread-details-card] *{pointer-events:none!important}
+      html.magpie-thread-route [data-slot="menu-popup"] [data-magpie-linked-names][aria-disabled="true"]:has([role="status"]){flex-wrap:wrap;pointer-events:none!important}
+      [data-magpie-linked-names][aria-disabled="true"]:has([role="status"])::before{content:attr(data-magpie-linked-names);white-space:pre-line;overflow-wrap:anywhere;flex-basis:100%;line-height:1.75}
     \`;root.appendChild(style);
     const dismissLayer=document.createElement("div");dismissLayer.setAttribute("data-magpie-details-dismiss","");dismissLayer.setAttribute("aria-hidden","true");
     const mountDismissLayer=()=>{if(document.body&&!dismissLayer.isConnected)document.body.appendChild(dismissLayer);};
@@ -157,6 +173,15 @@ export function detailsCoordinatorScript(routePath: string) {
       return e.style.display!=="none"&&e.style.visibility!=="hidden"&&css.display!=="none"&&css.visibility!=="hidden"&&Number.parseFloat(css.opacity)!==0&&[...e.getClientRects()].some(rect=>rect.width>0&&rect.height>0);
     };
     const resetRetries=()=>{window.clearTimeout(retryTimer);retryTimer=0;attempts=0;};
+    // Older hosted panels have a single disabled spinner. Decorate only that row, never a destination.
+    const showNames=card=>{
+      const trigger=linkedNames&&card?.querySelector('[data-composer-context-control][aria-haspopup="menu"][aria-expanded="true"][aria-controls]');
+      const menu=trigger&&document.getElementById(trigger.getAttribute("aria-controls"));
+      const row=menu&&menu.matches('[data-slot="menu-popup"]')&&menu.querySelector('[data-slot="menu-group"]:not([data-handoff-options]) [data-slot="menu-item"][aria-disabled="true"]:has([role="status"])');
+      if(pendingRow&&pendingRow!==row)pendingRow.removeAttribute("data-magpie-linked-names");
+      pendingRow=row||null;
+      if(pendingRow&&pendingRow.dataset.magpieLinkedNames!==linkedNames)pendingRow.dataset.magpieLinkedNames=linkedNames;
+    };
     const pathParts=path=>{try{return path.split("/").slice(1).map(decodeURIComponent);}catch{return [];}};
     const isHandoff=path=>{
       const [source]=pathParts(route),parts=pathParts(path);
@@ -193,6 +218,7 @@ export function detailsCoordinatorScript(routePath: string) {
         return (!key||key===focusKey)&&visible(element);
       });
       const card=onRoute&&!webPanel&&candidate?candidate:null;
+      if(linkedNames||pendingRow)showNames(root.dataset.magpieDetailsRoute===route&&card?.closest('[data-workspace-focus-key^="details:"]')?card:null);
       for(const e of document.querySelectorAll(".magpie-details-ancestor"))if(!card||!e.contains(card))e.classList.remove("magpie-details-ancestor");
       if(card)for(let e=card.parentElement;e&&e!==document.body;e=e.parentElement)if(!e.classList.contains("magpie-details-ancestor"))e.classList.add("magpie-details-ancestor");
       if(observedCard!==card){
@@ -224,6 +250,7 @@ export function detailsCoordinatorScript(routePath: string) {
       }
       const state=JSON.stringify({type:"viewState",mode,ready,route});
       if(state!==last){last=state;window.ReactNativeWebView?.postMessage(state);}
+      if(warmTimer&&card)window.__MAGPIE_WEB_DETAILS__.pause();
     }
     const schedule=()=>{if(!disposed&&!paused&&!frame)frame=requestAnimationFrame(update);};
     const resize=window.ResizeObserver?new window.ResizeObserver(schedule):null;
@@ -232,23 +259,35 @@ export function detailsCoordinatorScript(routePath: string) {
       if(next.panelWidth)root.style.setProperty("--magpie-panel-width",next.panelWidth+"px");
       else root.style.removeProperty("--magpie-panel-width");
       placement=next;schedule();
+    },setLinkedNames(source,names){
+      if(disposed||source!==route||(!matchesRoute()&&names.length))return;
+      linkedNames=names.join("\\n");schedule();
     },setRoute(nextRoute){
       if(typeof nextRoute!=="string"||!nextRoute.startsWith("/")||nextRoute.startsWith("//"))return;
       if(nextRoute===route&&matchesRoute())return;
+      linkedNames="";showNames(null);setVisibleRoute("");
       tap=null;this.backToDetails();route=nextRoute;last="";shown=false;handedOff=false;resetRetries();setClass("magpie-booting",true);
       history.replaceState(null,"",route);window.dispatchEvent(new PopStateEvent("popstate"));schedule();
     },pause(){
       if(disposed||paused)return;
+      window.clearTimeout(warmTimer);warmTimer=0;linkedNames="";showNames(null);setVisibleRoute("");
       tap=null;paused=true;observer.disconnect();resize?.disconnect();observedCard=null;resetRetries();window.cancelAnimationFrame(frame);frame=0;
       if(shown&&!isHandoff(location.pathname))this.backToDetails();
     },resume(nextRoute){
       if(disposed)return;
       if(paused){paused=false;last="";observe();}
       this.setRoute(nextRoute);schedule();
-    },refreshVisible(nextRoute){
+    },prewarm(nextRoute){
+      if(disposed||(warmTimer&&route===nextRoute))return;
+      window.clearTimeout(warmTimer);
+      this.resume(nextRoute);
+      warmTimer=window.setTimeout(()=>this.pause(),15000);
+    },refreshVisible(nextRoute,canCheckLinks){
       if(disposed)return;
+      window.clearTimeout(warmTimer);warmTimer=0;
       handedOff=false;last="";
       this.resume(nextRoute);
+      setVisibleRoute(canCheckLinks?route:"");
       window.dispatchEvent(new Event("focus"));
       window.dispatchEvent(new Event("online"));
     },backToDetails(){
@@ -311,7 +350,8 @@ export function detailsCoordinatorScript(routePath: string) {
         const changed=record.type==="childList"
           ? Array.from(record.addedNodes).some(affectsPanel)||Array.from(record.removedNodes).some(affectsPanel)
           : affectsPanel(record.target);
-        if(changed||record.target.closest?.("[data-thread-panel-toggle]")){
+        if(changed||record.target.closest?.("[data-thread-panel-toggle]")||
+          (linkedNames&&record.target.closest?.('[data-composer-context-control],[data-slot="menu-popup"]'))){
           schedule();return;
         }
       }
@@ -319,6 +359,7 @@ export function detailsCoordinatorScript(routePath: string) {
     const observe=()=>observer.observe(root,{subtree:true,childList:true,attributes:true,attributeFilter:["data-workspace-focus-key","data-workspace-unavailable","data-preview-panel-mode","data-state","data-open","data-closed","data-ending-style","aria-expanded","aria-hidden","aria-disabled","inert","hidden","style","class","disabled"]});
     observe();
     window.__MAGPIE_WEB_DETAILS__.dispose=()=>{
+      window.clearTimeout(warmTimer);linkedNames="";showNames(null);setVisibleRoute("");
       root.classList.remove("magpie-pad","magpie-panel","magpie-resized");root.style.removeProperty("--magpie-panel-width");
       disposed=true;observer.disconnect();resize?.disconnect();resetRetries();window.cancelAnimationFrame(frame);
       window.removeEventListener("resize",schedule);

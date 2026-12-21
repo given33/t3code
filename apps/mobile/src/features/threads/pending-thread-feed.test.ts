@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
 import { CommandId, EnvironmentId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts";
+import { v2MessageRow } from "../../../../../packages/client-runtime/src/state/orchestrationV2TestFixtures";
+import { pendingThreadCreationMessage } from "../../state/pending-thread-creation";
 import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
 import {
   appendPendingThreadMessages,
+  createSelectedThreadFeed,
   createThreadFeedGrouping,
   selectPendingAcknowledgedMessages,
 } from "./pending-thread-feed";
@@ -18,6 +21,45 @@ const pending = (id: string): QueuedThreadMessage => ({
 });
 
 describe("pending timeline messages", () => {
+  it("reopens an unchanged timeline without walking its history and isolates other hosts and edits", () => {
+    const build = createSelectedThreadFeed();
+    let reads = 0;
+    const history = Array.from({ length: 1_000 }, (_, index) => {
+      const row = v2MessageRow(String(index), index);
+      return {
+        ...row,
+        get item() {
+          reads++;
+          return row.item;
+        },
+      };
+    });
+    const options = { locale: "en", attempts: [], nodes: [] };
+    const a = { environmentId: EnvironmentId.make("host"), threadId: ThreadId.make("a") };
+    const b = { ...a, threadId: ThreadId.make("b") };
+    const first = build(a, history, options);
+    expect(first).toHaveLength(history.length);
+    const second = build(b, [v2MessageRow("B", 0)], options);
+    expect(second.map((row) => row.id)).toEqual(["B"]);
+    reads = 0;
+    const reopened = build({ ...a }, history, options);
+    expect(reads).toBe(0);
+    expect(reopened).toBe(first);
+    const creation = pending("queued");
+    const optimistic = build(a, history, {
+      ...options,
+      anchoredMessages: [pendingThreadCreationMessage(creation)],
+    });
+    expect(optimistic.some((row) => row.id === creation.messageId)).toBe(true);
+    expect(build(a, history, options)).toBe(first);
+    const other = { ...a, environmentId: EnvironmentId.make("other") };
+    const otherFeed = build(other, history, options);
+    expect(otherFeed).not.toBe(first);
+    expect(build(other, history, { ...options, locale: "zh" })).not.toBe(otherFeed);
+    const changed = build(a, [...history, v2MessageRow("new", 1_000)], options);
+    expect(changed.at(-1)?.id).toBe("new");
+  });
+
   it("keeps unchanged row identities while text streams and updates adjacent grouping", () => {
     const group = createThreadFeedGrouping();
     const [first, second, third] = appendPendingThreadMessages(

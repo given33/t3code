@@ -12,6 +12,10 @@ const mocks = vi.hoisted(() => ({
   open: vi.fn(),
   locale: "en",
   scheme: "light" as "light" | "dark",
+  permissions: { readOnly: false, actions: true, terminal: false },
+  canMove: true,
+  moveListeners: new Set<() => void>(),
+  links: [] as { environmentId: string; label: string }[],
   state: { hostId: "host", environmentId: "env", generation: 4 },
   prepare: vi.fn(async (_request: unknown) => ({
     url: `http://127.0.0.1:1234/__magpie_enter/${"a".repeat(43)}?to=%2Fenv%2Fthread`,
@@ -29,7 +33,9 @@ vi.mock("../../connection/magpieSession", () => ({
       new URL((await mocks.prepare({ ...session, routePath })).url);
     return {
       nativeSessionForEnvironment: (environmentId: string) =>
-        environmentId === mocks.state.environmentId ? { state: mocks.state, prepareSurface } : null,
+        environmentId === mocks.state.environmentId
+          ? { state: { ...mocks.state, permissions: mocks.permissions }, prepareSurface }
+          : null,
     };
   },
 }));
@@ -157,7 +163,12 @@ vi.mock("./thread-work-log", () => ({
   workRowSymbolName: (name: string) => name,
 }));
 vi.mock("./MagpieEmbedContext", () => ({
-  useMagpieEmbed: () => ({ ...mocks.state, bottomTabInset: 96, embeddedMode: "magpie-omni" }),
+  useMagpieEmbed: () => ({
+    ...mocks.state,
+    permissions: mocks.permissions,
+    bottomTabInset: 96,
+    embeddedMode: "magpie-omni",
+  }),
 }));
 vi.mock("./magpieTheme", () => ({
   useMagpieCanvasColor: () => (mocks.scheme === "dark" ? "#0A0A0A" : "#FFFFFF"),
@@ -178,6 +189,7 @@ vi.mock("../../state/presentation", async () => {
   const { Atom } = await import("effect/reactivity");
   return {
     connectedEnvironmentIdsAtom: Atom.make(["cloud", "legacy"]),
+    useEnvironmentPresentation: () => ({ presentation: { connection: { phase: "connected" } } }),
     environmentPresentations: {
       presentationAtom: (id: string) => Atom.make(mirrorHarness.host(id)),
     },
@@ -188,6 +200,7 @@ vi.mock(import("@t3tools/client-runtime/state/peerLinks"), async (importOriginal
   createPeerLinkEnvironmentAtoms: () =>
     ({
       mirroredCatalog: mirrorHarness.catalog,
+      names: () => ({ links: mocks.links }),
       mirroredThread: mirrorHarness.mirror,
       threadItem: mirrorHarness.item,
     }) as never,
@@ -217,8 +230,13 @@ vi.mock("../../state/linkedThread", () => ({
 }));
 vi.mock("../../state/threadHandoff", async () => {
   const { Atom } = await import("effect/reactivity");
+  const { useSyncExternalStore } = await import("react");
+  const subscribe = (listener: () => void) => {
+    mocks.moveListeners.add(listener);
+    return () => mocks.moveListeners.delete(listener);
+  };
   return {
-    useCanMoveThreads: () => true,
+    useCanMoveThreads: () => useSyncExternalStore(subscribe, () => mocks.canMove),
     threadHandoffEnvironment: {
       start: mirrorHarness.start,
       adopt: { permissionAtom: () => Atom.make(false) },
@@ -284,11 +302,14 @@ async function render(visible = true) {
   vi.clearAllMocks();
   mocks.scheme = "light";
   mocks.locale = "en";
+  mocks.permissions = { readOnly: false, actions: true, terminal: false };
+  mocks.canMove = true;
+  mocks.links = [];
   mocks.state = { hostId: "host", environmentId: "env", generation: 4 };
   const container = document.createElement("div"),
     root = createRoot(container),
     close = vi.fn();
-  let route = { environmentId: "env", threadId: "thread", visible };
+  let route = { environmentId: "env", threadId: "thread", visible, active: true };
   const draw = () =>
     root.render(
       <MagpieThreadDetailsWebView {...route} onClose={close} onOpenExternal={mocks.open} />,
@@ -400,6 +421,9 @@ describe("Magpie thread details WebView", () => {
       routePath: "/env/delegate%253Achild%3A1",
     });
     expect(threadDetailsPath("env space", "child:1")).toBe("/env%20space/child%3A1");
+    const request = prepareThreadDetailsSurface("env", "thread", mocks.state);
+    mocks.permissions = { readOnly: true, actions: false, terminal: false };
+    await expect(request).rejects.toThrow("Host changed");
   });
   it("injects the initial theme, updates it, tracks feature mode, returns and closes", async () => {
     using screen = await render();
@@ -509,7 +533,7 @@ describe("Magpie thread details WebView", () => {
     expect(web().source).toEqual(initialSource);
     expect(mocks.prepare).toHaveBeenCalledOnce();
     expect(mocks.inject).toHaveBeenLastCalledWith(
-      'window.__MAGPIE_WEB_DETAILS__?.refreshVisible("/env/second%3Achild");true;',
+      'window.__MAGPIE_WEB_DETAILS__?.refreshVisible("/env/second%3Achild",true);true;',
     );
     mocks.state = { ...mocks.state, generation: 5 };
     await act(async () => screen.rerender());
@@ -530,6 +554,93 @@ describe("Magpie thread details WebView", () => {
     });
     await act(async () => screen.rerender({ environmentId: "direct" }));
     expect(screen.container.querySelector("[data-webview]")).toBeNull();
+  });
+  it("finishes hydrating the hidden card, then opens it without another loading frame or request", async () => {
+    using screen = await render(false);
+    using page = coordinator(2);
+    const wake = vi.fn();
+    window.addEventListener("online", wake);
+    using _cleanup = { [Symbol.dispose]: () => window.removeEventListener("online", wake) };
+    mocks.inject.mockImplementation((script: string) => page.run(script));
+    using _inject = { [Symbol.dispose]: () => mocks.inject.mockReset() };
+    act(() => web().onLoadEnd?.({} as never));
+    await page.flush();
+    expect(page.messages.at(-1)).toMatchObject({ ready: false });
+    await vi.advanceTimersByTimeAsync(50);
+    await page.flush();
+    await page.flush();
+    const ready = page.messages.at(-1);
+    expect(ready).toMatchObject({ ready: true, route: "/env/thread" });
+    act(() => web().onMessage?.({ nativeEvent: { data: JSON.stringify(ready) } } as never));
+    expect(wake).not.toHaveBeenCalled();
+    expect(document.documentElement.dataset.magpieDetailsRoute).toBeUndefined();
+    expect(vi.getTimerCount()).toBe(0);
+    screen.rerender({ visible: true });
+    expect(screen.container.textContent).not.toContain("Loading");
+    expect(document.documentElement.dataset.magpieDetailsRoute).toBe("/env/thread");
+    expect(wake).toHaveBeenCalledOnce();
+    expect(mocks.prepare).toHaveBeenCalledOnce();
+    screen.rerender({ visible: false });
+    expect(document.documentElement.dataset.magpieDetailsRoute).toBeUndefined();
+    screen.rerender({ threadId: "transient" });
+    screen.rerender({ threadId: "second:child" });
+    await act(async () => vi.advanceTimersByTimeAsync(250));
+    expect(location.pathname).toBe("/env/second%3Achild");
+    expect(mocks.inject.mock.calls.filter(([script]) => script.includes("transient"))).toEqual([]);
+    screen.rerender({ threadId: "unfocused" });
+    screen.rerender({ active: false });
+    await act(async () => vi.advanceTimersByTimeAsync(20000));
+    expect(location.pathname).toBe("/env/second%3Achild");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it("shows only source link names on an older menu's disabled spinner and clears them on revocation", async () => {
+    using screen = await render(false);
+    using page = coordinator();
+    mocks.inject.mockImplementation((script: string) => page.run(script));
+    using _inject = { [Symbol.dispose]: () => mocks.inject.mockReset() };
+    mocks.links = [{ environmentId: "other", label: "Office <b>Mac</b>" }];
+    act(() => web().onLoadEnd?.({} as never));
+    await page.flush();
+    await page.flush();
+    const card = document.querySelector<HTMLElement>("[data-thread-details-card]")!;
+    card.dataset.workspaceFocusKey = "details:env:thread";
+    card.innerHTML =
+      '<button data-composer-context-control aria-haspopup="menu" aria-expanded="true" aria-controls="machines"></button>';
+    const menu = document.createElement("div");
+    menu.id = "machines";
+    menu.dataset.slot = "menu-popup";
+    menu.innerHTML =
+      '<div data-slot="menu-group"><div data-slot="menu-item" aria-disabled="true"><svg role="status"></svg>Checking</div></div>';
+    document.body.appendChild(menu);
+    const row = menu.querySelector<HTMLElement>('[data-slot="menu-item"]')!;
+    act(() =>
+      web().onMessage?.({ nativeEvent: { data: JSON.stringify(page.messages.at(-1)) } } as never),
+    );
+    screen.rerender({ visible: true });
+    await page.flush();
+    expect(row.dataset.magpieLinkedNames).toBe("Office <b>Mac</b>");
+    expect(row.querySelector("b")).toBeNull();
+    expect(row.getAttribute("aria-disabled")).toBe("true");
+    mocks.canMove = false;
+    act(() => mocks.moveListeners.forEach((notify) => notify()));
+    await page.flush();
+    expect(row.dataset.magpieLinkedNames).toBeUndefined();
+    page.run('window.__MAGPIE_WEB_DETAILS__.setLinkedNames("/env/other",["Wrong"])');
+    await page.flush();
+    expect(row.dataset.magpieLinkedNames).toBeUndefined();
+    mocks.canMove = true;
+    act(() => mocks.moveListeners.forEach((notify) => notify()));
+    await page.flush();
+    expect(row.dataset.magpieLinkedNames).toBe("Office <b>Mac</b>");
+    row.replaceChildren("Confirmed by Web");
+    await page.flush();
+    await page.flush();
+    expect(row.dataset.magpieLinkedNames).toBeUndefined();
+    const previous = screen.container.querySelector("[data-webview]");
+    mocks.permissions = { readOnly: true, actions: false, terminal: false };
+    await act(async () => screen.rerender());
+    expect(screen.container.querySelector("[data-webview]")).not.toBe(previous);
+    expect(screen.container.textContent).toBe("Loading");
   });
   it("discards failed prewarms and recovers a stalled switch only once on the current route", async () => {
     vi.useFakeTimers();
@@ -1445,6 +1556,12 @@ it("keeps old web content covered until the new route is ready", async () => {
   );
   expect(screen.container.textContent).not.toContain("Thread");
   screen.rerender({ threadId: "next" });
+  expect(screen.container.textContent).toBe("Loading");
+  act(() =>
+    web().onMessage?.({
+      nativeEvent: { data: '{"type":"viewState","mode":"details","ready":true}' },
+    } as never),
+  );
   expect(screen.container.textContent).toBe("Loading");
   act(() =>
     web().onMessage?.({

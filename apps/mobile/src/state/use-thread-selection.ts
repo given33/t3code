@@ -119,28 +119,23 @@ function useResolvedThreadSelection(params: ThreadSelectionRouteParams | undefin
   const routeEnvironmentId = firstRouteParam(routeParams.environmentId);
   const routeThreadId = firstRouteParam(routeParams.threadId);
   // Retain the last complete thread ref while closing routes drop params.
-  const [lastRouteThreadRef, setLastRouteThreadRef] = useState<ScopedThreadRef | null>(null);
-  if (
-    routeEnvironmentId !== null &&
-    routeThreadId !== null &&
-    (lastRouteThreadRef?.environmentId !== routeEnvironmentId ||
-      lastRouteThreadRef.threadId !== routeThreadId)
-  ) {
-    setLastRouteThreadRef({
-      environmentId: EnvironmentId.make(routeEnvironmentId),
-      threadId: ThreadId.make(routeThreadId),
-    });
-  }
-  const selectedThreadRef =
+  const routeRef: ScopedThreadRef | null =
     routeEnvironmentId !== null && routeThreadId !== null
-      ? lastRouteThreadRef?.environmentId === routeEnvironmentId &&
-        lastRouteThreadRef.threadId === routeThreadId
-        ? lastRouteThreadRef
-        : {
-            environmentId: EnvironmentId.make(routeEnvironmentId),
-            threadId: ThreadId.make(routeThreadId),
-          }
-      : lastRouteThreadRef;
+      ? {
+          environmentId: EnvironmentId.make(routeEnvironmentId),
+          threadId: ThreadId.make(routeThreadId),
+        }
+      : null;
+  const [lastRouteThreadRef, setLastRouteThreadRef] = useState(routeRef);
+  let selectedThreadRef = lastRouteThreadRef;
+  if (
+    routeRef !== null &&
+    (lastRouteThreadRef?.environmentId !== routeRef.environmentId ||
+      lastRouteThreadRef.threadId !== routeRef.threadId)
+  ) {
+    selectedThreadRef = routeRef;
+    setLastRouteThreadRef(routeRef);
+  }
   const selectedThreadShell = useQuietThreadShell(selectedThreadRef);
   const selectedThreadKey =
     selectedThreadRef === null

@@ -324,6 +324,7 @@ import {
 import type { ThreadContentPresentation } from "./threadContentPresentation";
 import {
   resolveThreadFeedDisclosureMode,
+  resolveThreadFeedKeyboardImageAnchor,
   resolveThreadFeedReflowAnchor,
   resolveThreadWorkGroupInitialScroll,
   type ThreadFeedReflowAnchor,
@@ -507,6 +508,7 @@ export interface ThreadFeedProps {
   readonly resumePosition?: ThreadWorkGroupScrollPosition;
   readonly contentInsetEndAdjustment: SharedValue<number>;
   readonly keyboardOffset: number;
+  readonly composerLift?: number;
   /** Extra reach above the first row while the embedded viewport is lifted. */
   readonly keyboardTopInset?: number;
   readonly sendingWithKeyboard?: boolean;
@@ -1180,6 +1182,7 @@ const handoffProps = (handoff: SentImageHandoff | undefined) => (handoff ? { han
 
 function UserMessageMedia(props: {
   readonly messageId: string;
+  readonly compact: boolean;
   readonly attachments: ReadonlyArray<ChatAttachment>;
   readonly pendingAttachments: QueuedThreadMessage["attachments"];
   readonly environmentId: EnvironmentId;
@@ -1192,16 +1195,19 @@ function UserMessageMedia(props: {
   const localId = useId();
   const mediaMessageId = JSON.stringify([scope ?? localId, props.environmentId, props.messageId]);
   const collage = attachments.length > 1 && attachments.every(isImageAttachment);
+  const rowHeight = props.compact ? 48 : 192;
   const imageProps = (index: number) => ({
     className: "w-full bg-user-bubble-foreground/15",
-    maxWidth: collage ? undefined : props.maxWidth,
+    maxWidth: collage || props.compact ? undefined : props.maxWidth,
     height: !collage
-      ? undefined
+      ? props.compact
+        ? rowHeight
+        : undefined
       : attachments.length === 2 || (attachments.length === 3 && index === 0)
-        ? 192
+        ? rowHeight
         : attachments.length === 3
-          ? (192 - StyleSheet.hairlineWidth) / 2
-          : 96,
+          ? (rowHeight - StyleSheet.hairlineWidth) / 2
+          : rowHeight / 2,
   });
   const media = [
     ...props.pendingAttachments.map((attachment, index) => {
@@ -1307,7 +1313,10 @@ function UserMessageMedia(props: {
           // oxlint-disable-next-line react/no-array-index-key -- delivery re-ids attachments; a new key would remount the media
           key={index}
           className="overflow-hidden rounded-[16px]"
-          style={{ width: item.image ? undefined : 320, maxWidth: "100%" }}
+          style={{
+            width: item.image ? (props.compact ? "100%" : undefined) : 320,
+            maxWidth: "100%",
+          }}
         >
           {item.content}
           <View
@@ -2364,6 +2373,7 @@ function renderFeedEntry(
     readonly themeAppearance: "light" | "dark";
     readonly duoColumns: boolean;
     readonly userBubbleMaxWidth: number;
+    readonly compactPrompt: boolean;
     readonly markdownContentWidth: number;
     readonly contentWidth: number;
     readonly threadTitle: string;
@@ -2768,10 +2778,21 @@ function renderFeedEntry(
         (foldRowId !== null ||
           presentation.text.trim().length > 0 ||
           visibleAttachments.length + pendingBubbleAttachments.length > 0);
+      const inlinePhoto =
+        props.compactPrompt &&
+        props.contentWidth >= 560 &&
+        !fileCards &&
+        !hasReviewCommentContext &&
+        !hasWideBlock &&
+        !visibleAttachments.length &&
+        !pendingBubbleAttachments.length;
       return (
         <Animated.View
           // A prompt sits close to its own response; the answer's margin separates turns.
-          className={cn("items-end", props.userMessageGrouping.groupedWithNext ? "mb-1" : "mb-2")}
+          className={cn(
+            inlinePhoto ? "flex-row items-center justify-end gap-2" : "items-end",
+            props.userMessageGrouping.groupedWithNext ? "mb-1" : "mb-2",
+          )}
           {...(enterAnimated ? { entering: FadeInDown.duration(220) } : {})}
         >
           {presentation.attribution === "t3code" ? (
@@ -2784,11 +2805,20 @@ function renderFeedEntry(
           ) : null}
           {mediaAttachments.length + pendingMedia.length > 0 ? (
             <View
-              className={hasBubble ? "mb-2" : undefined}
-              style={{ width: props.duoColumns ? "80%" : props.userBubbleMaxWidth }}
+              className={hasBubble && !inlinePhoto ? "mb-2" : undefined}
+              style={{
+                width: props.compactPrompt
+                  ? mediaAttachments.length + pendingMedia.length > 1
+                    ? 144
+                    : 84
+                  : props.duoColumns
+                    ? "80%"
+                    : props.userBubbleMaxWidth,
+              }}
             >
               <UserMessageMedia
                 messageId={message.id}
+                compact={props.compactPrompt}
                 attachments={mediaAttachments}
                 pendingAttachments={pendingMedia}
                 environmentId={props.environmentId}
@@ -2832,6 +2862,7 @@ function renderFeedEntry(
               className="min-w-0 rounded-[16px]"
               style={{
                 backgroundColor: userBubbleColor,
+                flexShrink: inlinePhoto ? 1 : 0,
                 maxWidth: props.duoColumns ? "80%" : props.userBubbleMaxWidth,
                 ...(!bubbleBodyVisible
                   ? null
@@ -3861,6 +3892,30 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   // Without the native contentInset, a list-header spacer clears the bar the column lays content under.
   const topContentInset = props.contentTopInset ?? (usesNativeAutomaticInsets ? 0 : columnTopInset);
   const anchorTopInset = usesNativeAutomaticInsets ? barInset : topContentInset;
+  const firstRow = presentedFeed[0];
+  const firstMedia =
+    deviceType === "pad" &&
+    (props.composerLift ?? 0) > 0 &&
+    historyItems.length === 1 &&
+    firstRow?.type === "message" &&
+    firstRow.message.role === "user"
+      ? [
+          ...(firstRow.message.attachments ?? []),
+          ...(firstRow.pendingMessage?.attachments ?? []),
+        ].filter(isMediaAttachment)
+      : [];
+  const keyboardImageAnchor =
+    firstMedia.length > 0 && firstMedia.every(isImageAttachment)
+      ? resolveThreadFeedKeyboardImageAnchor({
+          prompts: historyItems,
+          hasHistory: props.historyControls?.hasMoreHistory ?? false,
+          composerLift: props.composerLift ?? 0,
+          viewportHeight,
+          topInset: anchorTopInset,
+          bottomInset: bottomContentInset,
+          imageWidth: Math.min(userBubbleMaxWidth, MARKDOWN_IMAGE_MAX_WIDTH),
+        })
+      : null;
 
   const theme = useUniwindTheme();
   const iconSubtleColor = theme["--color-icon-subtle"];
@@ -4439,6 +4494,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const setupDetailsOpen = setupDetailsThreadId === props.threadId && !!props.worktreeSetup;
   const openSetupDetails = () => setSetupDetailsThreadId(props.threadId);
   const listAppearanceData = {
+    keyboardImageAnchor,
     // Rows hold translated text, so a language switch has to invalidate them.
     locale,
     syncing: props.syncing,
@@ -4666,9 +4722,42 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     setViewportHeight((current) => (Math.abs(current - nextHeight) > 1 ? nextHeight : current));
   };
 
+  // A short photo turn needs a real viewport above the keyboard. The native layer
+  // already lifts its bottom. Inset the list inside it to keep its top below the header.
+  const fitImageTurn = keyboardImageAnchor !== null;
+  // Changing from end alignment to a shorter viewport can preserve the old bottom
+  // offset. Only reposition a single screen of content, never a long reply or a jump.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- align the measured list after the keyboard resizes its native viewport
+  useLayoutEffect(() => {
+    if (!keyboardImageAnchor || jumpReady || settling) return;
+    const frame = requestAnimationFrame(() => {
+      const list = listRef.current;
+      const state = list?.getState();
+      if (!list || !state || state.dataKey !== feedThreadKey || isDraggingRef.current) return;
+      const first = state.positionByKey(keyboardImageAnchor);
+      const end = feedContentEnd(state);
+      if (
+        first === undefined ||
+        end === undefined ||
+        end - first > viewportHeight - anchorTopInset - bottomContentInset
+      )
+        return;
+      void list.scrollToOffset({ offset: 0, animated: false });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [
+    keyboardImageAnchor,
+    jumpReady,
+    settling,
+    feedThreadKey,
+    listRef,
+    viewportHeight,
+    anchorTopInset,
+    bottomContentInset,
+  ]);
   const anchoredEndSpace = resolveChatListAnchoredEndSpace(
     presentedFeed,
-    props.anchorMessageId,
+    fitImageTurn ? null : props.anchorMessageId,
     (entry) => (entry.type === "message" ? entry.id : null),
     { anchorOffset: anchorTopInset + CHAT_LIST_ANCHOR_OFFSET },
   );
@@ -5418,6 +5507,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             themeAppearance,
             duoColumns,
             userBubbleMaxWidth,
+            compactPrompt: info.item.id === keyboardImageAnchor,
             markdownContentWidth,
             contentWidth,
             threadTitle: props.threadTitle,
@@ -5463,7 +5553,10 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             rows at their old offsets until their measurements came back. */}
         <View
           className="flex-1"
-          style={splitLayout && viewportWidth > 0 ? { width: viewportWidth } : undefined}
+          style={{
+            width: splitLayout && viewportWidth > 0 ? viewportWidth : undefined,
+            marginTop: fitImageTurn ? props.composerLift : undefined,
+          }}
         >
           {perfProbe && !settling && props.feed.length > 0 ? (
             <PerfContentMark key={feedThreadKey} probe={perfProbe} thread={feedThreadKey} />
@@ -5485,7 +5578,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
               : {})}
             contentInsetEndAdjustment={props.contentInsetEndAdjustment}
             keyboardOffset={props.keyboardOffset}
-            {...(usesNativeAutomaticInsets || props.keyboardTopInset
+            {...(usesNativeAutomaticInsets || (!fitImageTurn && props.keyboardTopInset)
               ? {
                   contentInset: {
                     top: usesNativeAutomaticInsets ? anchorTopInset : props.keyboardTopInset,
@@ -5493,7 +5586,9 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
                 }
               : {})}
             freeze={props.freeze}
-            maintainScrollAtEnd={jumpReady ? false : THREAD_FEED_MAINTAIN_SCROLL_AT_END}
+            maintainScrollAtEnd={
+              jumpReady || fitImageTurn ? false : THREAD_FEED_MAINTAIN_SCROLL_AT_END
+            }
             maintainScrollAtEndThreshold={THREAD_FEED_MAINTAIN_SCROLL_AT_END_THRESHOLD}
             maintainVisibleContentPosition
             data={groupedFeed}
@@ -5532,7 +5627,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
               : {})}
             scrollToOverflowEnabled
             estimatedItemSize={180}
-            alignItemsAtEnd
+            alignItemsAtEnd={!fitImageTurn}
             {...(resumeScroll
               ? {
                   // The position was read from the viewport's top, which the content inset covers.

@@ -21,10 +21,25 @@ const screen = vi.hoisted(() => ({
   externalOverlayOpen: false,
   details: vi.fn(),
   foreground: true,
+  foregroundListeners: new Set<() => void>(),
   props: null as null | Record<string, unknown>,
 }));
 
-vi.mock("../../lib/appState", () => ({ useAppForeground: () => screen.foreground }));
+vi.mock("../../lib/appState", async () => {
+  const { useSyncExternalStore } = await import("react");
+  const subscribe = (listener: () => void) => {
+    screen.foregroundListeners.add(listener);
+    return () => screen.foregroundListeners.delete(listener);
+  };
+  return { useAppForeground: () => useSyncExternalStore(subscribe, () => screen.foreground) };
+});
+
+function setForeground(active: boolean) {
+  act(() => {
+    screen.foreground = active;
+    for (const notify of screen.foregroundListeners) notify();
+  });
+}
 vi.mock("./MagpieThreadDetailsWebView", () => ({
   MagpieThreadDetailsWebView: (props: unknown) => {
     screen.details(props);
@@ -205,7 +220,7 @@ it("retains a single details surface across fallback and replacement of the thre
         </MagpieDetailsHost>,
       ),
     );
-    expect(screen.details).toHaveBeenLastCalledWith(detail);
+    expect(screen.details).toHaveBeenLastCalledWith({ ...detail, active: true });
     const first = container.querySelector("aside");
     act(() =>
       root.render(
@@ -216,7 +231,7 @@ it("retains a single details surface across fallback and replacement of the thre
         </MagpieDetailsHost>,
       ),
     );
-    expect(screen.details).toHaveBeenLastCalledWith({ ...detail, visible: false });
+    expect(screen.details).toHaveBeenLastCalledWith({ ...detail, visible: false, active: false });
     act(() =>
       root.render(
         <MagpieDetailsHost>
@@ -231,7 +246,7 @@ it("retains a single details surface across fallback and replacement of the thre
         </MagpieDetailsHost>,
       ),
     );
-    expect(screen.details).toHaveBeenLastCalledWith({ ...detail, threadId: "b" });
+    expect(screen.details).toHaveBeenLastCalledWith({ ...detail, threadId: "b", active: true });
     expect(container.querySelectorAll("aside")).toHaveLength(1);
     expect(container.querySelector("aside")).toBe(first);
   } finally {
@@ -286,14 +301,14 @@ it("prewarms after the first frame, retains idle details and releases the backgr
   act(() => vi.advanceTimersByTime(1000));
   const initial = container.querySelector("aside");
   expect(initial).not.toBeNull();
-  expect(screen.details).toHaveBeenLastCalledWith(details);
+  expect(screen.details).toHaveBeenLastCalledWith({ ...details, active: true });
   expect(screen.externalOverlayOpen).toBe(false);
   draw(true);
   expect(screen.externalOverlayOpen).toBe(true);
   expect(container.querySelector("aside")).toBe(initial);
   draw(false);
   expect(screen.externalOverlayOpen).toBe(false);
-  expect(screen.details).toHaveBeenLastCalledWith(details);
+  expect(screen.details).toHaveBeenLastCalledWith({ ...details, active: true });
   act(() => vi.advanceTimersByTime(29000));
   draw(true);
   act(() => vi.advanceTimersByTime(5000));
@@ -302,15 +317,21 @@ it("prewarms after the first frame, retains idle details and releases the backgr
   act(() => vi.advanceTimersByTime(60000));
   expect(container.querySelector("aside")).toBe(initial);
   draw(true);
-  screen.foreground = false;
-  draw(false);
+  setForeground(false);
   expect(container.querySelector("aside")).toBeNull();
-  screen.foreground = true;
+  setForeground(true);
+  expect(container.querySelector("aside")).not.toBeNull();
+  expect(container.querySelector("aside")).not.toBe(initial);
+  expect(screen.details).toHaveBeenLastCalledWith({ ...details, visible: true, active: true });
+  draw(false);
+  setForeground(false);
+  expect(container.querySelector("aside")).toBeNull();
+  setForeground(true);
   screen.details.mockClear();
   draw(false, false, 2);
   act(() => vi.advanceTimersByTime(100));
   draw(true, false, 2);
-  expect(screen.details).toHaveBeenLastCalledWith({ ...details, visible: true });
+  expect(screen.details).toHaveBeenLastCalledWith({ ...details, visible: true, active: true });
   screen.details.mockClear();
   draw(false, false, 3);
   draw(false, true, 3);

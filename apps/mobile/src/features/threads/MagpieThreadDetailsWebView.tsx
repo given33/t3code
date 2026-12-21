@@ -1,5 +1,6 @@
 import { useMagpiePanelMotion } from "./magpiePanelMotion";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { EnvironmentId } from "@t3tools/contracts";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import {
   Animated,
   Platform,
@@ -19,6 +20,10 @@ import { magpieSubagentPaneGeometry } from "../../lib/layout";
 import { MAGPIE_THREAD_HEADER_HEIGHT } from "../../lib/layoutMetrics";
 import { useStableCallback } from "../../lib/useStableCallback";
 import { getMagpieOmniBridge } from "../../native/magpieBridge";
+import { peerLinkEnvironment } from "../../state/peerLinks";
+import { useEnvironmentPresentation } from "../../state/presentation";
+import { useEnvironmentQuery } from "../../state/query";
+import { useCanMoveThreads } from "../../state/threadHandoff";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { useMagpieEmbed } from "./MagpieEmbedContext";
 import { useMagpieCanvasColor } from "./magpieTheme";
@@ -34,12 +39,45 @@ import {
 } from "./magpieThreadDetailsWebViewBridge";
 
 type DetailsProps = {
+  readonly active: boolean;
   readonly visible: boolean;
   readonly environmentId: string;
   readonly threadId: string;
   readonly onClose: () => void;
   readonly onOpenExternal?: ((url: string) => void) | undefined;
 };
+
+function LinkedMachinePreview({
+  environmentId,
+  route,
+  web,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly route: string;
+  readonly web: RefObject<WebView<object> | null>;
+}) {
+  const allowed = useCanMoveThreads(environmentId);
+  const { presentation } = useEnvironmentPresentation(environmentId);
+  // The composer already reads these server-provided names. Never send local aliases or handoff options to a hosted document.
+  const names = useEnvironmentQuery(
+    allowed && presentation?.connection.phase === "connected"
+      ? peerLinkEnvironment.names({ environmentId, input: {} })
+      : null,
+  );
+  const links = names.error ? undefined : names.data?.links;
+  const labels = links?.length ? JSON.stringify(links.map((link) => link.label)) : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Supply only the disabled loading row of an older Web menu while its own query is pending.
+  useEffect(() => {
+    if (!labels) return;
+    const send = (value: string) =>
+      web.current?.injectJavaScript(
+        `window.__MAGPIE_WEB_DETAILS__?.setLinkedNames(${JSON.stringify(route)},${value});true;`,
+      );
+    send(labels);
+    return () => send("[]");
+  }, [labels, route, web]);
+  return null;
+}
 
 function DetailsLoadingMask({ onClose }: Pick<DetailsProps, "onClose">) {
   const gt = useGT();
@@ -87,7 +125,14 @@ export function MagpieThreadDetailsWebView(props: DetailsProps) {
     return null;
   return (
     <DetailsSession
-      key={JSON.stringify([embed.hostId, embed.environmentId, embed.generation])}
+      key={JSON.stringify([
+        embed.hostId,
+        embed.environmentId,
+        embed.generation,
+        embed.permissions?.readOnly,
+        embed.permissions?.actions,
+        embed.permissions?.terminal,
+      ])}
       {...props}
     />
   );
@@ -133,6 +178,7 @@ function ThreadDetailsSurface(
   const motion = useMagpiePanelMotion(props.visible, -12);
   const surface = useRef<ViewInstance>(null);
   const web = useRef<WebView<object>>(null);
+  const preparing = useRef<Promise<string> | null>(null);
   const retired = useRef(false);
   const ready = useRef<string | null>(null);
   const loadingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -144,7 +190,8 @@ function ThreadDetailsSurface(
   const [readyRoute, setReadyRoute] = useState<string | null>(null);
   const { error, onRetry, onFailure } = props;
   const [mode, setMode] = useState<DetailsViewMode>("details");
-  const { environmentId, threadId, visible } = props;
+  const { environmentId, threadId, visible, active } = props;
+  const canCheckLinks = embed.permissions?.actions === true && !embed.permissions.readOnly;
   const [initialRoute] = useState(() => ({
     environmentId,
     threadId,
@@ -187,16 +234,19 @@ function ThreadDetailsSurface(
     );
   }, [visible, environmentId, threadId, insets.left, insets.right]);
   const syncVisibility = useCallback(() => {
-    if (ready.current !== routePath) ready.current = null;
     if (visible) {
       syncPlacement();
       web.current?.injectJavaScript(
-        `window.__MAGPIE_WEB_DETAILS__?.refreshVisible(${JSON.stringify(routePath)});true;`,
+        `window.__MAGPIE_WEB_DETAILS__?.refreshVisible(${JSON.stringify(routePath)},${canCheckLinks});true;`,
+      );
+    } else if (hidden && active && ready.current !== routePath) {
+      web.current?.injectJavaScript(
+        `window.__MAGPIE_WEB_DETAILS__?.prewarm(${JSON.stringify(routePath)});true;`,
       );
     } else if (hidden) {
       web.current?.injectJavaScript("window.__MAGPIE_WEB_DETAILS__?.pause();true;");
     }
-  }, [routePath, hidden, visible, syncPlacement]);
+  }, [routePath, hidden, visible, active, canCheckLinks, syncPlacement]);
   const fail = () => {
     if (retired.current) return;
     clearLoadingTimer();
@@ -230,22 +280,25 @@ function ThreadDetailsSurface(
   }, [ownsPage, startLoadingTimer, clearLoadingTimer]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Acquires a native generation-scoped surface and ignores its response after unmount.
   useEffect(() => {
-    let active = true;
+    let mounted = true;
     retired.current = false;
-    void prepareThreadDetailsSurface(
-      initialRoute.environmentId,
-      initialRoute.threadId,
-      initialRoute,
-    ).then(
+    if (!preparing.current) {
+      preparing.current = prepareThreadDetailsSurface(
+        initialRoute.environmentId,
+        initialRoute.threadId,
+        initialRoute,
+      );
+    }
+    void preparing.current.then(
       (value) => {
-        if (active) setUrl(value);
+        if (mounted) setUrl(value);
       },
       () => {
-        if (active) onFailure();
+        if (mounted) onFailure();
       },
     );
     return () => {
-      active = false;
+      mounted = false;
       retired.current = true;
       if (loadingTimer.current !== null) clearTimeout(loadingTimer.current);
     };
@@ -256,8 +309,15 @@ function ThreadDetailsSurface(
   }, [themeAppearance, locale]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Updates the retained web document route without reloading its module graph.
   useEffect(() => {
+    if (ready.current !== routePath) ready.current = null;
+    if (web.current && active && hidden && !visible && !ready.current) {
+      // Skip transient selections. A tap bypasses this delay and resumes the same document.
+      web.current.injectJavaScript("window.__MAGPIE_WEB_DETAILS__?.pause();true;");
+      const timer = setTimeout(syncVisibility, 250);
+      return () => clearTimeout(timer);
+    }
     syncVisibility();
-  }, [syncVisibility]);
+  }, [syncVisibility, routePath, active, hidden, visible]);
   return (
     <Animated.View
       ref={surface}
@@ -359,7 +419,8 @@ function ThreadDetailsSurface(
                   return;
                 props.onClose();
               } else if (state) {
-                if (state.route !== undefined && state.route !== routePath) return;
+                if ((state.route ?? initialPath) !== routePath) return;
+                if (!visible && (!active || state.mode !== "details")) return;
                 if (state.ready) {
                   setMode(state.mode);
                   ready.current = routePath;
@@ -391,6 +452,13 @@ function ThreadDetailsSurface(
             onError={fail}
             onHttpError={fail}
             onContentProcessDidTerminate={fail}
+          />
+        ) : null}
+        {visible && !loading && !error && mode === "details" && canCheckLinks ? (
+          <LinkedMachinePreview
+            environmentId={EnvironmentId.make(environmentId)}
+            route={routePath}
+            web={web}
           />
         ) : null}
         {motion.presented && (loading || error) ? (

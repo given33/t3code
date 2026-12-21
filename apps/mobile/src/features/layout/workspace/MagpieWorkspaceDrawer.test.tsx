@@ -666,6 +666,19 @@ describe("embedded drawer row density and navigation", () => {
     )!;
     expect(updated.routes[0]!.key).toBe(initial.routes[0]!.key);
     expect(updated.routes[0]!.params).toMatchObject({ threadId: "warm" });
+    const otherHost = router.getStateForAction(
+      router.getRehydratedState(updated, options),
+      magpieWorkspaceDetailAction(
+        { name: "Thread", params: { environmentId: "other", threadId: "warm" } },
+        "Thread",
+        updated.routes[0]!.key,
+      ),
+      options,
+    )!;
+    expect(otherHost.routes[0]).toMatchObject({
+      key: initial.routes[0]!.key,
+      params: { environmentId: "other", threadId: "warm" },
+    });
     const draft = router.getRehydratedState(
       {
         stale: true,
@@ -674,6 +687,7 @@ describe("embedded drawer row density and navigation", () => {
             name: "Thread",
             params: {
               draft: { requestId: "draft" },
+              prompt: "previous prompt",
               inspector: { type: "thread", environmentId: "env", threadId: "previous-child" },
             },
           },
@@ -690,9 +704,7 @@ describe("embedded drawer row density and navigation", () => {
       ),
       options,
     )!;
-    expect(live.routes[0]!.params).toMatchObject({
-      draft: undefined,
-      inspector: undefined,
+    expect(live.routes[0]!.params).toStrictEqual({
       environmentId: "env",
       threadId: "live",
     });

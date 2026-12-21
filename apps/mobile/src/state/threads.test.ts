@@ -12,7 +12,11 @@ import { appAtomRegistry } from "./atom-registry";
 import { pendingThreadCreationOutcomesAtom } from "./pending-thread-creation";
 import { threadOutboxManager } from "./thread-outbox";
 import type { QueuedThreadMessage } from "./thread-outbox-model";
-import { retainPrewarmedEnvironmentThreads, startOpeningEnvironmentThread } from "./threads";
+import {
+  environmentThreads,
+  retainPrewarmedEnvironmentThreads,
+  startOpeningEnvironmentThread,
+} from "./threads";
 
 const loads = vi.hoisted(() => [] as string[]);
 
@@ -112,14 +116,32 @@ describe("startOpeningEnvironmentThread", () => {
     expect(loads).toEqual([threadKey]);
   });
 
-  it("loads threads without a pending creation", () => {
+  it("shares an opening hold across press-in, selection and a quick return, scoped to the host", () => {
     const { creation: _creation, ...followUp } = creation;
     const otherThreadId = ThreadId.make("thread-2");
+    const otherEnvironment = EnvironmentId.make("environment-2");
+    using mount = vi.spyOn(appAtomRegistry, "mount");
     appAtomRegistry.set(threadOutboxManager.queuedMessagesByThreadKeyAtom, {
       [threadKey]: [followUp],
     });
     startOpeningEnvironmentThread(environmentId, threadId);
+    startOpeningEnvironmentThread(environmentId, threadId);
     startOpeningEnvironmentThread(environmentId, otherThreadId);
-    expect(loads).toEqual([threadKey, `${environmentId}:${otherThreadId}`]);
+    vi.advanceTimersByTime(2_000);
+    startOpeningEnvironmentThread(environmentId, threadId);
+    startOpeningEnvironmentThread(otherEnvironment, threadId);
+    expect(loads).toEqual([
+      threadKey,
+      `${environmentId}:${otherThreadId}`,
+      `${otherEnvironment}:${threadId}`,
+    ]);
+    expect(mount).toHaveBeenCalledTimes(3);
+    vi.advanceTimersByTime(2_500);
+    const nodes = appAtomRegistry.getNodes();
+    expect(nodes.has(environmentThreads.stateAtom(environmentId, otherThreadId))).toBe(false);
+    expect(nodes.has(environmentThreads.stateAtom(environmentId, threadId))).toBe(true);
+    vi.runAllTimers();
+    expect(nodes.has(environmentThreads.stateAtom(environmentId, threadId))).toBe(false);
+    expect(nodes.has(environmentThreads.stateAtom(otherEnvironment, threadId))).toBe(false);
   });
 });

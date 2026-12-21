@@ -89,7 +89,10 @@ export function hydrateWorkspaceSelections() {
       const changed = selections !== saved;
       saved = stored;
       selections = changed ? { ...stored, ...selections } : stored;
-      if (selections.magpieHome && selections.threads) selections = magpieHomeSelection(selections);
+      if (selections.magpieHome && selections.threads) {
+        const { threads: _, ...rest } = selections;
+        selections = rest;
+      }
       hydrated = true;
       AppState.addEventListener("change", (status) => {
         if (status !== "active") save();
@@ -125,8 +128,13 @@ export function recordMagpieWorkspaceSelections(state: NavigationState) {
   const previous = selections;
   recordWorkspaceSelections(state);
   if (state.routes[state.index]?.name === "Home") {
-    if (selections.magpieHome && !selections.threads) return;
+    if (selections.magpieHome && !selections.threads && !selections.threadsDraft) return;
     selections = magpieHomeSelection(selections);
+    reopened = undefined;
+  } else if (selections.threadsDraft && selections.threadsDraft !== previous.threadsDraft) {
+    // Draft route keys are process-local. Never persist a different chat underneath the draft.
+    const { threads: _, ...rest } = selections;
+    selections = { ...rest, magpieHome: true };
     reopened = undefined;
   } else if (selections.threads !== previous.threads) {
     selections = { ...selections, magpieHome: false };
@@ -225,7 +233,10 @@ export function workspaceThreadReturnPosition(environmentId: EnvironmentId, thre
 /** Stops reopening a chat its own screen found archived or deleted. */
 export function forgetWorkspaceThread(environmentId: EnvironmentId, threadId: ThreadId) {
   const { threads, ...rest } = selections;
-  if (threads && sameThread(threads, { environmentId, threadId })) selections = rest;
+  if (threads && sameThread(threads, { environmentId, threadId })) {
+    selections = rest.magpieHome === undefined ? rest : magpieHomeSelection(rest);
+    save();
+  }
   if (reopened && sameThread(reopened, { environmentId, threadId })) reopened = undefined;
 }
 

@@ -64,7 +64,10 @@ export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
   const presentation = fileTransferPresentation(params);
   const embedded = useMagpieEmbed().embeddedMode === "magpie-omni";
   const downloadOnly = presentation === "download";
-  const pinned = getMagpieSessionTransport()?.getHostState().environmentId === environmentId;
+  const host = getMagpieSessionTransport()?.getHostState();
+  const pinned =
+    host?.environmentId === environmentId ||
+    host?.pairedHosts?.some((peer) => peer.environmentId === environmentId) === true;
   const browseZip =
     !downloadOnly && isZipFile(params) && (!pinned || sizeBytes <= ARCHIVE_MAX_BYTES);
   const nativeDocument =
@@ -141,8 +144,9 @@ export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
 
   const { content, renderedMode, activeMode, setRendered } = document;
   const refresh = useRefreshAssetUrl(environmentId, { ...resource, disposition: "attachment" });
-  const transfer = useFileTransfer({
+  const { bind, ...transfer } = useFileTransfer({
     identity: JSON.stringify([environmentId, params.attachmentId, draftKey]),
+    environmentId: environmentId ?? undefined,
     name: params.name,
     mimeType: params.mimeType,
     sizeBytes,
@@ -265,7 +269,7 @@ export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
         ? scopedThreadKey(environmentId, ThreadId.make(params.threadId))
         : null;
     return (
-      <View ref={transfer.bind} className="flex-1">
+      <View ref={bind} className="flex-1">
         <ZipArchiveView
           name={params.name}
           subtitle={subtitle}
@@ -291,7 +295,7 @@ export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
   }
 
   return (
-    <View ref={transfer.bind} className="flex-1 bg-sheet">
+    <View ref={bind} className="flex-1 bg-sheet">
       <AppBar title={params.name} subtitle={subtitle} onBack={handleBack} menus={[fileMenu]} />
       {downloadOnly || nativeDocument || nativeViewer === "unavailable" ? (
         <FileTransferPanel

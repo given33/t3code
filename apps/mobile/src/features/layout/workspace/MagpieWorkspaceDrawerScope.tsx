@@ -37,13 +37,7 @@ export function magpieWorkspaceDetailAction(
 ) {
   if (detail.name === "Thread" && topRouteName === "Thread" && topRouteKey)
     return {
-      ...CommonActions.setParams({
-        environmentId: undefined,
-        threadId: undefined,
-        draft: undefined,
-        inspector: undefined,
-        ...detail.params,
-      }),
+      ...CommonActions.replaceParams(detail.params ?? {}),
       source: topRouteKey,
     };
   return detail.name === "Thread" && topRouteName === "Thread"

@@ -1,6 +1,24 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { deviceBrowserOrigin, loopbackUrlForDevice } from "./browserTabs";
+import {
+  deviceBrowserOrigin,
+  deviceSignInPage,
+  loopbackUrlForDevice,
+  presentDeviceBrowser,
+} from "./browserTabs";
+
+it("keeps web paths on their original site and rejects local or credential-bearing addresses", async () => {
+  const url = "https://example.com/login";
+  expect(deviceSignInPage(url + "?code=demo#private")).toBe(url);
+  expect(deviceSignInPage("https://example.com/cdn-cgi/challenge-platform/test")).toBe(
+    "https://example.com/",
+  );
+  expect(deviceSignInPage("https://example.com//other.example/entry")).toBe(
+    "https://example.com//other.example/entry",
+  );
+  expect(await presentDeviceBrowser("https://localhost:8443")).toBe(false);
+  expect(await presentDeviceBrowser("https://user@example.com")).toBe(false);
+});
 
 it("opens only the HTTPS site origin without transferring remote sign-in state", () => {
   expect(deviceBrowserOrigin("https://example.com:8443/sign-in/path?code=demo#private")).toBe(

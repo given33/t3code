@@ -765,14 +765,7 @@ function AdaptiveWorkspaceLayoutContent(
 
   /** The one way to show a page in the detail column; see `selectWorkspaceDetail`. */
   function handleSelectDetail(detail: WorkspaceDetail, sheet?: WorkspaceDetailSheet) {
-    const closingDrawer = compactMagpie && magpieDrawerOpen;
-    if (closingDrawer) {
-      setMagpieDrawerOpen(false);
-      startOpeningDetail(detail);
-      threadSelectionDeferral.waitFor(
-        new Promise<void>((resolve) => requestAnimationFrame(() => resolve())),
-      );
-    }
+    if (compactMagpie && magpieDrawerOpen) changeDrawerOpen(false);
     threadSelectionDeferral.run(() => {
       if (Platform.OS === "android") Keyboard.dismiss();
       setFileInspectorPreferredVisible(false);
@@ -781,7 +774,7 @@ function AdaptiveWorkspaceLayoutContent(
       workspace?.dispatch({ type: "select", tab: workspaceTabOf(detail.name) });
       // A chat the user selects is theirs, also when the app had reopened that same chat.
       if (detail.name === "Thread") markWorkspaceThreadReopened(undefined);
-      if (!closingDrawer) startOpeningDetail(detail);
+      startOpeningDetail(detail);
       if (compactMagpie) {
         const state = rootStackState(navigation);
         const top = state?.routes[state.index];

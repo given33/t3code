@@ -13,6 +13,23 @@ export function resolveThreadFeedKeyboardClearance(anchorSpace: number, coverage
   return Math.max(0, anchorSpace - coverage);
 }
 
+export function resolveThreadFeedKeyboardImageAnchor(input: {
+  readonly prompts: ReadonlyArray<{ readonly id: string; readonly rowIndex: number }>;
+  readonly hasHistory: boolean;
+  readonly composerLift: number;
+  readonly viewportHeight: number;
+  readonly topInset: number;
+  readonly bottomInset: number;
+  readonly imageWidth: number;
+}) {
+  const [first] = input.prompts;
+  if (input.hasHistory || input.prompts.length !== 1 || first?.rowIndex !== 0) return null;
+  if (input.composerLift <= 0 || input.viewportHeight <= 0) return null;
+  // Use the composer's full lift. The feed lift falls to zero as the thumbnail frees space.
+  const available = input.viewportHeight - input.topInset - input.bottomInset - input.composerLift;
+  return available < input.imageWidth ? first.id : null;
+}
+
 export function resolveThreadFeedKeyboardStart(input: {
   readonly event: "focus" | "start";
   readonly opening: boolean;

@@ -216,6 +216,36 @@ describe("AssetAccess", () => {
           },
         }),
       );
+      const viewedUrl = (yield* path.toFileUrl(imagePath)).href;
+      const exec = (callId: string, views: number[], images: number[]) =>
+        [
+          {
+            type: "response_item",
+            payload: { type: "custom_tool_call", name: "exec", call_id: callId },
+          },
+          ...views.map((id) => ({
+            type: "event_msg",
+            payload: {
+              type: "item_completed",
+              item: { type: "ImageView", id: `exec-${id}`, path: viewedUrl },
+            },
+          })),
+          {
+            type: "response_item",
+            payload: {
+              type: "custom_tool_call_output",
+              call_id: callId,
+              output: [
+                { type: "input_text", text: "output" },
+                ...images.map((index) => ({
+                  type: "input_image",
+                  image_url: `data:image/png;base64,${Buffer.concat([screenshotPng, Buffer.from([index])]).toString("base64")}`,
+                })),
+              ],
+            },
+          },
+        ].map((event) => JSON.stringify(event));
+      lines.push(...exec("pair", [3, 4], [3, 4]), ...exec("ambiguous", [5], [5, 6]));
       yield* fs.writeFileString(
         path.join(folder, `rollout-test-${nativeId}.jsonl`),
         `${" ".repeat(262120)}\n${lines.join("\n")}\n`,
@@ -247,9 +277,12 @@ describe("AssetAccess", () => {
         }),
       );
       yield* Effect.gen(function* () {
-        for (const index of [1, 2]) {
+        for (const index of [1, 2, 3, 4]) {
           const result = yield* issueAssetUrl({
-            resource: { ...resource, viewedItemId: TurnItemId.make(`view-${index}`) },
+            resource: {
+              ...resource,
+              viewedItemId: TurnItemId.make(`${index < 3 ? "view" : "exec"}-${index}`),
+            },
           });
           const suffix = result.relativeUrl.slice(ASSET_ROUTE_PREFIX.length + 1);
           const separator = suffix.indexOf("/");
@@ -267,6 +300,7 @@ describe("AssetAccess", () => {
           { path: path.join(home, "other.png") },
           { threadId: ThreadId.make("other") },
           { viewedItemId: TurnItemId.make("missing") },
+          { viewedItemId: TurnItemId.make("exec-5") },
         ]) {
           expect(
             (yield* issueAssetUrl({ resource: { ...resource, ...extra } }).pipe(Effect.flip))._tag,

@@ -7,6 +7,8 @@ import type { WorkspaceSelections } from "../../persistence/mobile-preferences";
 const isEnvironment = Schema.is(EnvironmentId);
 const isThread = Schema.is(ThreadId);
 const LAUNCH_LIMIT_MS = 1800;
+// An authenticated peer may arrive after the primary snapshot. Leave room for native first paint.
+const PEER_LIMIT_MS = 6000;
 
 export function resolveMagpieLaunch(
   session: {
@@ -33,16 +35,20 @@ export function resolveMagpieLaunch(
   const { registry, transport } = session;
   let hydrated = false;
   let finished = false;
-  const check = (expired = false) => {
+  const check = (expired = false, peerExpired = false) => {
     if (finished || (!hydrated && !expired)) return;
     const host = transport.getHostState();
-    const saved = workspace.selections();
+    const saved = hydrated ? workspace.selections() : {};
+    const environments = registry.get(workspace.environments);
+    // A per-host route predates cross-host selections. It is only unambiguous on a single host.
+    const singleHost =
+      !host.pairedHosts?.length &&
+      environments.every((entry) => entry.environmentId === host.environmentId);
     const target =
       saved.threads ??
-      (!saved.magpieHome && host.initialThreadId
+      (singleHost && !saved.magpieHome && host.initialThreadId
         ? { environmentId: host.environmentId, threadId: host.initialThreadId }
         : undefined);
-    const environments = registry.get(workspace.environments);
     if (target && isEnvironment(target.environmentId) && isThread(target.threadId)) {
       const { environmentId, threadId } = target;
       const entry = environments.find((item) => item.environmentId === environmentId);
@@ -54,7 +60,8 @@ export function resolveMagpieLaunch(
         open({ environmentId, threadId });
         return;
       }
-      if (!entry && !expired) return;
+      if (!entry && !peerExpired && registry.get(workspace.state).networkStatus !== "offline")
+        return;
     }
     const state = registry.get(workspace.state);
     const awaitingSnapshot =
@@ -73,13 +80,17 @@ export function resolveMagpieLaunch(
     open(null);
   };
   const unsubscribe = registry.subscribe(workspace.state, () => check());
+  const unsubscribeEnvironments = registry.subscribe(workspace.environments, () => check());
   const unsubscribeHosts = transport.subscribeWakeups(() => check());
   const timeout = setTimeout(() => check(true), LAUNCH_LIMIT_MS);
+  const peerTimeout = setTimeout(() => check(true, true), PEER_LIMIT_MS);
   function stop() {
     if (finished) return;
     finished = true;
     clearTimeout(timeout);
+    clearTimeout(peerTimeout);
     unsubscribe();
+    unsubscribeEnvironments();
     unsubscribeHosts();
   }
   void session.selectionsReady.then(() => {

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   resolveThreadFeedDisclosureMode,
   resolveThreadFeedKeyboardClearance,
+  resolveThreadFeedKeyboardImageAnchor,
   resolveThreadFeedKeyboardStart,
   resolveThreadFeedReflowAnchor,
   resolveThreadFeedSubmissionAnchor,
@@ -20,6 +21,28 @@ it("uses the first turn's empty space before lifting the conversation over the k
   expect(lift(380, 270)).toBe(132);
   expect(lift(130, 220)).toBe(242);
   expect(lift(0, 220)).toBe(242);
+});
+
+it("recovers the opening image in a reopened turn without anchoring a history page", () => {
+  const turn = {
+    prompts: [{ id: "first", rowIndex: 0 }],
+    hasHistory: false,
+    composerLift: 392,
+    viewportHeight: 834,
+    topInset: 84,
+    bottomInset: 200,
+    imageWidth: 480,
+  };
+  expect(resolveThreadFeedKeyboardImageAnchor(turn)).toBe("first");
+  expect(resolveThreadFeedKeyboardImageAnchor({ ...turn, composerLift: 0 })).toBeNull();
+  expect(resolveThreadFeedKeyboardImageAnchor({ ...turn, viewportHeight: 1210 })).toBeNull();
+  expect(resolveThreadFeedKeyboardImageAnchor({ ...turn, hasHistory: true })).toBeNull();
+  expect(
+    resolveThreadFeedKeyboardImageAnchor({
+      ...turn,
+      prompts: [...turn.prompts, { id: "follow-up", rowIndex: 2 }],
+    }),
+  ).toBeNull();
 });
 
 describe("resolveThreadFeedKeyboardStart", () => {

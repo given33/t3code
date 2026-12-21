@@ -593,8 +593,31 @@ function ThreadDetailBody(
     }
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Any keyboard visibility or height report clears the suspect flag set when the app resumed.
   }, [isKeyboardVisible, liveKeyboardHeight]);
-  const windowHeight = useWindowDimensions().height;
+  const { height: windowHeight, width: windowWidth } = useWindowDimensions();
   const embed = useMagpieEmbed();
+  const trackDockedFrame = deviceType === "pad" && embed.embeddedMode === "magpie-omni";
+  const [dockedHeight, setDockedHeight] = useState<number | null>(null);
+  // UIKit can expand the iPad shortcut bar into the docked keyboard without a new willShow.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- match the native viewport's frame changes, including the first focus after a cold start
+  useEffect(() => {
+    if (!trackDockedFrame) return;
+    const change = Keyboard.addListener("keyboardWillChangeFrame", ({ endCoordinates }) => {
+      const { width, height, screenY } = endCoordinates;
+      const overlap = Math.min(height, windowHeight - screenY);
+      setDockedHeight(
+        width >= windowWidth && screenY + height >= windowHeight - 1 ? Math.max(0, overlap) : 0,
+      );
+    });
+    const hide = Keyboard.addListener("keyboardDidHide", () => setDockedHeight(null));
+    const resume = AppState.addEventListener("change", (state) => {
+      if (state === "active") setDockedHeight(null);
+    });
+    return () => {
+      change.remove();
+      hide.remove();
+      resume.remove();
+    };
+  }, [trackDockedFrame, windowHeight, windowWidth]);
   const canvas = useMagpieCanvasColor();
   const officialHeaderHeight = useBarOverlap();
   const safeArea = useSafeAreaInsets();
@@ -1499,6 +1522,9 @@ function ThreadDetailBody(
     },
   );
   const feedKeyboardOffset = composerKeyboardOffset + feedClearance;
+  const composerLift = liftFeed
+    ? Math.max(0, (dockedHeight ?? liveKeyboardHeight) - composerKeyboardOffset)
+    : 0;
   useAnimatedReaction(
     () =>
       questionInFlow
@@ -1960,9 +1986,8 @@ function ThreadDetailBody(
                     // The embedded list moves with its parent. Consume the full
                     // keyboard height here to prevent a second, independent scroll.
                     keyboardOffset={nativeComposerLift ? windowHeight : composerKeyboardOffset}
-                    keyboardTopInset={
-                      liftFeed ? Math.max(0, liveKeyboardHeight - feedKeyboardOffset) : 0
-                    }
+                    composerLift={composerLift}
+                    keyboardTopInset={Math.max(0, composerLift - feedClearance)}
                     contentTopInset={
                       embed.embeddedMode === "magpie-omni" ? navigationHeaderHeight : undefined
                     }

@@ -142,10 +142,14 @@ export const childThreadApprovalsAtom = createChildThreadApprovalsAtom({
 // Long enough for the opened screen to subscribe; its subscription keeps the thread after this.
 const OPENING_THREAD_HOLD_MS = 3_000;
 
-/**
- * Starts loading a thread being opened before its screen renders and subscribes, which
- * otherwise waits for navigation to commit.
- */
+// Press-in and navigation renew one hold in the current session's registry.
+const openingThreadAtom = Atom.family((state: ReturnType<typeof environmentThreads.stateAtom>) =>
+  Atom.make((get) => {
+    get.mount(state);
+    return null;
+  }).pipe(Atom.setIdleTTL(OPENING_THREAD_HOLD_MS), Atom.withLabel("mobile-opening-thread")),
+);
+
 function canOpenEnvironmentThread(
   environmentId: EnvironmentId,
   threadId: ThreadId,
@@ -164,8 +168,7 @@ function canOpenEnvironmentThread(
 
 export function startOpeningEnvironmentThread(environmentId: EnvironmentId, threadId: ThreadId) {
   if (!canOpenEnvironmentThread(environmentId, threadId)) return;
-  const release = appAtomRegistry.mount(environmentThreads.stateAtom(environmentId, threadId));
-  setTimeout(release, OPENING_THREAD_HOLD_MS);
+  appAtomRegistry.get(openingThreadAtom(environmentThreads.stateAtom(environmentId, threadId)));
 }
 
 // A newer selection takes ownership of overlapping mounts before the old lease is released.

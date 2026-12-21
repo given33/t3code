@@ -18,6 +18,8 @@ const mocks = vi.hoisted(() => ({
   selections: vi.fn<() => { threads?: { environmentId: string; threadId: string } }>(),
   record: vi.fn(),
   unsubscribeLaunch: vi.fn(),
+  unsubscribeEnvironments: vi.fn(),
+  environments: [],
   workspace: { hasConnections: true, hasLoadedShellSnapshot: true },
   open: vi.fn(),
   navigation: vi.fn(),
@@ -98,7 +100,7 @@ vi.mock("./state/threads", () => ({
 vi.mock("./state/shell", () => ({ environmentShell: {} }));
 vi.mock("./state/workspace", () => ({
   workspaceStateAtom: mocks.workspace,
-  workspaceConnections: { environmentsAtom: [] },
+  workspaceConnections: { environmentsAtom: mocks.environments },
 }));
 vi.mock("./connection/catalog", () => ({ environmentCatalog: {} }));
 vi.mock("./state/atom-registry.magpie", () => ({
@@ -108,8 +110,11 @@ vi.mock("./state/atom-registry.magpie", () => ({
     const registry = {
       dispose: mocks.disposeRegistry,
       get: (atom: unknown) => atom,
-      subscribe: (atom: unknown) =>
-        atom === mocks.workspace ? mocks.unsubscribeLaunch : mocks.unsubscribePrefetch,
+      subscribe: (atom: unknown) => {
+        if (atom === mocks.workspace) return mocks.unsubscribeLaunch;
+        if (atom === mocks.environments) return mocks.unsubscribeEnvironments;
+        return mocks.unsubscribePrefetch;
+      },
     };
     mocks.currentRegistry = registry;
     return mocks.currentRegistry;
@@ -306,6 +311,7 @@ it("bounds storage waits before using the native fallback and cleans the generat
   expect(mocks.removeListener).toHaveBeenCalledTimes(3);
   expect(mocks.unsubscribePrefetch).toHaveBeenCalledTimes(2);
   expect(mocks.unsubscribeLaunch).toHaveBeenCalledOnce();
+  expect(mocks.unsubscribeEnvironments).toHaveBeenCalledOnce();
   expect(mocks.disposeRuntime).toHaveBeenCalledOnce();
   for (const install of mocks.installs) expect(install).toHaveBeenCalledOnce();
   for (const release of mocks.releases) expect(release).toHaveBeenCalledOnce();

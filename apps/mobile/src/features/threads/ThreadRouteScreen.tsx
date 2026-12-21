@@ -733,7 +733,8 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
   const gt = useGT();
   useAndroidWorkspaceBack();
   const connectionsReady = useConnectionsReady();
-  const { selectedThread, selectedThreadListed } = useThreadSelection();
+  const selection = useThreadSelection();
+  const { selectedThread, selectedThreadListed } = selection;
   const params = props.route.params ?? {};
   const environmentIdRaw = firstRouteParam(params.environmentId);
   const threadIdRaw = firstRouteParam(params.threadId);
@@ -752,11 +753,13 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
     environmentId !== null && threadIdRaw !== null
       ? scopedThreadKey(environmentId, ThreadId.make(threadIdRaw))
       : null;
-  const selectedThreadKey =
-    selectedThread === null
-      ? null
-      : scopedThreadKey(selectedThread.environmentId, selectedThread.id);
-  const selectedThreadDetailState = useSelectedThreadQuietDetailState();
+  const routeThreadShown =
+    selectedThread !== null &&
+    selectedThread.environmentId === environmentId &&
+    selectedThread.id === threadIdRaw;
+  const selectedThreadDetailState = useSelectedThreadQuietDetailState(
+    selection.selectedThreadDetailRef,
+  );
   const embed = useMagpieEmbed(environmentId);
   const isFocused = useIsFocused();
   const foreground = useAppForeground();
@@ -768,7 +771,7 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
       props.inspectorPresentation === undefined &&
       isFocused &&
       foreground &&
-      selectedThreadKey === routeThreadKey &&
+      routeThreadShown &&
       selectedThreadDetailState.status === "live",
   });
   const detailError = selectedThreadDetailState.error;
@@ -778,7 +781,6 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
   if (routeConnectionState !== "connected" && errorBeforeConnected !== detailError) {
     setErrorBeforeConnected(detailError);
   }
-  const routeThreadShown = selectedThread !== null && selectedThreadKey === routeThreadKey;
   useMagpieThreadSwipe({
     enabled:
       embed.embeddedMode === "magpie-omni" &&
@@ -800,7 +802,6 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
             }
           : null,
   });
-  const focused = useIsFocused();
   const reopening =
     routeName === "Thread" &&
     !props.inspectorPresentation &&
@@ -901,7 +902,7 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
     (reopenedUnproven
       ? reopenedThreadOutcome({
           // A subagent opened beside the chat lives in this route's params, not on a route above.
-          alone: focused && params.inspector === undefined,
+          alone: isFocused && params.inspector === undefined,
           removed: removedByShell,
           isLoadingConnections: !connectionsReady,
           environmentRegistered: routeEnvironmentRuntime !== null,
@@ -922,7 +923,11 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
     // ThreadRouteContent draws its own inspector header so it can show the sync status.
     return (
       <InspectorHeaderShownContext value={props.inspectorPresentation !== undefined}>
-        <ThreadRouteContent {...props} selectedThreadDetailState={selectedThreadDetailState} />
+        <ThreadRouteContent
+          {...props}
+          selection={selection}
+          selectedThreadDetailState={selectedThreadDetailState}
+        />
       </InspectorHeaderShownContext>
     );
   }
@@ -1026,6 +1031,7 @@ function ThreadRouteHeader(
 
 function ThreadRouteContent(
   props: ThreadRouteScreenProps & {
+    readonly selection: ReturnType<typeof useThreadSelection>;
     readonly selectedThreadDetailState: ReturnType<typeof useSelectedThreadQuietDetailState>;
   },
 ) {
@@ -1039,7 +1045,8 @@ function ThreadRouteContent(
     selectedThreadDetailRef,
     selectedThreadProject,
     selectedEnvironmentConnection,
-  } = useThreadSelection();
+    selectedEnvironmentRuntime: routeEnvironmentRuntime,
+  } = props.selection;
   useRememberThreadProject(selectedThreadProject);
   const canOperateThread = useEnvironmentScope(
     selectedThread?.environmentId ?? null,
@@ -1259,7 +1266,6 @@ function ThreadRouteContent(
   useEffect(() => {
     if (previewTarget && embed.embeddedMode !== "magpie-omni") revealPreview();
   }, [previewTarget, embed.embeddedMode]);
-  const routeEnvironmentRuntime = useRemoteEnvironmentRuntime(environmentId);
   const routeConnectionState = useRouteConnectionState(
     environmentId,
     routeEnvironmentRuntime?.connectionState,
@@ -1728,7 +1734,7 @@ function ThreadRouteContent(
       return;
     pendingStops.current.add(stopTarget);
     setStoppingTarget(stopTarget);
-    try {
+    const stop = async () => {
       if (awaitingBootstrapTurn) {
         const result = await handleCancelWorktreeSetup();
         if (result?._tag !== "Success" || result.value.cancelled) return;
@@ -1740,10 +1746,11 @@ function ThreadRouteContent(
           errorDisplayMessage(squashAtomCommandFailure(result), m) ?? gt`Try again.`,
         );
       }
-    } finally {
+    };
+    await stop().finally(() => {
       pendingStops.current.delete(stopTarget);
       setStoppingTarget((current) => (current === stopTarget ? null : current));
-    }
+    });
   };
   const startLocalThread = useAtomCommand(threadEnvironment.startTurn, "work locally");
   const localResendBusy = useRef(false);

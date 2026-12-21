@@ -18,7 +18,7 @@ import { useMagpieCanvasColor } from "./magpieTheme";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { ThreadDetailScreen, type ThreadDetailScreenProps } from "./ThreadDetailScreen";
 
-type RetainedDetails = React.ComponentProps<typeof MagpieThreadDetailsWebView>;
+type RetainedDetails = Omit<React.ComponentProps<typeof MagpieThreadDetailsWebView>, "active">;
 
 function createDetailsStore() {
   const listeners = new Set<() => void>();
@@ -63,7 +63,9 @@ function DetailsOutlet({ store }: { readonly store: ReturnType<typeof createDeta
   const details = entry?.details;
   const foreground = useAppForeground();
   const warm = useWarmSurface(entry?.active === true, details?.visible === true, foreground);
-  return foreground && warm && details ? <MagpieThreadDetailsWebView {...details} /> : null;
+  return foreground && warm && details ? (
+    <MagpieThreadDetailsWebView {...details} active={entry.active} />
+  ) : null;
 }
 
 type ThreadScreenContent =
