@@ -244,19 +244,42 @@ function threadDetailsPreloadPlugin(): Plugin {
     apply: "build",
     transformIndexHtml(_html, { path, bundle }) {
       if (path !== "/index.html" || !bundle) return;
-      const modules = Object.values(bundle)
-        .filter(
-          (file) =>
-            file.type === "chunk" && ["common", "app-core", "thread-view"].includes(file.name),
-        )
+      const chunks = Object.values(bundle).filter((file) => file.type === "chunk");
+      // Start large route dependencies before the small chunks on the loopback connection pool.
+      const chat = chunks.find((file) => file.name === "_chat");
+      if (!chat) return;
+      const imports = new Set([chat.fileName]);
+      for (const name of imports) {
+        const file = bundle[name];
+        if (file?.type === "chunk") {
+          for (const dependency of file.imports) imports.add(dependency);
+        }
+      }
+      const modules = chunks
+        .filter((file) => imports.has(file.fileName) && file.name !== "boot-shared")
+        .sort((a, b) => b.code.length - a.code.length)
         .map((file) => "/" + file.fileName);
-      if (!modules.length) return;
+      const catalogs = Object.fromEntries(
+        chunks
+          .filter(
+            (file) =>
+              file.name !== "en" && file.facadeModuleId?.includes("/src/i18n/translations/"),
+          )
+          .map((file) => [file.name, "/" + file.fileName]),
+      );
       return [
         {
           tag: "script",
           injectTo: "head",
           children: `if (window.ReactNativeWebView && location.pathname.split("/").length === 3) {
-          for (const href of ${JSON.stringify(modules)}) {
+          const modules = ${JSON.stringify(modules)};
+          const catalogs = ${JSON.stringify(catalogs)};
+          // The host sets the UI language at document start, before the settings store hydrates.
+          try {
+            const language = JSON.parse(localStorage.getItem("t3code:client-settings:v1"))?.language;
+            if (typeof language === "string" && Object.hasOwn(catalogs, language)) modules.unshift(catalogs[language]);
+          } catch {}
+          for (const href of modules) {
             const link = document.createElement("link");
             link.rel = "modulepreload";
             link.crossOrigin = "anonymous";
@@ -589,6 +612,14 @@ export default defineConfig(({ command, mode }) => {
                       priority: 6,
                     },
                     {
+                      name: "framework",
+                      test: /\/node_modules\//,
+                      tags: ["$initial"],
+                      minShareCount: 2,
+                      includeDependenciesRecursively: false,
+                      priority: 6,
+                    },
+                    {
                       name: "common",
                       tags: ["$initial"],
                       minShareCount: 2,
@@ -609,6 +640,16 @@ export default defineConfig(({ command, mode }) => {
                       entriesAware: true,
                       entriesAwareMergeThreshold: 8 * 1024,
                       includeDependenciesRecursively: false,
+                    },
+                    {
+                      name: "widgets",
+                      test: /\/node_modules\/(?:@base-ui|@tanstack|@legendapp|@dnd-kit)\//,
+                      priority: 3,
+                    },
+                    {
+                      name: "editor",
+                      test: /\/node_modules\/(?:@tiptap|prosemirror-[^/]+|unbash)\//,
+                      priority: 3,
                     },
                     { name: "app-core", test: /\/apps\/web\/src\/appInit\.tsx$/, priority: 2 },
                     { name: "thread-view", test: /\/src\/components\/ThreadRouteView\.tsx$/ },
