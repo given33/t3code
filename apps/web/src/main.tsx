@@ -30,8 +30,8 @@ const managedAuthShellModule = hasCloudPublicConfig(cloudConfig)
   : null;
 
 const initialRouteLoad = router.load();
-if (isElectron) {
-  // Preload the /_chat route chunk while Electron's root auth check waits on the local server.
+if (isElectron || "__MAGPIE_WEB_DETAILS__" in window) {
+  // Load the chat module while the embedded details view or desktop waits for authentication.
   const chatRoute = router.routesById["/_chat"];
   const { matchedRoutes } = router.getMatchedRoutes(router.state.location.pathname);
   if (matchedRoutes.includes(chatRoute)) {

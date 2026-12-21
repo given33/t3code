@@ -236,6 +236,40 @@ function devCompressionPlugin(): Plugin {
   };
 }
 
+// The native details WebView reaches the thread through two dynamic imports. Fetch its large
+// modules together, but leave execution order and permission checks to bootstrap and the router.
+function threadDetailsPreloadPlugin(): Plugin {
+  return {
+    name: "t3code:thread-details-preload",
+    apply: "build",
+    transformIndexHtml(_html, { path, bundle }) {
+      if (path !== "/index.html" || !bundle) return;
+      const modules = Object.values(bundle)
+        .filter(
+          (file) =>
+            file.type === "chunk" && ["common", "app-core", "thread-view"].includes(file.name),
+        )
+        .map((file) => "/" + file.fileName);
+      if (!modules.length) return;
+      return [
+        {
+          tag: "script",
+          injectTo: "head",
+          children: `if (window.ReactNativeWebView && location.pathname.split("/").length === 3) {
+          for (const href of ${JSON.stringify(modules)}) {
+            const link = document.createElement("link");
+            link.rel = "modulepreload";
+            link.crossOrigin = "anonymous";
+            link.href = href;
+            document.head.append(link);
+          }
+        }`,
+        },
+      ];
+    },
+  };
+}
+
 // A static import cycle between chunks can run a chunk before the values it imports exist,
 // which blanks the app at boot. Fail the build instead of shipping it.
 function chunkCycleGuardPlugin(): Plugin {
@@ -410,6 +444,7 @@ export default defineConfig(({ command, mode }) => {
     plugins: [
       bootstrapTitlePlugin(),
       devCompressionPlugin(),
+      builtDev ? undefined : threadDetailsPreloadPlugin(),
       desktopFrontendPlugin(),
       chunkCycleGuardPlugin(),
       dropUnreferencedAssetsPlugin(),
@@ -536,6 +571,50 @@ export default defineConfig(({ command, mode }) => {
       rolldownOptions: {
         input: ["index.html", "epub-preview.html"],
         output: {
+          ...(builtDev
+            ? {}
+            : {
+                // The native cache matches content-hashed paths without group suffixes.
+                chunkFileNames: (chunk) =>
+                  chunk.name.startsWith("project-icons~")
+                    ? "assets/project-icons-[hash].js"
+                    : "assets/[name]-[hash].js",
+                // Route dependencies share a proxy round trip. Keep the boot guard independent of React,
+                // the EPUB entry independent of chat, and the full Lucide catalog in its lazy picker.
+                codeSplitting: {
+                  groups: [
+                    {
+                      name: "boot-shared",
+                      test: /\/chunkReloadGuard\.ts$|vite\/(?:modulepreload-polyfill|preload-helper)/,
+                      priority: 6,
+                    },
+                    {
+                      name: "common",
+                      tags: ["$initial"],
+                      minShareCount: 2,
+                      priority: 5,
+                      includeDependenciesRecursively: false,
+                    },
+                    {
+                      name: "icons",
+                      test: /\/lucide-react\/dist\/esm\//,
+                      minShareCount: 3,
+                      priority: 4,
+                      includeDependenciesRecursively: false,
+                    },
+                    {
+                      name: "project-icons",
+                      test: /\/lucide-react\/dist\/esm\//,
+                      priority: 3,
+                      entriesAware: true,
+                      entriesAwareMergeThreshold: 8 * 1024,
+                      includeDependenciesRecursively: false,
+                    },
+                    { name: "app-core", test: /\/apps\/web\/src\/appInit\.tsx$/, priority: 2 },
+                    { name: "thread-view", test: /\/src\/components\/ThreadRouteView\.tsx$/ },
+                  ],
+                },
+              }),
           // PDF.js resolves decoder modules and ICC data relative to wasmUrl.
           assetFileNames: (asset) =>
             asset.originalFileNames.some((path) => /[/\\]pdfjs-dist[/\\]wasm[/\\]/.test(path))
